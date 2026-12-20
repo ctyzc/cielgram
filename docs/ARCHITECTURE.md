@@ -1,0 +1,46 @@
+# Architecture / Устройство
+
+```
+src/
+  main.rs       window setup, tray start, settings load
+  model.rs      plain data: Chat, Msg, Folder, ChatInfo; Cmd (UI → network) and Event (network → UI); formatting helpers
+  theme.rs      ciel colours, radii, animation durations and easing
+  settings.rs   settings.json (notifications, flash, close to tray)
+  tray.rs       hidden Win32 window: tray icon, balloon notifications, tray menu
+  tg/mod.rs     the network thread: tokio + grammers; handles Cmd, produces Event; caches on disk; demo mode
+  ui.rs         the GPUI window: login, chat list, message list, menus, panels
+```
+
+## How data flows / Как идут данные
+
+```
+GPUI window (ui.rs)  --Cmd-->  network thread (tg/mod.rs)  --Telegram-->  servers
+        ^                              |
+        +-------------Event-----------+
+```
+
+- The window never calls the network directly. It sends a `Cmd` (for example `Cmd::Send { chat, text, reply_to }`).
+- The network thread answers with one or more `Event`s (for example `Event::New(msg)`), which the window applies in `on_event`.
+- Both sides use plain structs from `model.rs`, so `src/tg` could be tested or reused without any UI.
+
+## Adding a feature (the usual recipe) / Как добавить функцию
+
+1. Add a variant to `Cmd` and/or `Event` in `src/model.rs`.
+2. Handle the `Cmd` in `handle_cmd` in `src/tg/mod.rs` and send the `Event` back.
+3. Handle the `Event` in `on_event` in `src/ui.rs`, store the state in a field of `Cielgram`, draw it in `main_view` or a helper.
+4. Add the same `Cmd` to the **demo** branch in `tg::demo()` so the feature can be looked at without an account (`CIEL_DEMO=1`).
+5. Add a unit test in `model.rs` for any pure logic (formatting, rules, parsing).
+
+## Demo mode / Демо-режим
+
+`CIEL_DEMO=1` starts with fake chats and messages. Extra switches used for screenshots: `CIEL_DEMO_OPEN=1` (open the first chat), `CIEL_DEMO_MENU=1`, `CIEL_DEMO_INFO=1`, `CIEL_DEMO_SETTINGS=1`, `CIEL_DEMO_SEARCH=1`, `CIEL_DEMO_MEDIA=1`.
+
+## Data on disk / Данные на диске
+
+| What | Where |
+|---|---|
+| Session, chat cache, avatars, settings | `%APPDATA%\cielgram-rs` |
+| Photo previews (auto-cleaned after 2 days) | `%TEMP%\cielgram-rs\media` |
+| Downloaded files | the user's `Downloads` folder |
+
+API keys come from `TG_ID` / `TG_HASH` (environment or `config.txt`), or are baked into official release builds. **They must never appear in the source or in a commit.**

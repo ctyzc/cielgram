@@ -1,0 +1,337 @@
+//! Простые структуры, которые Telegram-часть отдаёт окну. Про grammers и GPUI они не знают.
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum ChatKind {
+    Contact,
+    NonContact,
+    Bot,
+    Group,
+    Channel,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Chat {
+    pub id: i64,
+    pub name: String,
+    pub last_text: String,
+    /// Unix-время последнего сообщения, секунды.
+    pub last_date: i64,
+    pub unread: i32,
+    pub kind: ChatKind,
+    /// Последнее своё сообщение, которое собеседник уже прочитал.
+    #[serde(default)]
+    pub read_outbox: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum SpanKind {
+    Bold,
+    Italic,
+    Underline,
+    Strike,
+    Code,
+    Link(String),
+}
+
+/// Участок текста сообщения с оформлением; границы — байты в `Msg::text`.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Span {
+    pub range: std::ops::Range<usize>,
+    pub kind: SpanKind,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Reaction {
+    pub emoji: String,
+    pub count: i32,
+    pub mine: bool,
+}
+
+/// Папка с чатами (фильтр диалогов Telegram).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Folder {
+    pub id: i32,
+    pub title: String,
+    pub include: Vec<i64>,
+    pub exclude: Vec<i64>,
+    pub contacts: bool,
+    pub non_contacts: bool,
+    pub groups: bool,
+    pub broadcasts: bool,
+    pub bots: bool,
+    pub exclude_read: bool,
+}
+
+impl Folder {
+    pub fn contains(&self, chat: &Chat) -> bool {
+        // Как в Telegram: явно добавленный чат остаётся всегда, потом исключения, потом правила по типу.
+        if self.include.contains(&chat.id) {
+            return true;
+        }
+        if self.exclude.contains(&chat.id) || (self.exclude_read && chat.unread == 0) {
+            return false;
+        }
+        match chat.kind {
+            ChatKind::Contact => self.contacts,
+            ChatKind::NonContact => self.non_contacts,
+            ChatKind::Group => self.groups,
+            ChatKind::Channel => self.broadcasts,
+            ChatKind::Bot => self.bots,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum MediaKind {
+    Photo,
+    Video,
+    Voice,
+    Audio,
+    Sticker,
+    File,
+    /// Контакт, опрос, геопозиция и прочее: показываем только подпись.
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MediaInfo {
+    pub kind: MediaKind,
+    /// Имя файла, эмодзи стикера или подпись для `Other`.
+    pub label: String,
+    pub size: u64,
+    pub w: i32,
+    pub h: i32,
+    pub duration: i32,
+    /// Стикер, который нельзя показать картинкой (анимированный или видео).
+    pub animated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Msg {
+    pub id: i32,
+    pub chat_id: i64,
+    pub outgoing: bool,
+    pub sender: String,
+    pub text: String,
+    pub date: i64,
+    pub reply_to: Option<i32>,
+    pub edited: bool,
+    pub spans: Vec<Span>,
+    pub reactions: Vec<Reaction>,
+    /// Служебное сообщение («закрепил сообщение» и т. п.): показывается по центру.
+    pub service: Option<String>,
+    /// Своё сообщение прочитано собеседником (считается окном, не приходит от Telegram).
+    #[serde(default)]
+    pub read: bool,
+    #[serde(default)]
+    pub media: Option<MediaInfo>,
+}
+
+/// На каком шаге входа мы находимся.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Phase {
+    Connecting,
+    /// Нет ключей Telegram API: просим ввести свои.
+    NeedKeys,
+    NeedPhone,
+    NeedCode,
+    NeedPassword { hint: String },
+    Ready { me: String },
+}
+
+/// Что окно просит у Telegram-части.
+#[derive(Debug)]
+pub enum Cmd {
+    Phone(String),
+    Code(String),
+    Password(String),
+    OpenChat(i64),
+    /// Подгрузить сообщения старше `before_id`.
+    LoadOlder { chat: i64, before_id: i32 },
+    Send { chat: i64, text: String, reply_to: Option<i32> },
+    Edit { chat: i64, id: i32, text: String },
+    Delete { chat: i64, id: i32 },
+    React { chat: i64, id: i32, emoji: String, remove: bool },
+    MarkRead { chat: i64 },
+    /// Свои `api_id` и `api_hash` с my.telegram.org.
+    Keys { id: String, hash: String },
+    Info { chat: i64 },
+    /// Скачать вложение сообщения и открыть его.
+    Download { chat: i64, id: i32 },
+    SendFile { chat: i64, path: std::path::PathBuf, caption: String, reply_to: Option<i32> },
+    Search { chat: i64, query: String },
+    /// Загрузить историю вокруг сообщения (переход из поиска).
+    Jump { chat: i64, id: i32 },
+    Pin { chat: i64, id: i32, pin: bool },
+}
+
+/// Сведения о чате для панели профиля.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChatInfo {
+    pub username: String,
+    pub phone: String,
+    pub about: String,
+    /// Число участников группы или канала (0, если неизвестно).
+    pub members: i32,
+    pub list: Vec<String>,
+}
+
+/// Что Telegram-часть сообщает окну.
+#[derive(Debug)]
+pub enum Event {
+    Phase(Phase),
+    /// Ошибка, которую стоит показать (неверный код и т. п.).
+    Error(String),
+    Chats(Vec<Chat>),
+    /// Сообщения чата от старых к новым. `older` — это подгрузка вверх.
+    History { chat: i64, msgs: Vec<Msg>, older: bool },
+    New(Msg),
+    Edited(Msg),
+    /// Изменились только реакции (текст и пометка «изменено» не трогаем).
+    Reacted(Msg),
+    Info { chat: i64, info: ChatInfo },
+    /// Кто-то печатает (`on`) или перестал.
+    Typing { chat: i64, on: bool },
+    /// Собеседник прочитал свои до `max_id`.
+    ReadOutbox { chat: i64, max_id: i32 },
+    /// Превью фото или стикера скачано.
+    MediaReady { chat: i64, id: i32, path: std::path::PathBuf },
+    /// Вложение скачано в папку «Загрузки».
+    Downloaded { chat: i64, id: i32, path: std::path::PathBuf },
+    SearchResults { chat: i64, query: String, msgs: Vec<Msg> },
+    /// История вокруг найденного сообщения.
+    Around { chat: i64, msgs: Vec<Msg>, target: i32 },
+    Folders(Vec<Folder>),
+    /// Закреплённое сообщение чата (последнее закреплённое).
+    Pinned { chat: i64, msg: Option<Msg> },
+    /// Аватарка чата скачана и лежит в файле.
+    Avatar { chat: i64, path: std::path::PathBuf },
+    /// Удалены сообщения. `chat` известен только для каналов и супергрупп.
+    Deleted { chat: Option<i64>, ids: Vec<i32> },
+}
+
+/// «1,2 МБ», «340 КБ».
+pub fn fmt_size(bytes: u64) -> String {
+    let b = bytes as f64;
+    if b >= 1024.0 * 1024.0 * 1024.0 {
+        format!("{:.1} ГБ", b / 1024.0 / 1024.0 / 1024.0).replace('.', ",")
+    } else if b >= 1024.0 * 1024.0 {
+        format!("{:.1} МБ", b / 1024.0 / 1024.0).replace('.', ",")
+    } else if b >= 1024.0 {
+        format!("{:.0} КБ", b / 1024.0)
+    } else {
+        format!("{bytes} Б")
+    }
+}
+
+/// «0:07», «1:05:09».
+pub fn fmt_duration(sec: i32) -> String {
+    let sec = sec.max(0);
+    if sec >= 3600 {
+        format!("{}:{:02}:{:02}", sec / 3600, sec / 60 % 60, sec % 60)
+    } else {
+        format!("{}:{:02}", sec / 60, sec % 60)
+    }
+}
+
+/// Размер картинки в пузыре: вписываем в 320×360 с сохранением пропорций.
+pub fn fit_box(w: i32, h: i32) -> (f32, f32) {
+    let (w, h) = if w > 0 && h > 0 { (w as f32, h as f32) } else { (320., 240.) };
+    let k = (320. / w).min(360. / h).min(1.0).max(0.05);
+    ((w * k).max(60.), (h * k).max(60.))
+}
+
+/// «14.11.2023» по местному времени.
+pub fn fmt_date_with(unix: i64, offset: i64) -> String {
+    let days = (unix + offset).div_euclid(86400) + 719468;
+    let era = days.div_euclid(146097);
+    let doe = days.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{d:02}.{m:02}.{y}")
+}
+
+pub fn fmt_date(unix: i64) -> String {
+    fmt_date_with(unix, local_offset_secs())
+}
+
+/// Смещение местного времени от UTC в секундах (из настроек Windows).
+pub fn local_offset_secs() -> i64 {
+    use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+    unsafe {
+        let mut tz: TIME_ZONE_INFORMATION = std::mem::zeroed();
+        let id = GetTimeZoneInformation(&mut tz);
+        let bias = tz.Bias + if id == 2 { tz.DaylightBias } else { tz.StandardBias };
+        -(bias as i64) * 60
+    }
+}
+
+pub fn fmt_time_with(unix: i64, offset: i64) -> String {
+    let secs = (unix + offset).rem_euclid(86400);
+    format!("{:02}:{:02}", secs / 3600, (secs % 3600) / 60)
+}
+
+pub fn fmt_time(unix: i64) -> String {
+    use std::sync::OnceLock;
+    static OFFSET: OnceLock<i64> = OnceLock::new();
+    fmt_time_with(unix, *OFFSET.get_or_init(local_offset_secs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn date_format() {
+        assert_eq!(fmt_date_with(1_700_000_000, 0), "14.11.2023");
+        assert_eq!(fmt_date_with(1_700_000_000, 3 * 3600), "15.11.2023");
+        assert_eq!(fmt_date_with(0, 0), "01.01.1970");
+    }
+
+    #[test]
+    fn size_and_duration() {
+        assert_eq!(fmt_size(500), "500 Б");
+        assert_eq!(fmt_size(340 * 1024), "340 КБ");
+        assert_eq!(fmt_size(1_300_000), "1,2 МБ");
+        assert_eq!(fmt_duration(7), "0:07");
+        assert_eq!(fmt_duration(3909), "1:05:09");
+        let (w, h) = fit_box(1280, 960);
+        assert!(w <= 320.0 && h <= 360.0 && (w / h - 4.0 / 3.0).abs() < 0.01);
+        let (w, h) = fit_box(100, 100);
+        assert_eq!((w, h), (100.0, 100.0));
+    }
+
+    #[test]
+    fn cache_roundtrip() {
+        let m = Msg {
+            id: 1, chat_id: -5, outgoing: true, sender: "я".into(), text: "привет".into(), date: 7,
+            reply_to: Some(3), edited: true,
+            spans: vec![Span { range: 0..4, kind: SpanKind::Link("https://x.y".into()) }],
+            reactions: vec![Reaction { emoji: "👍".into(), count: 2, mine: true }],
+            service: None, read: true, media: None,
+        };
+        let json = serde_json::to_string(&vec![m.clone()]).unwrap();
+        let back: Vec<Msg> = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, vec![m]);
+    }
+
+    #[test]
+    fn folder_rules() {
+        let chat = |id, kind, unread| Chat { id, name: String::new(), last_text: String::new(), last_date: 0, unread, kind, read_outbox: 0 };
+        let f = Folder { include: vec![7], groups: true, exclude: vec![9], exclude_read: true, ..Default::default() };
+        assert!(f.contains(&chat(7, ChatKind::Contact, 0)), "явно включён");
+        assert!(f.contains(&chat(1, ChatKind::Group, 2)), "по типу");
+        assert!(!f.contains(&chat(1, ChatKind::Group, 0)), "прочитан");
+        assert!(!f.contains(&chat(9, ChatKind::Group, 5)), "исключён");
+        assert!(!f.contains(&chat(2, ChatKind::Bot, 1)), "другой тип");
+    }
+
+    #[test]
+    fn time_is_padded() {
+        assert_eq!(fmt_time_with(3600 * 5 + 60 * 7, 0), "05:07");
+        assert_eq!(fmt_time_with(3600 * 22, 3 * 3600), "01:00");
+    }
+}

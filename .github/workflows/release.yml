@@ -1,0 +1,30 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release
+        env:
+          CIEL_API_ID: ${{ secrets.CIEL_API_ID }}
+          CIEL_API_HASH: ${{ secrets.CIEL_API_HASH }}
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target/release/cielgram.exe dist/
+          Copy-Item README.md, LICENSE dist/
+          Compress-Archive -Path dist/* -DestinationPath "cielgram-${{ github.ref_name }}-windows-x64.zip"
+      - name: Publish
+        uses: softprops/action-gh-release@v2
+        with:
+          files: cielgram-*.zip
+          generate_release_notes: true

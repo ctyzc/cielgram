@@ -1,0 +1,96 @@
+<p align="center">
+  <img src="assets/logo.svg" alt="cielgram" width="88" height="88" />
+</p>
+
+<h1 align="center">cielgram</h1>
+
+<p align="center">
+  <strong>A fast, dark, native Telegram client written in Rust (GPUI + grammers).</strong><br />
+  Быстрый тёмный нативный клиент Telegram на Rust.
+</p>
+
+<p align="center">
+  <a href="https://github.com/ctyzc/cielgram/releases/latest"><img src="https://img.shields.io/github/v/release/ctyzc/cielgram?style=flat-square&color=8e8f92&label=release" alt="Latest release" /></a>
+  <a href="https://github.com/ctyzc/cielgram/releases"><img src="https://img.shields.io/github/downloads/ctyzc/cielgram/total?style=flat-square&color=6e6f72&label=downloads" alt="Total downloads" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-3da639?style=flat-square" alt="GPL-3.0" /></a>
+  <img src="https://img.shields.io/badge/platform-Windows-0078d4?style=flat-square" alt="Windows" />
+</p>
+
+<p align="center">
+  <a href="https://github.com/ctyzc/cielgram/releases/latest"><b>⬇ Download</b></a> ·
+  <a href="docs/ROADMAP.md">Roadmap</a> ·
+  <a href="docs/TASKS.md">Tasks to pick up</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a> ·
+  <a href="docs/ARCHITECTURE.md">Architecture</a>
+</p>
+
+---
+
+> Unofficial client. Not affiliated with Telegram. / Неофициальный клиент, не связан с Telegram.
+
+## Highlights
+
+- **Native and light**: one `exe`, no browser engine. The window is drawn with GPUI (the UI engine of the Zed editor) on Direct3D 11; the protocol is [grammers](https://codeberg.org/Lonami/grammers).
+- **The ciel theme**: strict monochrome, floating panels, soft rounded bubbles and smooth easing animations.
+- **Everyday chatting**: login by phone, code and cloud password; chat list with folders and search; history that loads as you scroll up; send, reply, edit, delete; reactions; pinned messages; "typing…"; read marks (✓ / ✓✓).
+- **Text and media**: bold, italic, underline, strikethrough, code and clickable links; photos, stickers, files, video, voice and audio; send files with 📎 or drag and drop.
+- **Search inside a chat** with a jump to the found message.
+- **Profiles**: name, username, phone, bio and the member list of groups and channels.
+- **Desktop manners**: tray icon with notifications, taskbar flash, optional close-to-tray, local cache so the chat list appears instantly on launch.
+- **No telemetry.** Your session and cache stay in `%APPDATA%\cielgram-rs`.
+
+## Install
+
+1. Download the latest zip from **[Releases](https://github.com/ctyzc/cielgram/releases/latest)** and unpack it anywhere.
+2. Run `cielgram.exe` and sign in with your phone number.
+
+If your copy has no built-in keys (for example, a build from source), the first screen asks for your own `api_id` and `api_hash`: get them at <https://my.telegram.org> (API development tools) and paste them in. They are saved on your computer only, in `%APPDATA%\cielgram-rs\config.txt`:
+
+```
+TG_ID=1234567
+TG_HASH=0123456789abcdef0123456789abcdef
+```
+
+Environment variables with the same names work too and take priority. Never share these values or commit them.
+
+## Build from source
+
+You need Windows 10/11 and [Rust](https://rustup.rs) (the repo pins the MSVC toolchain, you also need the "Desktop development with C++" part of Visual Studio Build Tools).
+
+```powershell
+git clone https://github.com/ctyzc/cielgram.git
+cd cielgram
+cargo run --release
+```
+
+Try the window without an account (fake chats):
+
+```powershell
+$env:CIEL_DEMO = "1"; cargo run --release
+```
+
+## Status
+
+Usable for daily reading and writing. Voice and video open in an external player, calls, stories and bots are not there yet. See the [roadmap](docs/ROADMAP.md) and the list of [concrete tasks](docs/TASKS.md).
+
+## Join in
+
+Pick a task from [docs/TASKS.md](docs/TASKS.md): each one says what to do, where in the code, and how to know it is done. Start with [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+[GPL-3.0](LICENSE). If you distribute a modified version, you must publish its source under the same license.
+
+---
+
+## По-русски
+
+**cielgram** — неофициальный клиент Telegram для Windows на Rust: один `exe` без браузерного движка, тёмная тема ciel, плавные анимации.
+
+**Что уже есть:** вход по номеру, коду и облачному паролю; список чатов с папками и поиском; подгрузка истории при прокрутке; отправка, ответ, правка, удаление; реакции; закреплённые; «печатает»; отметки о прочтении; форматирование текста и ссылки; фото, стикеры, файлы, видео, голосовые; отправка файлов кнопкой 📎 и перетаскиванием; поиск по чату; профили и участники; значок в трее, уведомления, настройки; кэш для мгновенного старта.
+
+**Установка:** скачайте zip на странице [Releases](https://github.com/ctyzc/cielgram/releases/latest), распакуйте и запустите `cielgram.exe`. Если в вашей сборке нет вшитых ключей (например, при сборке из исходников), первый экран попросит ваши `api_id` и `api_hash`: получите их на <https://my.telegram.org> (API development tools) и вставьте. Они сохранятся только на вашем компьютере, в `%APPDATA%\cielgram-rs\config.txt`. Не публикуйте эти значения.
+
+**Сборка:** `cargo run --release` (нужны Rust и Visual Studio Build Tools). Демо без аккаунта: переменная `CIEL_DEMO=1`.
+
+**Хотите помочь?** Откройте [docs/TASKS.md](docs/TASKS.md): там конкретные задачи с описанием, местом в коде и критерием готовности. Правила работы — в [CONTRIBUTING.md](CONTRIBUTING.md).

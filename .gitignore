@@ -1,0 +1,8 @@
+target/
+target-*/
+*.session*
+/data/
+config.txt
+.env
+*.part
+shot_*.png

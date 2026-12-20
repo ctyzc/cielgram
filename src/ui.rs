@@ -1,0 +1,1603 @@
+//! Окно: вход, список чатов с поиском, лента, ответы, правка, удаление, поле ввода.
+
+use std::{cell::{Cell, RefCell}, collections::HashMap, ops::Range, path::PathBuf, rc::Rc};
+
+use gpui_kit::{
+    prelude::FluentBuilder as _,
+    component::{
+        input::{Input, InputEvent, InputState},
+        message_scroller::{MessageScroller, MessageScrollerState},
+    },
+    *,
+};
+
+use crate::{
+    model::{
+        Chat, ChatInfo, Cmd, Event, Folder, MediaKind, Msg, Phase, Span, SpanKind, fit_box, fmt_date, fmt_duration,
+        fmt_size, fmt_time,
+    },
+    theme::{self, c},
+    tg,
+};
+
+/// Состояние вложений, общее с ячейками ленты.
+#[derive(Default)]
+struct MediaState {
+    previews: HashMap<(i64, i32), PathBuf>,
+    done: HashMap<(i64, i32), PathBuf>,
+    busy: std::collections::HashSet<(i64, i32)>,
+}
+
+fn open_path(path: &std::path::Path) {
+    let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
+}
+
+pub struct Cielgram {
+    key_id: Entity<InputState>,
+    key_hash: Entity<InputState>,
+    info_open: bool,
+    info: HashMap<i64, ChatInfo>,
+    settings_open: bool,
+    media: Rc<RefCell<MediaState>>,
+    /// Чаты, в которых уже пришла свежая история (можно подгружать старую).
+    ready: std::collections::HashSet<i64>,
+    exhausted: std::collections::HashSet<i64>,
+    older_pending: Option<(i64, i32)>,
+    /// Лента показывает фрагмент вокруг найденного сообщения, а не хвост чата.
+    detached: std::collections::HashSet<i64>,
+    msg_search: Entity<InputState>,
+    search_open: bool,
+    searching: bool,
+    results: Option<(i64, String, Vec<Msg>)>,
+    tg: tg::Handle,
+    phase: Phase,
+    error: Option<String>,
+    chats: Vec<Chat>,
+    avatars: HashMap<i64, PathBuf>,
+    /// Открытое контекстное меню: сообщение и точка клика в окне.
+    menu: Option<(i32, Point<Pixels>)>,
+    folders: Vec<Folder>,
+    /// 0 — все чаты, иначе номер папки + 1.
+    folder: usize,
+    pinned: HashMap<i64, Msg>,
+    /// Кто печатает в чате и когда это началось.
+    typing: HashMap<i64, std::time::Instant>,
+    /// До какого сообщения собеседники прочитали наши.
+    read_out: HashMap<i64, i32>,
+    selected: Option<i64>,
+    msgs: HashMap<i64, Vec<Msg>>,
+    /// Строки текущей ленты, общие с отрисовщиком строк списка.
+    shown: Rc<RefCell<Vec<Msg>>>,
+    /// Выбранное сообщение (подсвечено, для него доступны действия).
+    picked: Rc<Cell<Option<i32>>>,
+    reply: Option<i32>,
+    editing: Option<i32>,
+    scroller: Entity<MessageScrollerState>,
+    phone: Entity<InputState>,
+    code: Entity<InputState>,
+    password: Entity<InputState>,
+    compose: Entity<InputState>,
+    search: Entity<InputState>,
+    /// Счётчик смены экрана: от него зависит id анимации появления.
+    screen_gen: usize,
+}
+
+fn short(s: &str, n: usize) -> String {
+    let one: String = s.replace('\n', " ");
+    if one.chars().count() > n {
+        format!("{}…", one.chars().take(n).collect::<String>())
+    } else {
+        one
+    }
+}
+
+fn window_focused() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let title: Vec<u16> = "ciel\0".encode_utf16().collect();
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+        !hwnd.is_null() && GetForegroundWindow() == hwnd
+    }
+}
+
+/// Мигание кнопки на панели задач, если окно не в фокусе.
+fn flash_if_unfocused() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let title: Vec<u16> = "ciel\0".encode_utf16().collect();
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+        if hwnd.is_null() || GetForegroundWindow() == hwnd {
+            return;
+        }
+        let info = windows_sys::Win32::UI::WindowsAndMessaging::FLASHWINFO {
+            cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+            hwnd,
+            dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG,
+            uCount: 3,
+            dwTimeout: 0,
+        };
+        FlashWindowEx(&info);
+    }
+}
+
+impl Cielgram {
+    pub fn new(tg: tg::Handle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let phone = cx.new(|cx| InputState::new(window, cx).placeholder("Номер телефона, +7…"));
+        let code = cx.new(|cx| InputState::new(window, cx).placeholder("Код из Telegram"));
+        let password =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Облачный пароль").masked(true));
+        let compose = cx.new(|cx| InputState::new(window, cx).placeholder("Написать сообщение…"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Поиск"));
+        let key_id = cx.new(|cx| InputState::new(window, cx).placeholder("api_id, например 1234567"));
+        let key_hash = cx.new(|cx| InputState::new(window, cx).placeholder("api_hash, длинная строка"));
+        let msg_search = cx.new(|cx| InputState::new(window, cx).placeholder("Поиск по сообщениям, Enter"));
+        let scroller = cx.new(|cx| {
+            MessageScrollerState::new(0, cx).with_alignment(ListAlignment::Bottom)
+        });
+
+        let on_enter = |kind: u8| {
+            move |this: &mut Self,
+                  _: &Entity<InputState>,
+                  ev: &InputEvent,
+                  window: &mut Window,
+                  cx: &mut Context<Self>| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.submit(kind, window, cx);
+                }
+            }
+        };
+        cx.subscribe_in(&phone, window, on_enter(0)).detach();
+        cx.subscribe_in(&code, window, on_enter(1)).detach();
+        cx.subscribe_in(&password, window, on_enter(2)).detach();
+        cx.subscribe_in(&compose, window, on_enter(3)).detach();
+        cx.subscribe_in(&key_id, window, on_enter(4)).detach();
+        cx.subscribe_in(&key_hash, window, on_enter(4)).detach();
+        // Поиск фильтрует список по мере набора.
+        cx.subscribe_in(&search, window, |_, _, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+
+        cx.subscribe_in(&msg_search, window, |this, _, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) {
+                this.run_search(cx);
+            }
+        })
+        .detach();
+        // Прокрутка к началу ленты подгружает более старые сообщения.
+        cx.observe(&scroller, |this, _, cx| this.check_top(cx)).detach();
+
+        // События из Telegram-потока.
+        let rx = tg.events.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(ev) = rx.recv().await {
+                if this.update_in(cx, |this, window, cx| this.on_event(ev, window, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        Self {
+            key_id,
+            key_hash,
+            info_open: false,
+            info: HashMap::new(),
+            settings_open: std::env::var_os("CIEL_DEMO_SETTINGS").is_some(),
+            media: Rc::new(RefCell::new(MediaState::default())),
+            ready: Default::default(),
+            exhausted: Default::default(),
+            older_pending: None,
+            detached: Default::default(),
+            msg_search,
+            search_open: false,
+            searching: false,
+            results: None,
+            tg,
+            phase: Phase::Connecting,
+            error: None,
+            chats: Vec::new(),
+            avatars: HashMap::new(),
+            menu: None,
+            folders: Vec::new(),
+            folder: 0,
+            pinned: HashMap::new(),
+            typing: HashMap::new(),
+            read_out: HashMap::new(),
+            selected: None,
+            msgs: HashMap::new(),
+            shown: Rc::new(RefCell::new(Vec::new())),
+            picked: Rc::new(Cell::new(None)),
+            reply: None,
+            editing: None,
+            scroller,
+            phone,
+            code,
+            password,
+            compose,
+            search,
+            screen_gen: 0,
+        }
+    }
+
+    fn submit(&mut self, kind: u8, window: &mut Window, cx: &mut Context<Self>) {
+        let take = |s: &Entity<InputState>, window: &mut Window, cx: &mut Context<Self>| {
+            let v = s.read(cx).value().to_string();
+            s.update(cx, |s, cx| s.set_value("", window, cx));
+            v
+        };
+        self.error = None;
+        match kind {
+            0 => {
+                let v = take(&self.phone, window, cx);
+                let _ = self.tg.cmds.send(Cmd::Phone(v));
+            }
+            1 => {
+                let v = take(&self.code, window, cx);
+                let _ = self.tg.cmds.send(Cmd::Code(v));
+            }
+            2 => {
+                let v = take(&self.password, window, cx);
+                let _ = self.tg.cmds.send(Cmd::Password(v));
+            }
+            4 => {
+                let id = take(&self.key_id, window, cx);
+                let hash = take(&self.key_hash, window, cx);
+                let _ = self.tg.cmds.send(Cmd::Keys { id, hash });
+            }
+            _ => {
+                let text = take(&self.compose, window, cx);
+                if let (Some(chat), false) = (self.selected, text.trim().is_empty()) {
+                    if let Some(id) = self.editing.take() {
+                        let _ = self.tg.cmds.send(Cmd::Edit { chat, id, text });
+                    } else {
+                        let reply_to = self.reply.take();
+                        let _ = self.tg.cmds.send(Cmd::Send { chat, text, reply_to });
+                    }
+                    self.picked.set(None);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn on_event(&mut self, ev: Event, _window: &mut Window, cx: &mut Context<Self>) {
+        match ev {
+            Event::Phase(p) => {
+                if self.phase != p {
+                    self.screen_gen += 1;
+                }
+                self.phase = p;
+                self.error = None;
+            }
+            Event::Error(e) => {
+                self.media.borrow_mut().busy.clear();
+                self.searching = false;
+                self.error = Some(e);
+            }
+            Event::Info { chat, info } => {
+                self.info.insert(chat, info);
+                cx.notify();
+            }
+            Event::MediaReady { chat, id, path } => {
+                self.media.borrow_mut().previews.insert((chat, id), path);
+                if self.selected == Some(chat) {
+                    self.refresh_list(false, false, cx);
+                }
+            }
+            Event::Downloaded { chat, id, path } => {
+                {
+                    let mut st = self.media.borrow_mut();
+                    st.busy.remove(&(chat, id));
+                    st.done.insert((chat, id), path.clone());
+                }
+                open_path(&path);
+                if self.selected == Some(chat) {
+                    self.refresh_list(false, false, cx);
+                }
+            }
+            Event::SearchResults { chat, query, msgs } => {
+                self.searching = false;
+                if self.selected == Some(chat) && self.search_open {
+                    self.results = Some((chat, query, msgs));
+                    cx.notify();
+                }
+            }
+            Event::Around { chat, msgs, target } => {
+                self.msgs.insert(chat, msgs);
+                self.detached.insert(chat);
+                self.ready.insert(chat);
+                self.results = None;
+                self.search_open = false;
+                self.apply_read(chat);
+                if self.selected == Some(chat) {
+                    self.refresh_list(false, true, cx);
+                    let ix = self.msgs.get(&chat).and_then(|l| l.iter().position(|m| m.id == target));
+                    if let Some(ix) = ix {
+                        self.picked.set(Some(target));
+                        self.scroller.update(cx, |s, cx| {
+                            s.scroll_to_item(ix, cx);
+                        });
+                    }
+                }
+                cx.notify();
+            }
+            Event::Typing { chat, on } => {
+                if on {
+                    self.typing.insert(chat, std::time::Instant::now());
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_secs(6)).await;
+                        this.update(cx, |_, cx| cx.notify()).ok();
+                    })
+                    .detach();
+                } else {
+                    self.typing.remove(&chat);
+                }
+                cx.notify();
+            }
+            Event::ReadOutbox { chat, max_id } => {
+                let e = self.read_out.entry(chat).or_insert(0);
+                *e = (*e).max(max_id);
+                self.apply_read(chat);
+                if self.selected == Some(chat) {
+                    self.refresh_list(false, false, cx);
+                }
+            }
+            Event::Reacted(m) => {
+                if let Some(slot) =
+                    self.msgs.get_mut(&m.chat_id).and_then(|l| l.iter_mut().find(|x| x.id == m.id))
+                {
+                    slot.reactions = m.reactions;
+                }
+                if self.selected == Some(m.chat_id) {
+                    self.refresh_list(false, false, cx);
+                }
+            }
+            Event::Folders(f) => {
+                self.folders = f;
+                self.folder = self.folder.min(self.folders.len());
+            }
+            Event::Pinned { chat, msg } => match msg {
+                Some(m) => {
+                    self.pinned.insert(chat, m);
+                }
+                None => {
+                    self.pinned.remove(&chat);
+                }
+            },
+            Event::Avatar { chat, path } => {
+                self.avatars.insert(chat, path);
+            }
+            Event::Chats(chats) => {
+                for ch in &chats {
+                    let e = self.read_out.entry(ch.id).or_insert(0);
+                    *e = (*e).max(ch.read_outbox);
+                }
+                self.chats = chats;
+                let ids: Vec<i64> = self.read_out.keys().copied().collect();
+                for id in ids {
+                    self.apply_read(id);
+                }
+                // Для проверки окна без аккаунта: CIEL_DEMO_OPEN=1 открывает первый чат и выбирает сообщение.
+                if std::env::var_os("CIEL_DEMO_OPEN").is_some() && self.selected.is_none() {
+                    if let Some(id) = self.chats.first().map(|c| c.id) {
+                        self.open_chat(id, cx);
+                        self.picked.set(Some(27));
+                        if std::env::var_os("CIEL_DEMO_INFO").is_some() {
+                            self.info_open = true;
+                            let _ = self.tg.cmds.send(Cmd::Info { chat: id });
+                        }
+                        if std::env::var_os("CIEL_DEMO_MENU").is_some() {
+                            self.open_menu(28, point(px(520.), px(260.)), cx);
+                        }
+                    }
+                }
+            }
+            Event::History { chat, msgs, older } => {
+                if older {
+                    let n = msgs.len();
+                    self.older_pending = None;
+                    if n == 0 {
+                        self.exhausted.insert(chat);
+                    } else {
+                        let list = self.msgs.entry(chat).or_default();
+                        let mut all = msgs;
+                        all.append(list);
+                        *list = all;
+                        self.apply_read(chat);
+                        if self.selected == Some(chat) {
+                            *self.shown.borrow_mut() = self.msgs.get(&chat).cloned().unwrap_or_default();
+                            self.scroller.update(cx, |s, cx| {
+                                s.prepend(n, cx);
+                            });
+                        }
+                    }
+                } else {
+                    self.msgs.insert(chat, msgs);
+                    self.ready.insert(chat);
+                    self.exhausted.remove(&chat);
+                    self.detached.remove(&chat);
+                    self.older_pending = None;
+                    self.apply_read(chat);
+                    if self.selected == Some(chat) {
+                        self.refresh_list(true, true, cx);
+                        if std::env::var_os("CIEL_DEMO_MEDIA").is_some() {
+                            self.scroller.update(cx, |s, cx| {
+                                s.scroll_to_item(13, cx);
+                            });
+                        }
+                        if std::env::var_os("CIEL_DEMO_SEARCH").is_some() && !self.search_open {
+                            self.search_open = true;
+                            let _ = self.tg.cmds.send(Cmd::Search { chat, query: "сообщение 2".into() });
+                        }
+                    }
+                }
+            }
+            Event::New(m) => {
+                let chat = m.chat_id;
+                if !m.outgoing {
+                    if !window_focused() {
+                        if crate::settings::flash() {
+                            flash_if_unfocused();
+                        }
+                        let name = self.chats.iter().find(|c| c.id == chat).map(|c| c.name.clone()).unwrap_or_default();
+                        let body = if m.text.is_empty() { "Вложение".to_string() } else { short(&m.text, 120) };
+                        if crate::settings::notify() {
+                            crate::tray::notify(&name, &body);
+                        }
+                    } else if self.selected == Some(chat) {
+                        let _ = self.tg.cmds.send(Cmd::MarkRead { chat });
+                    }
+                }
+                let list = self.msgs.entry(chat).or_default();
+                if !self.detached.contains(&chat) && !list.iter().any(|x| x.id == m.id) {
+                    list.push(m);
+                }
+                self.apply_read(chat);
+                if self.selected == Some(chat) {
+                    self.refresh_list(true, true, cx);
+                }
+            }
+            Event::Edited(m) => {
+                let chat = m.chat_id;
+                if let Some(slot) =
+                    self.msgs.get_mut(&chat).and_then(|l| l.iter_mut().find(|x| x.id == m.id))
+                {
+                    *slot = m;
+                }
+                if self.selected == Some(chat) {
+                    self.refresh_list(false, false, cx);
+                }
+            }
+            Event::Deleted { chat, ids } => {
+                for (cid, list) in self.msgs.iter_mut() {
+                    // Без номера чата удаление относится к обычным чатам, не к каналам.
+                    let applies = match chat {
+                        Some(c) => *cid == c,
+                        None => *cid > -1_000_000_000_000,
+                    };
+                    if applies {
+                        list.retain(|m| !ids.contains(&m.id));
+                    }
+                }
+                if self.picked.get().is_some_and(|p| ids.contains(&p)) {
+                    self.picked.set(None);
+                }
+                self.refresh_list(false, true, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// `count_changed`: число строк поменялось, иначе строки только перемеряются.
+    fn refresh_list(&mut self, to_end: bool, count_changed: bool, cx: &mut Context<Self>) {
+        let list = self.selected.and_then(|id| self.msgs.get(&id)).cloned().unwrap_or_default();
+        let n = list.len();
+        *self.shown.borrow_mut() = list;
+        self.scroller.update(cx, |s, cx| {
+            if count_changed {
+                s.reset(n, cx);
+            } else {
+                s.remeasure(cx);
+            }
+            if to_end {
+                s.scroll_to_end(cx);
+            }
+        });
+    }
+
+    fn open_chat(&mut self, id: i64, cx: &mut Context<Self>) {
+        if self.selected == Some(id) {
+            return;
+        }
+        self.selected = Some(id);
+        self.ready.remove(&id);
+        self.detached.remove(&id);
+        self.search_open = false;
+        self.info_open = false;
+        self.results = None;
+        if let Some(ch) = self.chats.iter_mut().find(|c| c.id == id) {
+            ch.unread = 0;
+        }
+        self.picked.set(None);
+        self.reply = None;
+        self.editing = None;
+        self.screen_gen += 1;
+        self.refresh_list(true, true, cx);
+        let _ = self.tg.cmds.send(Cmd::OpenChat(id));
+        cx.notify();
+    }
+
+    /// Проставляет «прочитано» у своих сообщений чата по последней известной отметке.
+    fn apply_read(&mut self, chat: i64) {
+        let max = self.read_out.get(&chat).copied().unwrap_or(0);
+        if let Some(list) = self.msgs.get_mut(&chat) {
+            for m in list.iter_mut() {
+                m.read = m.outgoing && m.id <= max;
+            }
+        }
+    }
+
+    fn is_typing(&self, chat: i64) -> bool {
+        self.typing.get(&chat).is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(6))
+    }
+
+    fn results_view(&mut self, chat: i64, cx: &mut Context<Self>) -> AnyElement {
+        let col = div().id("results").size_full().overflow_y_scroll().px_3();
+        let hint = |t: &str| div().p_4().text_color(c(theme::SUB)).child(t.to_string()).into_any_element();
+        if self.searching {
+            return col.child(hint("Ищу…")).into_any_element();
+        }
+        let Some((rc, query, msgs)) = &self.results else {
+            return col.child(hint("Введите слово и нажмите Enter.")).into_any_element();
+        };
+        if *rc != chat {
+            return col.child(hint("Введите слово и нажмите Enter.")).into_any_element();
+        }
+        if msgs.is_empty() {
+            return col.child(hint(&format!("По запросу «{query}» ничего не найдено."))).into_any_element();
+        }
+        let rows: Vec<_> = msgs
+            .iter()
+            .map(|m| {
+                let id = m.id;
+                let who = if m.outgoing { "Вы".to_string() } else if m.sender.is_empty() { String::new() } else { m.sender.clone() };
+                div()
+                    .id(("res", id as usize))
+                    .px_3()
+                    .py_2()
+                    .rounded(px(theme::R_BUTTON))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c(theme::DIALOG_OVER)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let _ = this.tg.cmds.send(Cmd::Jump { chat, id });
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(c(theme::SUB))
+                            .child(format!("{} {}  {}", fmt_date(m.date), fmt_time(m.date), who)),
+                    )
+                    .child(div().text_color(c(theme::FG)).child(short(&m.text, 140)))
+            })
+            .collect();
+        col.children(rows).into_any_element()
+    }
+
+    fn info_panel(&self, chat: i64, title: &str, cx: &mut Context<Self>) -> AnyElement {
+        let ch = self.chats.iter().find(|c| c.id == chat);
+        let kind = match ch.map(|c| c.kind) {
+            Some(crate::model::ChatKind::Bot) => "бот",
+            Some(crate::model::ChatKind::Group) => "группа",
+            Some(crate::model::ChatKind::Channel) => "канал",
+            _ => "личный чат",
+        };
+        let mut col = div()
+            .id("info-panel")
+            .absolute()
+            .top_0()
+            .right_0()
+            .h_full()
+            .w(px(320.))
+            .occlude()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .rounded(px(theme::R_PANEL))
+            .bg(c(theme::PANEL))
+            .border_1()
+            .border_color(c(0x2a2c33))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(div().text_sm().text_color(c(theme::SUB)).child("Профиль"))
+                    .child(self.pill("info-close", "✕", cx, |this, _, cx| {
+                        this.info_open = false;
+                        cx.notify();
+                    })),
+            );
+        let avatar = div().size(px(96.)).flex().items_center().justify_center().rounded_full().overflow_hidden().bg(c(theme::DIALOG_ACTIVE));
+        col = col.child(div().flex().justify_center().py_2().child(match self.avatars.get(&chat) {
+            Some(p) => avatar.child(img(p.clone()).size(px(96.)).object_fit(ObjectFit::Cover)),
+            None => avatar.text_size(px(36.)).child(title.chars().next().map(|c| c.to_string()).unwrap_or_default()),
+        }));
+        col = col
+            .child(div().text_lg().text_color(c(theme::FG)).child(title.to_string()))
+            .child(div().text_sm().text_color(c(theme::SUB)).child(kind));
+        let row = |label: &str, value: String| {
+            div()
+                .py_1()
+                .child(div().text_xs().text_color(c(theme::SUB)).child(label.to_string()))
+                .child(div().text_color(c(theme::FG)).child(value))
+        };
+        match self.info.get(&chat) {
+            None => col = col.child(div().text_color(c(theme::SUB)).child("Загрузка…")),
+            Some(i) => {
+                if !i.username.is_empty() {
+                    col = col.child(row("Имя пользователя", format!("@{}", i.username)));
+                }
+                if !i.phone.is_empty() {
+                    col = col.child(row("Телефон", i.phone.clone()));
+                }
+                if !i.about.is_empty() {
+                    col = col.child(row("О себе", i.about.clone()));
+                }
+                if i.members > 0 {
+                    col = col.child(row("Участников", i.members.to_string()));
+                }
+                if !i.list.is_empty() {
+                    col = col.child(div().text_xs().text_color(c(theme::SUB)).pt_2().child("Участники"));
+                    col = col.children(i.list.iter().map(|n| div().py_1().text_color(c(theme::FG)).child(n.clone())));
+                }
+            }
+        }
+        deferred(col).with_priority(5).into_any_element()
+    }
+
+    fn settings_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let toggle = |this: &Self, key: &'static str, label: &str, hint: &str, on: bool, cx: &mut Context<Self>, set: fn(bool)| {
+            let _ = this;
+            div()
+                .id(key)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .px_3()
+                .py_2()
+                .rounded(px(theme::R_BUTTON))
+                .cursor_pointer()
+                .hover(|s| s.bg(c(theme::DIALOG_OVER)))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    set(!on);
+                    crate::settings::save();
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .child(div().text_color(c(theme::FG)).child(label.to_string()))
+                        .child(div().text_xs().text_color(c(theme::SUB)).child(hint.to_string())),
+                )
+                .child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .rounded_full()
+                        .text_sm()
+                        .bg(if on { c(theme::OUT_BG) } else { c(theme::DIALOG_ACTIVE) })
+                        .text_color(if on { c(theme::OUT_FG) } else { c(theme::SUB) })
+                        .child(if on { "Вкл" } else { "Выкл" }),
+                )
+        };
+        let card = div()
+            .w(px(460.))
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .rounded(px(theme::R_PANEL))
+            .bg(c(theme::PANEL))
+            .border_1()
+            .border_color(c(0x2a2c33))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .pb_2()
+                    .child(div().text_lg().text_color(c(theme::FG)).child("Настройки"))
+                    .child(self.pill("settings-close", "✕", cx, |this, _, cx| {
+                        this.settings_open = false;
+                        cx.notify();
+                    })),
+            )
+            .child(toggle(self, "set-notify", "Уведомления", "Всплывающее окно о новом сообщении, когда окно не в фокусе", crate::settings::notify(), cx, crate::settings::set_notify))
+            .child(toggle(self, "set-flash", "Мигание на панели задач", "Кнопка окна мигает при новом сообщении", crate::settings::flash(), cx, crate::settings::set_flash))
+            .child(toggle(self, "set-tray", "Сворачивать в трей", "Крестик прячет окно в трей, выйти можно из меню значка", crate::settings::close_to_tray(), cx, crate::settings::set_close_to_tray));
+        deferred(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(hsla(0., 0., 0., 0.55))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                    this.settings_open = false;
+                    cx.notify();
+                }))
+                .child(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(card)),
+        )
+        .with_priority(20)
+        .into_any_element()
+    }
+
+    fn check_top(&mut self, cx: &mut Context<Self>) {
+        let Some(chat) = self.selected else { return };
+        if !self.ready.contains(&chat) || self.exhausted.contains(&chat) {
+            return;
+        }
+        let Some(first) = self.msgs.get(&chat).and_then(|l| l.first()).map(|m| m.id) else { return };
+        if self.older_pending == Some((chat, first)) {
+            return;
+        }
+        if self.scroller.read(cx).logical_scroll_top().item_ix > 0 {
+            return;
+        }
+        self.older_pending = Some((chat, first));
+        let _ = self.tg.cmds.send(Cmd::LoadOlder { chat, before_id: first });
+    }
+
+    fn run_search(&mut self, cx: &mut Context<Self>) {
+        let query = self.msg_search.read(cx).value().trim().to_string();
+        let Some(chat) = self.selected else { return };
+        if query.is_empty() {
+            self.results = None;
+        } else {
+            self.searching = true;
+            let _ = self.tg.cmds.send(Cmd::Search { chat, query });
+        }
+        cx.notify();
+    }
+
+    fn media_click(&mut self, chat: i64, id: i32, cx: &mut Context<Self>) {
+        let key = (chat, id);
+        let target = {
+            let st = self.media.borrow();
+            st.done.get(&key).or_else(|| st.previews.get(&key)).cloned()
+        };
+        if let Some(p) = target {
+            open_path(&p);
+            return;
+        }
+        let is_image = self
+            .msgs
+            .get(&chat)
+            .and_then(|l| l.iter().find(|m| m.id == id))
+            .and_then(|m| m.media.as_ref())
+            .is_some_and(|mi| matches!(mi.kind, MediaKind::Photo | MediaKind::Sticker));
+        if is_image {
+            return;
+        }
+        if self.media.borrow_mut().busy.insert(key) {
+            let _ = self.tg.cmds.send(Cmd::Download { chat, id });
+            self.refresh_list(false, false, cx);
+        }
+    }
+
+    fn send_files(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(chat) = self.selected else { return };
+        let caption = self.compose.read(cx).value().to_string();
+        if !caption.is_empty() {
+            self.compose.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        for (i, path) in paths.into_iter().enumerate() {
+            let first = i == 0;
+            let _ = self.tg.cmds.send(Cmd::SendFile {
+                chat,
+                path,
+                caption: if first { caption.clone() } else { String::new() },
+                reply_to: if first { self.reply.take() } else { None },
+            });
+        }
+        cx.notify();
+    }
+
+    fn pick_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                this.update_in(cx, |this, window, cx| this.send_files(paths, window, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    fn open_menu(&mut self, id: i32, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        self.picked.set(Some(id));
+        self.menu = Some((id, pos));
+        cx.notify();
+    }
+
+    fn close_menu(&mut self, cx: &mut Context<Self>) {
+        if self.menu.take().is_some() {
+            self.picked.set(None);
+            cx.notify();
+        }
+    }
+
+    /// Панель как в Telegram: ряд реакций сверху и список действий под ним.
+    fn menu_view(&self, id: i32, pos: Point<Pixels>, cx: &mut Context<Self>) -> AnyElement {
+        let Some(m) = self.shown.borrow().iter().find(|x| x.id == id).cloned() else {
+            return div().into_any_element();
+        };
+        let is_pinned = self.selected.and_then(|c| self.pinned.get(&c)).is_some_and(|p| p.id == id);
+        let mut reactions = div()
+            .flex()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .rounded(px(theme::R_BOX))
+            .bg(c(theme::PANEL))
+            .border_1()
+            .border_color(c(0x2a2c33));
+        for (i, emoji) in ["👍", "❤", "😂", "🔥", "😮", "😢"].into_iter().enumerate() {
+            let mine = m.reactions.iter().any(|r| r.emoji == emoji && r.mine);
+            reactions = reactions.child(
+                div()
+                    .id(("re", i))
+                    .size(px(34.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .cursor_pointer()
+                    .bg(if mine { c(theme::DIALOG_ACTIVE) } else { c(theme::PANEL) })
+                    .hover(|s| s.bg(c(theme::DIALOG_OVER)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(chat) = this.selected {
+                            let _ = this.tg.cmds.send(Cmd::React { chat, id, emoji: emoji.to_string(), remove: mine });
+                        }
+                        this.close_menu(cx);
+                    }))
+                    .child(emoji),
+            );
+        }
+        let item = |key: &'static str, label: &str, danger: bool, cx: &mut Context<Self>,
+                    on: Box<dyn Fn(&mut Self, &mut Window, &mut Context<Self>)>| {
+            div()
+                .id(key)
+                .px_4()
+                .py_2()
+                .cursor_pointer()
+                .text_color(if danger { c(theme::RED) } else { c(theme::FG) })
+                .hover(|s| s.bg(c(theme::DIALOG_OVER)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    on(this, window, cx);
+                    this.close_menu(cx);
+                }))
+                .child(label.to_string())
+        };
+        let mut list = div()
+            .w(px(220.))
+            .py_1()
+            .rounded(px(theme::R_BOX))
+            .bg(c(theme::PANEL))
+            .border_1()
+            .border_color(c(0x2a2c33))
+            .overflow_hidden()
+            .child(item("m-reply", "Ответить", false, cx, Box::new(move |this, _, _| {
+                this.reply = Some(id);
+                this.editing = None;
+            })))
+            .child(item("m-pin", if is_pinned { "Открепить" } else { "Закрепить" }, false, cx, Box::new(move |this, _, _| {
+                if let Some(chat) = this.selected {
+                    let _ = this.tg.cmds.send(Cmd::Pin { chat, id, pin: !is_pinned });
+                }
+            })));
+        if !m.text.is_empty() {
+            let text = m.text.clone();
+            list = list.child(item("m-copy", "Копировать текст", false, cx, Box::new(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            })));
+        }
+        if m.outgoing {
+            let text = m.text.clone();
+            list = list
+                .child(item("m-edit", "Изменить", false, cx, Box::new(move |this, window, cx| {
+                    this.editing = Some(id);
+                    this.reply = None;
+                    let t = text.clone();
+                    this.compose.update(cx, |s, cx| s.set_value(t, window, cx));
+                })))
+                .child(item("m-del", "Удалить", true, cx, Box::new(move |this, _, _| {
+                    if let Some(chat) = this.selected {
+                        let _ = this.tg.cmds.send(Cmd::Delete { chat, id });
+                    }
+                })));
+        }
+        // Затемнения нет: пустая подложка ловит клики снаружи и закрывает меню.
+        deferred(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .occlude()
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_menu(cx)))
+                .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| this.close_menu(cx)))
+                .child(
+                    div()
+                        .absolute()
+                        .left(pos.x)
+                        .top(pos.y)
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(reactions)
+                        .child(list),
+                ),
+        )
+        .with_priority(10)
+        .into_any_element()
+    }
+
+    fn picked_msg(&self) -> Option<Msg> {
+        let id = self.picked.get()?;
+        self.shown.borrow().iter().find(|m| m.id == id).cloned()
+    }
+
+    // ---- отрисовка ----
+
+    fn login_view(&self, title: &str, input: &Entity<InputState>) -> Div {
+        div().size_full().flex().items_center().justify_center().child(
+            div()
+                .w(px(360.))
+                .p_6()
+                .gap_4()
+                .flex()
+                .flex_col()
+                .rounded(px(theme::R_PANEL))
+                .bg(c(theme::PANEL))
+                .child(div().text_xl().text_color(c(theme::FG)).child("ciel"))
+                .child(div().text_color(c(theme::SUB)).child(title.to_string()))
+                .child(Input::new(input))
+                .children(
+                    self.error.clone().map(|e| div().text_sm().text_color(c(theme::RED)).child(e)),
+                ),
+        )
+    }
+
+    fn chat_row(&self, chat: &Chat, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = chat.id;
+        let active = self.selected == Some(id);
+        let initial =
+            chat.name.chars().next().map(|ch| ch.to_uppercase().to_string()).unwrap_or_default();
+        let avatar = self.avatars.get(&id).cloned();
+        div()
+            .id(("chat", id as usize))
+            .flex()
+            .gap_3()
+            .items_center()
+            .px_3()
+            .py_2()
+            .mx_2()
+            .rounded(px(theme::R_BOX))
+            .cursor_pointer()
+            .bg(if active { c(theme::DIALOG_ACTIVE) } else { c(theme::PANEL) })
+            .hover(|s| s.bg(c(if active { theme::DIALOG_ACTIVE } else { theme::DIALOG_OVER })))
+            .on_click(cx.listener(move |this, _, _, cx| this.open_chat(id, cx)))
+            .child(
+                div()
+                    .size(px(44.))
+                    .flex_none()
+                    .rounded_full()
+                    .overflow_hidden()
+                    .bg(c(0x2c2d31))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(c(theme::FG))
+                    .child(match avatar {
+                        Some(path) => img(path)
+                            .size(px(44.))
+                            .object_fit(ObjectFit::Cover)
+                            .into_any_element(),
+                        None => div().child(initial).into_any_element(),
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .child(div().truncate().text_color(c(theme::FG)).child(chat.name.clone()))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(c(theme::SUB))
+                                    .child(fmt_time(chat.last_date)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_sm()
+                                    .text_color(c(theme::DIALOG_TEXT))
+                                    .child(if self.is_typing(chat.id) { "печатает…".to_string() } else { chat.last_text.replace('\n', " ") }),
+                            )
+                            .children((chat.unread > 0).then(|| {
+                                div()
+                                    .px_2()
+                                    .rounded_full()
+                                    .bg(c(theme::FG))
+                                    .text_color(c(theme::OUT_FG))
+                                    .text_xs()
+                                    .child(chat.unread.to_string())
+                            })),
+                    ),
+            )
+    }
+
+    fn pill(&self, id: &'static str, label: &str, cx: &mut Context<Self>,
+            on: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> impl IntoElement {
+        div()
+            .id(id)
+            .px_3()
+            .py_1()
+            .rounded(px(theme::R_BUTTON))
+            .bg(c(theme::DIALOG_ACTIVE))
+            .text_sm()
+            .text_color(c(theme::FG))
+            .cursor_pointer()
+            .hover(|s| s.bg(c(0x2e3037)))
+            .on_click(cx.listener(move |this, _, window, cx| on(this, window, cx)))
+            .child(label.to_string())
+    }
+
+    fn main_view(&mut self, cx: &mut Context<Self>) -> Div {
+        let q = self.search.read(cx).value().to_lowercase();
+        let chats: Vec<Chat> = self
+            .chats
+            .iter()
+            .filter(|ch| match self.folder.checked_sub(1).and_then(|i| self.folders.get(i)) {
+                Some(f) => f.contains(ch),
+                None => true,
+            })
+            .filter(|ch| q.is_empty() || ch.name.to_lowercase().contains(&q))
+            .cloned()
+            .collect();
+        let rows: Vec<AnyElement> =
+            chats.iter().map(|ch| self.chat_row(ch, cx).into_any_element()).collect();
+
+        let sidebar = div()
+            .w(px(340.))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .py_2()
+            .rounded(px(theme::R_PANEL))
+            .bg(c(theme::PANEL))
+            .overflow_hidden()
+            .child(
+                div()
+                    .mx_3()
+                    .mb_2()
+                    .px_3()
+                    .py_1()
+                    .rounded(px(theme::R_BUTTON))
+                    .bg(c(0x1e1f22))
+                    .child(Input::new(&self.search).appearance(false).bordered(false)),
+            )
+            .children((!self.folders.is_empty()).then(|| {
+                let mut tabs = div().id("folders").px_3().pb_2().flex().gap_1().overflow_x_scroll();
+                let mut names = vec!["Все".to_string()];
+                names.extend(self.folders.iter().map(|f| f.title.clone()));
+                for (i, name) in names.into_iter().enumerate() {
+                    let active = self.folder == i;
+                    tabs = tabs.child(
+                        div()
+                            .id(("folder", i))
+                            .flex_none()
+                            .px_3()
+                            .py_1()
+                            .rounded(px(theme::R_BUTTON))
+                            .text_sm()
+                            .cursor_pointer()
+                            .bg(if active { c(theme::DIALOG_ACTIVE) } else { c(theme::PANEL) })
+                            .text_color(if active { c(theme::FG) } else { c(theme::SUB) })
+                            .hover(|s| s.bg(c(theme::DIALOG_OVER)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.folder = i;
+                                cx.notify();
+                            }))
+                            .child(name),
+                    );
+                }
+                tabs
+            }))
+            .child(div().id("chats").flex_1().overflow_y_scroll().children(rows))
+            .child(div().px_3().py_2().child(self.pill("open-settings", "⚙ Настройки", cx, |this, _, cx| {
+                this.settings_open = true;
+                cx.notify();
+            })));
+
+        // Строка ленты: пузырь с ответом, пометкой «изменено» и подсветкой выбранного.
+        let shown = self.shown.clone();
+        let picked = self.picked.clone();
+        let media_state = self.media.clone();
+        let this = cx.entity().downgrade();
+        let list = MessageScroller::new("history", self.scroller.clone(), move |ix, _, _| {
+            let all = shown.borrow();
+            let Some(m) = all.get(ix).cloned() else { return div().into_any_element() };
+            let quote = m.reply_to.and_then(|rid| {
+                all.iter().find(|x| x.id == rid).map(|x| short(&x.text, 60))
+            });
+            drop(all);
+            let id = m.id;
+            let weak = this.clone();
+            let (w_close, w_open) = (weak.clone(), weak.clone());
+            let extra = media_block(&m, &media_state.borrow(), &weak);
+            bubble(&m, quote, picked.get() == Some(id), extra)
+                .id(("msg", id as usize))
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    w_close.update(cx, |this, cx| this.close_menu(cx)).ok();
+                })
+                .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+                    let pos = ev.position;
+                    w_open.update(cx, |this, cx| this.open_menu(id, pos, cx)).ok();
+                })
+                .into_any_element()
+        });
+
+        // Панель действий над полем ввода.
+        let mut strip = div().px_4().flex().flex_wrap().gap_2().items_center();
+        let mut has_strip = false;
+        let mut context = None;
+        if let Some(rid) = self.reply {
+            let t = self.shown.borrow().iter().find(|x| x.id == rid).map(|x| short(&x.text, 80));
+            context = Some(format!("Ответ: {}", t.unwrap_or_default()));
+        } else if self.editing.is_some() {
+            context = Some("Изменение сообщения".to_string());
+        }
+        if let Some(text) = context {
+            has_strip = true;
+            strip = strip
+                .child(div().flex_1().truncate().text_sm().text_color(c(theme::SUB)).child(text))
+                .child(self.pill("act-cancel", "Отмена", cx, |this, window, cx| {
+                    if this.editing.take().is_some() {
+                        this.compose.update(cx, |s, cx| s.set_value("", window, cx));
+                    }
+                    this.reply = None;
+                    cx.notify();
+                }));
+        }
+
+        let pane = match self.selected {
+            None => div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(c(theme::SUB))
+                .child("Выберите чат"),
+            Some(id) => {
+                let title = self
+                    .chats
+                    .iter()
+                    .find(|ch| ch.id == id)
+                    .map(|ch| ch.name.clone())
+                    .unwrap_or_default();
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .children(self.info_open.then(|| self.info_panel(id, &title, cx)))
+                    .child(
+                        div()
+                            .px_4()
+                            .py_3()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_color(c(theme::FG))
+                            .child(
+                                div()
+                                    .child(
+                                        div()
+                                            .id("chat-title")
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.info_open = !this.info_open;
+                                                if this.info_open && !this.info.contains_key(&id) {
+                                                    let _ = this.tg.cmds.send(Cmd::Info { chat: id });
+                                                }
+                                                cx.notify();
+                                            }))
+                                            .child(title.clone()),
+                                    )
+                                    .children(self.is_typing(id).then(|| div().text_xs().text_color(c(theme::SUB)).child("печатает…"))),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .children(self.detached.contains(&id).then(|| {
+                                        self.pill("to-last", "К последним ↓", cx, move |this, _, cx| {
+                                            this.detached.remove(&id);
+                                            this.ready.remove(&id);
+                                            let _ = this.tg.cmds.send(Cmd::OpenChat(id));
+                                            cx.notify();
+                                        })
+                                    }))
+                                    .child(self.pill("search-toggle", if self.search_open { "✕" } else { "🔍" }, cx, |this, window, cx| {
+                                        this.search_open = !this.search_open;
+                                        this.results = None;
+                                        if this.search_open {
+                                            this.msg_search.update(cx, |s, cx| s.focus(window, cx));
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .children(self.search_open.then(|| {
+                        div()
+                            .mx_3()
+                            .mb_1()
+                            .px_3()
+                            .py_1()
+                            .rounded(px(theme::R_BUTTON))
+                            .bg(c(theme::COMPOSE))
+                            .child(Input::new(&self.msg_search).appearance(false).bordered(false))
+                    }))
+                    .children(self.pinned.get(&id).map(|p| {
+                        div()
+                            .mx_3()
+                            .mb_1()
+                            .px_3()
+                            .py_1()
+                            .rounded(px(theme::R_BUTTON))
+                            .bg(c(theme::COMPOSE))
+                            .text_sm()
+                            .text_color(c(theme::DIALOG_TEXT))
+                            .truncate()
+                            .child(format!("📌 {}", short(&p.text, 100)))
+                    }))
+                    .child(div().flex_1().min_h_0().child(if self.search_open {
+                        self.results_view(id, cx)
+                    } else {
+                        list.into_any_element()
+                    }))
+                    .children(has_strip.then(|| strip.py_1()))
+                    .child(
+                        div()
+                            .m_3()
+                            .px_3()
+                            .py_2()
+                            .rounded(px(theme::R_BUTTON))
+                            .bg(c(theme::COMPOSE))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(self.pill("attach", "📎", cx, |this, window, cx| this.pick_files(window, cx)))
+                            .child(div().flex_1().child(Input::new(&self.compose).appearance(false).bordered(false))),
+                    )
+            }
+        };
+
+        // Смена чата: панель плавно проявляется.
+        let pane = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.send_files(paths.paths().to_vec(), window, cx);
+            }))
+            .child(pane).with_animation(
+            ("pane", self.screen_gen),
+            Animation::new(theme::FADE).with_easing(theme::ease_out_cubic),
+            |el, t| el.opacity(t),
+        );
+
+        let menu = self.menu.map(|(id, pos)| self.menu_view(id, pos, cx));
+        let settings = self.settings_open.then(|| self.settings_view(cx));
+        div().size_full().relative().flex().gap_2().p_2().child(sidebar).child(pane).children(menu).children(settings)
+    }
+}
+
+/// Текст сообщения с жирным, курсивом, кодом и кликабельными ссылками.
+fn rich_text(m: &Msg) -> AnyElement {
+    if m.spans.is_empty() {
+        return m.text.clone().into_any_element();
+    }
+    let ink = if m.outgoing { c(theme::OUT_FG) } else { c(theme::FG) };
+    let style_of = |kind: &SpanKind, into: &mut HighlightStyle| match kind {
+        SpanKind::Bold => into.font_weight = Some(FontWeight::BOLD),
+        SpanKind::Italic => into.font_style = Some(FontStyle::Italic),
+        SpanKind::Underline => {
+            into.underline = Some(UnderlineStyle { thickness: px(1.), color: Some(ink), wavy: false })
+        }
+        SpanKind::Strike => {
+            into.strikethrough = Some(StrikethroughStyle { thickness: px(1.), color: Some(ink) })
+        }
+        SpanKind::Code => into.background_color = Some(hsla(0., 0., 0.5, 0.25)),
+        SpanKind::Link(_) => {
+            into.underline = Some(UnderlineStyle { thickness: px(1.), color: Some(ink), wavy: false })
+        }
+    };
+    // Участки могут перекрываться (жирный + ссылка): режем по границам и складываем стили.
+    let mut cuts: Vec<usize> = vec![0, m.text.len()];
+    for sp in &m.spans {
+        cuts.push(sp.range.start.min(m.text.len()));
+        cuts.push(sp.range.end.min(m.text.len()));
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+    for w in cuts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let mut st = HighlightStyle::default();
+        let mut any = false;
+        for sp in m.spans.iter().filter(|sp: &&Span| sp.range.start <= a && sp.range.end >= b) {
+            style_of(&sp.kind, &mut st);
+            any = true;
+        }
+        if any {
+            highlights.push((a..b, st));
+        }
+    }
+    let links: Vec<(Range<usize>, String)> = m
+        .spans
+        .iter()
+        .filter_map(|sp| match &sp.kind {
+            SpanKind::Link(u) => Some((sp.range.clone(), u.clone())),
+            _ => None,
+        })
+        .collect();
+    let styled = StyledText::new(m.text.clone()).with_highlights(highlights);
+    if links.is_empty() {
+        return styled.into_any_element();
+    }
+    let ranges: Vec<Range<usize>> = links.iter().map(|(r, _)| r.clone()).collect();
+    let urls: Vec<String> = links.into_iter().map(|(_, u)| u).collect();
+    InteractiveText::new(("txt", m.id as usize), styled)
+        .on_click(ranges, move |ix, _, cx| {
+            if let Some(u) = urls.get(ix) {
+                // Открываем только обычные веб-ссылки.
+                if u.starts_with("http://") || u.starts_with("https://") {
+                    cx.open_url(u);
+                }
+            }
+        })
+        .into_any_element()
+}
+
+/// Вложение внутри пузыря: картинка с нужными пропорциями или карточка файла.
+fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<AnyElement> {
+    let mi = m.media.as_ref()?;
+    let key = (m.chat_id, m.id);
+    let (chat, id) = key;
+    let w = weak.clone();
+    let click = move |_: &MouseDownEvent, _: &mut Window, cx: &mut App| {
+        w.update(cx, |this, cx| this.media_click(chat, id, cx)).ok();
+    };
+    let tint = hsla(0., 0., 0.5, 0.15);
+    Some(match mi.kind {
+        MediaKind::Photo => {
+            let (bw, bh) = fit_box(mi.w, mi.h);
+            let holder = div()
+                .id(("media", id as usize))
+                .w(px(bw))
+                .h(px(bh))
+                .mb_1()
+                .rounded(px(12.))
+                .overflow_hidden()
+                .bg(tint)
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, click);
+            match st.previews.get(&key) {
+                Some(p) => holder
+                    .child(img(p.clone()).w(px(bw)).h(px(bh)).object_fit(ObjectFit::Cover))
+                    .into_any_element(),
+                None => holder.flex().items_center().justify_center().child("🖼").into_any_element(),
+            }
+        }
+        MediaKind::Sticker => match (st.previews.get(&key), mi.animated) {
+            (Some(p), false) => div()
+                .id(("media", id as usize))
+                .size(px(160.))
+                .child(img(p.clone()).size(px(160.)).object_fit(ObjectFit::Contain))
+                .into_any_element(),
+            _ => div().text_size(px(64.)).child(mi.label.clone()).into_any_element(),
+        },
+        MediaKind::Other => div().mb_1().child(mi.label.clone()).into_any_element(),
+        kind => {
+            let (icon, title) = match kind {
+                MediaKind::Voice => ("🎤", "Голосовое сообщение".to_string()),
+                MediaKind::Video => ("🎬", "Видео".to_string()),
+                MediaKind::Audio => ("🎵", if mi.label.is_empty() { "Аудио".into() } else { mi.label.clone() }),
+                _ => ("📄", if mi.label.is_empty() { "Файл".into() } else { mi.label.clone() }),
+            };
+            let mut sub = Vec::new();
+            if mi.duration > 0 {
+                sub.push(fmt_duration(mi.duration));
+            }
+            if mi.size > 0 {
+                sub.push(fmt_size(mi.size));
+            }
+            let state = if st.busy.contains(&key) {
+                "скачивается…"
+            } else if st.done.contains_key(&key) {
+                "открыть"
+            } else {
+                "скачать"
+            };
+            sub.push(state.to_string());
+            div()
+                .id(("media", id as usize))
+                .mb_1()
+                .flex()
+                .items_center()
+                .gap_3()
+                .px_3()
+                .py_2()
+                .rounded(px(12.))
+                .bg(tint)
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, click)
+                .child(div().size(px(40.)).flex().items_center().justify_center().rounded_full().bg(tint).child(icon))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(div().child(title))
+                        .child(div().text_xs().opacity(0.7).child(sub.join(" · "))),
+                )
+                .into_any_element()
+        }
+    })
+}
+
+fn bubble(m: &Msg, quote: Option<String>, picked: bool, extra: Option<AnyElement>) -> Div {
+    if let Some(text) = &m.service {
+        return div().w_full().py_2().flex().justify_center().child(
+            div()
+                .px_3()
+                .py_1()
+                .rounded_full()
+                .bg(hsla(0., 0., 0.5, 0.18))
+                .text_sm()
+                .text_color(c(theme::DIALOG_TEXT))
+                .child(text.clone()),
+        );
+    }
+    let (bg, fg, date) = if m.outgoing {
+        (theme::OUT_BG, theme::OUT_FG, theme::OUT_DATE)
+    } else {
+        (theme::IN_BG, theme::FG, theme::IN_DATE)
+    };
+    let row = div().w_full().px_4().py_1().flex();
+    let row = if m.outgoing { row.justify_end() } else { row.justify_start() };
+    let mut stamp = if m.edited {
+        format!("изменено  {}", fmt_time(m.date))
+    } else {
+        fmt_time(m.date)
+    };
+    if m.outgoing {
+        stamp.push_str(if m.read { "  ✓✓" } else { "  ✓" });
+    }
+    row.child(
+        div()
+            .max_w(px(520.))
+            .px_3()
+            .py_2()
+            .rounded(px(theme::R_BUBBLE))
+            .bg(c(bg))
+            .text_color(c(fg))
+            .when(picked, |d| d.border_2().border_color(c(0x8e8f92)))
+            .children(quote.map(|q| {
+                div()
+                    .mb_1()
+                    .pl_2()
+                    .border_l_2()
+                    .border_color(c(date))
+                    .text_sm()
+                    .text_color(c(date))
+                    .child(q)
+            }))
+            .children(extra)
+            .children((!m.text.is_empty()).then(|| rich_text(m)))
+            .children((!m.reactions.is_empty()).then(|| {
+                div().mt_1().flex().flex_wrap().gap_1().children(m.reactions.iter().map(|r| {
+                    div()
+                        .px_2()
+                        .rounded_full()
+                        .text_xs()
+                        .bg(if r.mine { c(0x8e8f92) } else { hsla(0., 0., 0.5, 0.25) })
+                        .child(format!("{} {}", r.emoji, r.count))
+                }))
+            }))
+            .child(div().text_xs().text_color(c(date)).flex().justify_end().child(stamp)),
+    )
+}
+
+impl Render for Cielgram {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = match self.phase.clone() {
+            Phase::Connecting => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(c(theme::SUB))
+                .child(self.error.clone().unwrap_or_else(|| "Подключение…".into())),
+            Phase::NeedKeys => div().size_full().flex().items_center().justify_center().child(
+                div()
+                    .w(px(440.))
+                    .p_6()
+                    .gap_3()
+                    .flex()
+                    .flex_col()
+                    .rounded(px(theme::R_PANEL))
+                    .bg(c(theme::PANEL))
+                    .child(div().text_xl().text_color(c(theme::FG)).child("ciel"))
+                    .child(div().text_color(c(theme::FG)).child("Нужны ключи Telegram API"))
+                    .child(div().text_sm().text_color(c(theme::SUB)).child(
+                        "Откройте my.telegram.org, войдите, выберите «API development tools», создайте приложение и скопируйте api_id и api_hash сюда. Они сохранятся только на этом компьютере, в файле config.txt рядом с данными программы. Никому их не показывайте.",
+                    ))
+                    .child(self.pill("open-my-telegram", "Открыть my.telegram.org", cx, |_, _, cx| {
+                        cx.open_url("https://my.telegram.org/apps");
+                    }))
+                    .child(Input::new(&self.key_id))
+                    .child(Input::new(&self.key_hash))
+                    .child(self.pill("keys-save", "Сохранить и продолжить", cx, |this, window, cx| {
+                        this.submit(4, window, cx);
+                    }))
+                    .children(self.error.clone().map(|e| div().text_sm().text_color(c(theme::RED)).child(e))),
+            ),
+            Phase::NeedPhone => self.login_view("Введите номер телефона", &self.phone),
+            Phase::NeedCode => self.login_view("Введите код из Telegram", &self.code),
+            Phase::NeedPassword { hint } => {
+                let t = if hint.is_empty() {
+                    "Введите облачный пароль".to_string()
+                } else {
+                    format!("Облачный пароль (подсказка: {hint})")
+                };
+                self.login_view(&t, &self.password)
+            }
+            Phase::Ready { .. } => self.main_view(cx),
+        };
+        div().size_full().bg(c(theme::BACKDROP)).text_color(c(theme::FG)).child(body.with_animation(
+            ("screen", self.screen_gen),
+            Animation::new(theme::SLIDE).with_easing(theme::ease_out_cubic),
+            |el, t| el.opacity(t),
+        ))
+    }
+}

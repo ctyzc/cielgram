@@ -1,0 +1,21 @@
+name: Task / Задача
+description: Take a task from docs/TASKS.md
+labels: [task]
+body:
+  - type: input
+    id: number
+    attributes:
+      label: Task number from docs/TASKS.md
+    validations:
+      required: true
+  - type: textarea
+    id: plan
+    attributes:
+      label: How you plan to do it (a few lines)
+  - type: checkboxes
+    id: ack
+    attributes:
+      label: Checks
+      options:
+        - label: I read CONTRIBUTING.md and docs/ARCHITECTURE.md
+          required: true

@@ -1,0 +1,21 @@
+name: Bug / Ошибка
+description: Something does not work
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+  - type: input
+    id: version
+    attributes:
+      label: Version (release tag or commit)
+  - type: markdown
+    attributes:
+      value: Do not paste your api_id, api_hash, phone number, login codes or session files.
