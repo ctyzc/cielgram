@@ -33,7 +33,7 @@ GPUI window (ui.rs)  --Cmd-->  network thread (tg/mod.rs)  --Telegram-->  server
 
 ## Demo mode / Демо-режим
 
-`CIEL_DEMO=1` starts with fake chats and messages. Extra switches used for screenshots: `CIEL_DEMO_OPEN=1` (open the first chat), `CIEL_DEMO_MENU=1`, `CIEL_DEMO_INFO=1`, `CIEL_DEMO_SETTINGS=1`, `CIEL_DEMO_SEARCH=1`, `CIEL_DEMO_MEDIA=1`.
+`CIEL_DEMO=1` starts with fake chats and messages. Extra switches used for screenshots: `CIEL_DEMO_OPEN=1` (open the first chat), `CIEL_DEMO_MENU=1`, `CIEL_DEMO_INFO=1`, `CIEL_DEMO_SETTINGS=1`, `CIEL_DEMO_SEARCH=1`, `CIEL_DEMO_MEDIA=1`, `CIEL_DEMO_DRAFT=1` (type text, switch chat and back).
 
 ## Data on disk / Данные на диске
 
