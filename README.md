@@ -47,8 +47,8 @@
 If your copy has no built-in keys (for example, a build from source), the first screen asks for your own `api_id` and `api_hash`: get them at <https://my.telegram.org> (API development tools) and paste them in. They are saved on your computer only, in `%APPDATA%\cielgram-rs\config.txt`:
 
 ```
-TG_ID=1234567
-TG_HASH=0123456789abcdef0123456789abcdef
+TG_ID=<your api_id>
+TG_HASH=<your api_hash>
 ```
 
 Environment variables with the same names work too and take priority. Never share these values or commit them.
