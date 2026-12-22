@@ -61,6 +61,8 @@ fn to_msg(m: &grammers_client::message::Message) -> Msg {
         read: false,
         media: media_info(m),
         forwarded: forwarded_from(m),
+        deleted: false,
+        history: Vec::new(),
         service: m.action().map(|a| service_text(a, &m.sender().map(name_of).unwrap_or_default())),
     }
 }
@@ -945,7 +947,7 @@ async fn handle_cmd(
             }
         }
         Cmd::MarkRead { chat } => {
-            if let Some(peer) = refs.get(&chat) {
+            if let Some(peer) = refs.get(&chat).filter(|_| !crate::settings::ghost()) {
                 client.mark_as_read(*peer).await?;
             }
         }
@@ -992,7 +994,9 @@ async fn history(
     }
     let _ = tx.send(Event::History { chat, msgs, older }).await;
     if !older {
-        let _ = client.mark_as_read(peer).await;
+        if !crate::settings::ghost() {
+            let _ = client.mark_as_read(peer).await;
+        }
         let msg = latest_pinned(client, peer).await;
         let _ = tx.send(Event::Pinned { chat, msg }).await;
     }
@@ -1066,7 +1070,7 @@ pub fn demo() -> Handle {
                         let msgs: Vec<Msg> = (1..=30)
                             .filter(|i| format!("привет сообщение {i}").contains(&q))
                             .take(8)
-                            .map(|i| Msg { id: i, chat_id: chat, outgoing: false, sender: "Анна".into(), text: format!("Привет! Сообщение {i}"), date: now - 60 * (31 - i as i64), reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None })
+                            .map(|i| Msg { id: i, chat_id: chat, outgoing: false, sender: "Анна".into(), text: format!("Привет! Сообщение {i}"), date: now - 60 * (31 - i as i64), reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new() })
                             .collect();
                         let _ = ev_tx.send(Event::SearchResults { chat, query, msgs }).await;
                     }
@@ -1088,6 +1092,8 @@ pub fn demo() -> Handle {
                                 read: i % 2 == 0,
                                 media: demo_media(i),
                                 forwarded: (i == 29).then(|| "Саша".to_string()),
+                                deleted: false,
+                                history: Vec::new(),
                                 service: if i == 12 { Some("Анна закрепила сообщение".to_string()) } else { None },
                                 reactions: if i % 4 == 0 { vec![Reaction { emoji: "👍".into(), count: 2, mine: true }, Reaction { emoji: "🔥".into(), count: 1, mine: false }] } else { Vec::new() },
                                 spans: if i % 3 != 0 { vec![Span { range: 0..13, kind: SpanKind::Bold }, Span { range: 14..28, kind: SpanKind::Italic }, Span { range: 24..32, kind: SpanKind::Link("https://example.com".into()) }] } else { Vec::new() },
@@ -1103,7 +1109,7 @@ pub fn demo() -> Handle {
                             last.reply_to = Some(5);
                         }
                         let _ = ev_tx.send(Event::History { chat: id, msgs, older: false }).await;
-                        let pinned = Msg { id: 5, chat_id: id, outgoing: false, sender: String::new(), text: "Закреплённое сообщение: правила чата".into(), date: now, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None };
+                        let pinned = Msg { id: 5, chat_id: id, outgoing: false, sender: String::new(), text: "Закреплённое сообщение: правила чата".into(), date: now, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new() };
                         let _ = ev_tx.send(Event::Pinned { chat: id, msg: Some(pinned) }).await;
                         if std::env::var_os("CIEL_DEMO_MENU").is_none() {
                             let _ = ev_tx.send(Event::Typing { chat: id, on: true }).await;
@@ -1120,7 +1126,7 @@ pub fn demo() -> Handle {
                     }
                     Cmd::Send { chat, text, .. } => {
                         let _ = ev_tx
-                            .send(Event::New(Msg { id: 1000, chat_id: chat, outgoing: true, sender: String::new(), text, date: now, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None }))
+                            .send(Event::New(Msg { id: 1000, chat_id: chat, outgoing: true, sender: String::new(), text, date: now, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new() }))
                             .await;
                     }
                     _ => {}

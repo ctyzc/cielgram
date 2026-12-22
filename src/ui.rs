@@ -35,6 +35,9 @@ fn open_path(path: &std::path::Path) {
 }
 
 pub struct Cielgram {
+    kept: crate::kept::Kept,
+    /// Что удалили сами из этого окна: такое не сохраняется.
+    own_deleted: std::collections::HashSet<(i64, i32)>,
     /// Что пересылаем: (чат, сообщение). Пока задано, открыт выбор получателя.
     forwarding: Option<(i64, i32)>,
     forward_search: Entity<InputState>,
@@ -211,6 +214,8 @@ impl Cielgram {
             msg_search,
             forward_search,
             forwarding: None,
+            kept: crate::kept::Kept::new(crate::settings::dir().filter(|_| std::env::var_os("CIEL_DEMO").is_none())),
+            own_deleted: Default::default(),
             search_open: false,
             searching: false,
             results: None,
@@ -332,6 +337,7 @@ impl Cielgram {
             }
             Event::Around { chat, msgs, target } => {
                 self.msgs.insert(chat, msgs);
+                self.restore(chat, false);
                 self.detached.insert(chat);
                 self.ready.insert(chat);
                 self.results = None;
@@ -439,6 +445,10 @@ impl Cielgram {
                         let mut all = msgs;
                         all.append(list);
                         *list = all;
+                        let tail = !self.detached.contains(&chat);
+                        let had = list.len();
+                        self.restore(chat, tail);
+                        let n = n + self.msgs.get(&chat).map_or(0, |l| l.len() - had);
                         self.apply_read(chat);
                         if self.selected == Some(chat) {
                             *self.shown.borrow_mut() = self.msgs.get(&chat).cloned().unwrap_or_default();
@@ -449,6 +459,7 @@ impl Cielgram {
                     }
                 } else {
                     self.msgs.insert(chat, msgs);
+                    self.restore(chat, true);
                     self.ready.insert(chat);
                     self.exhausted.remove(&chat);
                     self.detached.remove(&chat);
@@ -460,6 +471,18 @@ impl Cielgram {
                             self.scroller.update(cx, |s, cx| {
                                 s.scroll_to_item(13, cx);
                             });
+                        }
+                        if std::env::var_os("CIEL_DEMO_KEPT").is_some() {
+                            crate::settings::set_keep_deleted(true);
+                            if let Some(l) = self.msgs.get_mut(&chat) {
+                                for m in l.iter_mut() {
+                                    m.deleted = m.id == 28;
+                                    if m.id == 29 {
+                                        m.history = vec!["Первый вариант этого сообщения".into()];
+                                    }
+                                }
+                            }
+                            self.refresh_list(true, true, cx);
                         }
                         if std::env::var_os("CIEL_DEMO_FORWARD").is_some() {
                             self.forwarding = Some((chat, 29));
@@ -524,6 +547,12 @@ impl Cielgram {
                 if let Some(slot) =
                     self.msgs.get_mut(&chat).and_then(|l| l.iter_mut().find(|x| x.id == m.id))
                 {
+                    let mut m = m;
+                    m.history = std::mem::take(&mut slot.history);
+                    if crate::settings::keep_deleted() && slot.text != m.text {
+                        m.history.push(slot.text.clone());
+                        self.kept.put(&m);
+                    }
                     *slot = m;
                 }
                 if self.selected == Some(chat) {
@@ -543,7 +572,19 @@ impl Cielgram {
                         None => *cid > -1_000_000_000_000,
                     };
                     if applies {
-                        list.retain(|m| !ids.contains(&m.id));
+                        let keep = crate::settings::keep_deleted();
+                        let (kept, own) = (&mut self.kept, &self.own_deleted);
+                        list.retain_mut(|m| {
+                            if !ids.contains(&m.id) {
+                                return true;
+                            }
+                            if !keep || m.service.is_some() || own.contains(&(*cid, m.id)) {
+                                return false;
+                            }
+                            m.deleted = true;
+                            kept.put(m);
+                            true
+                        });
                     }
                 }
                 if self.picked.get().is_some_and(|p| ids.contains(&p)) {
@@ -805,11 +846,14 @@ impl Cielgram {
                 }))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .child(div().text_color(c(theme::FG)).child(label.to_string()))
                         .child(div().text_xs().text_color(c(theme::SUB)).child(hint.to_string())),
                 )
                 .child(
                     div()
+                        .flex_shrink_0()
                         .px_3()
                         .py_1()
                         .rounded_full()
@@ -843,7 +887,9 @@ impl Cielgram {
             )
             .child(toggle(self, "set-notify", "Уведомления", "Всплывающее окно о новом сообщении, когда окно не в фокусе", crate::settings::notify(), cx, crate::settings::set_notify))
             .child(toggle(self, "set-flash", "Мигание на панели задач", "Кнопка окна мигает при новом сообщении", crate::settings::flash(), cx, crate::settings::set_flash))
-            .child(toggle(self, "set-tray", "Сворачивать в трей", "Крестик прячет окно в трей, выйти можно из меню значка", crate::settings::close_to_tray(), cx, crate::settings::set_close_to_tray));
+            .child(toggle(self, "set-tray", "Сворачивать в трей", "Крестик прячет окно в трей, выйти можно из меню значка", crate::settings::close_to_tray(), cx, crate::settings::set_close_to_tray))
+            .child(toggle(self, "set-ghost", "Режим призрака", "Собеседник не видит, что вы прочитали", crate::settings::ghost(), cx, crate::settings::set_ghost))
+            .child(toggle(self, "set-keep", "Сохранять удалённые и изменённые", "Удалённые собеседником остаются у вас, у изменённых виден прежний текст", crate::settings::keep_deleted(), cx, crate::settings::set_keep_deleted));
         deferred(
             div()
                 .absolute()
@@ -936,6 +982,15 @@ impl Cielgram {
         )
         .with_priority(20)
         .into_any_element()
+    }
+
+    fn restore(&mut self, chat: i64, tail: bool) {
+        if !crate::settings::keep_deleted() {
+            return;
+        }
+        if let Some(list) = self.msgs.get_mut(&chat) {
+            crate::model::merge_kept(list, self.kept.chat(chat), tail);
+        }
     }
 
     fn check_top(&mut self, cx: &mut Context<Self>) {
@@ -1169,6 +1224,20 @@ impl Cielgram {
                 }))
                 .child(label.to_string())
         };
+        if m.deleted {
+            let text = m.text.clone();
+            let only = div()
+                .w(px(220.))
+                .py_1()
+                .rounded(px(theme::R_BOX))
+                .bg(c(theme::PANEL))
+                .border_1()
+                .border_color(c(0x2a2c33))
+                .child(item("m-copy", "Копировать текст", false, cx, Box::new(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                })));
+            return deferred(div().absolute().left(pos.x).top(pos.y).occlude().child(only)).with_priority(10).into_any_element();
+        }
         let mut list = div()
             .w(px(220.))
             .py_1()
@@ -1209,7 +1278,8 @@ impl Cielgram {
                 })))
                 .child(item("m-del", "Удалить", true, cx, Box::new(move |this, _, _| {
                     if let Some(chat) = this.selected {
-                        let _ = this.tg.cmds.send(Cmd::Delete { chat, id });
+                        this.own_deleted.insert((chat, id));
+                    let _ = this.tg.cmds.send(Cmd::Delete { chat, id });
                     }
                 })));
         }
@@ -1895,6 +1965,9 @@ fn bubble(
     } else {
         fmt_time(m.date)
     };
+    if m.deleted {
+        stamp = format!("🗑 удалено  {stamp}");
+    }
     if m.outgoing {
         stamp.push_str(if m.read { "  ✓✓" } else { "  ✓" });
     }
@@ -1927,6 +2000,9 @@ fn bubble(
                 div().text_sm().text_color(c(date)).child(label)
             }))
             .children(extra)
+            .children(m.history.iter().map(|old| {
+                div().text_sm().text_color(c(date)).line_through().child(old.clone())
+            }))
             .children((!m.text.is_empty()).then(|| rich_text(m, weak)))
             .children((!m.reactions.is_empty()).then(|| {
                 div().mt_1().flex().flex_wrap().gap_1().children(m.reactions.iter().map(|r| {

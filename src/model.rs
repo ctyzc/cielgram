@@ -137,6 +137,12 @@ pub struct Msg {
     /// От кого переслано, если это пересланное сообщение.
     #[serde(default)]
     pub forwarded: Option<String>,
+    /// Удалено на стороне Telegram, но оставлено у нас.
+    #[serde(default)]
+    pub deleted: bool,
+    /// Прежние тексты изменённого сообщения, от старых к новым.
+    #[serde(default)]
+    pub history: Vec<String>,
 }
 
 /// На каком шаге входа мы находимся.
@@ -310,6 +316,27 @@ pub fn bump_chat(chats: &mut Vec<Chat>, chat: i64, text: &str, date: i64, outgoi
     true
 }
 
+/// Возвращает в список сохранённое: прежние тексты и удалённые сообщения.
+/// `tail` значит, что список доходит до самых новых сообщений.
+pub fn merge_kept(msgs: &mut Vec<Msg>, kept: &std::collections::BTreeMap<i32, Msg>, tail: bool) {
+    if kept.is_empty() {
+        return;
+    }
+    let from = msgs.first().map_or(0, |m| m.id);
+    let to = if tail { i32::MAX } else { msgs.last().map_or(0, |m| m.id) };
+    for m in msgs.iter_mut() {
+        if let Some(k) = kept.get(&m.id) {
+            m.history = k.history.clone();
+        }
+    }
+    for k in kept.values().filter(|k| k.deleted && k.id >= from && k.id <= to) {
+        match msgs.binary_search_by_key(&k.id, |m| m.id) {
+            Ok(at) => msgs[at].deleted = true,
+            Err(at) => msgs.insert(at, k.clone()),
+        }
+    }
+}
+
 /// Telegram считает позиции в единицах UTF-16, а Rust режет строки по байтам.
 pub fn utf16_range(text: &str, offset: i32, len: i32) -> std::ops::Range<usize> {
     let byte_at = |units: i32| {
@@ -349,6 +376,21 @@ impl Drafts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kept_messages_come_back() {
+        let msg = |id: i32| Msg { id, chat_id: 1, outgoing: false, sender: String::new(), text: format!("{id}"), date: 0, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new() };
+        let mut kept = std::collections::BTreeMap::new();
+        kept.insert(2, Msg { deleted: true, ..msg(2) });
+        kept.insert(3, Msg { history: vec!["было".into()], ..msg(3) });
+        kept.insert(9, Msg { deleted: true, ..msg(9) });
+        let mut list = vec![msg(1), msg(3), msg(4)];
+        merge_kept(&mut list, &kept, false);
+        assert_eq!(list.iter().map(|m| m.id).collect::<Vec<_>>(), [1, 2, 3, 4]);
+        assert_eq!(list[2].history, ["было"]);
+        merge_kept(&mut list, &kept, true);
+        assert_eq!(list.last().map(|m| (m.id, m.deleted)), Some((9, true)));
+    }
 
     #[test]
     fn new_message_moves_chat_under_pinned() {
@@ -395,7 +437,7 @@ mod tests {
             reply_to: Some(3), edited: true,
             spans: vec![Span { range: 0..4, kind: SpanKind::Link("https://x.y".into()) }],
             reactions: vec![Reaction { emoji: "👍".into(), count: 2, mine: true }],
-            service: None, read: true, media: None, forwarded: None,
+            service: None, read: true, media: None, forwarded: None, deleted: false, history: Vec::new(),
         };
         let json = serde_json::to_string(&vec![m.clone()]).unwrap();
         let back: Vec<Msg> = serde_json::from_str(&json).unwrap();

@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod audio;
+mod kept;
 mod model;
 mod settings;
 mod tg;
@@ -26,13 +27,26 @@ fn main() {
     tray::start();
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
-        cx.activate(true);
+        // Демо-окна открываются на втором мониторе и не забирают фокус, чтобы не мешать.
+        let aside = std::env::var_os("CIEL_DEMO").and_then(|_| {
+            let main = cx.primary_display()?.id();
+            cx.displays().into_iter().find(|d| d.id() != main)
+        });
+        if aside.is_none() {
+            cx.activate(true);
+        }
+        let bounds = match &aside {
+            Some(screen) => {
+                let area = screen.bounds();
+                let want = size(px(1060.).min(area.size.width), px(720.).min(area.size.height));
+                Bounds::centered_at(area.center(), want)
+            }
+            None => Bounds::centered(None, size(px(1100.), px(720.)), cx),
+        };
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(1100.), px(720.)),
-                cx,
-            ))),
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            display_id: aside.as_ref().map(|d| d.id()),
+            focus: aside.is_none(),
             titlebar: Some(TitlebarOptions {
                 title: Some("ciel".into()),
                 ..Default::default()
