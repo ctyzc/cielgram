@@ -87,6 +87,25 @@ fn forwarded_from(m: &grammers_client::message::Message) -> Option<String> {
     Some(h.from_name.or(known).or(h.post_author).unwrap_or_default())
 }
 
+/// Карточку своей ссылки Telegram прикладывает не сразу: перечитываем сообщение чуть позже.
+fn late_preview(client: &Client, tx: &Tx, peer: PeerRef, chat: i64, id: i32) {
+    let (client, tx) = (client.clone(), tx.clone());
+    tokio::spawn(async move {
+        for wait in [2, 6] {
+            tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+            let Ok(found) = client.get_messages_by_id(peer, &[id]).await else { return };
+            let Some(m) = found.into_iter().flatten().next() else { return };
+            if link_preview(&m).is_some() {
+                if let Some(p) = previews() {
+                    p.want(&client, &tx, chat, &m);
+                }
+                let _ = tx.send(Event::Edited(to_msg(&m))).await;
+                return;
+            }
+        }
+    });
+}
+
 fn link_preview(m: &grammers_client::message::Message) -> Option<LinkPreview> {
     use grammers_client::tl::enums as e;
     let grammers_client::media::Media::WebPage(w) = m.media()? else { return None };
@@ -528,7 +547,12 @@ async fn run(
                                 p.want(&client, &tx, id, &m);
                             }
                             // Чата ещё нет в списке: перечитаем список.
-                            if refs.lock().map(|mut r| r.insert(id, peer).is_none()).unwrap_or(false) {
+                            let new = refs.lock().map(|mut r| {
+                                let new = !r.contains_key(&id);
+                                r.entry(id).or_insert(peer);
+                                new
+                            });
+                            if new.unwrap_or(false) {
                                 stale.notify_one();
                             }
                         }
@@ -587,8 +611,19 @@ async fn run_cmd(client: &Client, tx: &Tx, refs: &Refs, cmd: Cmd) {
     let name = format!("{cmd:?}");
     let name = name.split([' ', '(', '{']).next().unwrap_or_default().to_string();
     let started = std::time::Instant::now();
+    let typed = match &cmd {
+        Cmd::Send { chat, text, reply_to } => Some((*chat, text.clone(), *reply_to, None)),
+        Cmd::SendFile { chat, caption, reply_to, .. } => Some((*chat, caption.clone(), *reply_to, None)),
+        Cmd::Edit { chat, id, text } => Some((*chat, text.clone(), None, Some(*id))),
+        _ => None,
+    };
     if let Err(e) = handle_cmd(client, tx, &mut known, cmd).await {
-        let _ = tx.send(Event::Error(format!("{e}"))).await;
+        let _ = match typed {
+            Some((chat, text, reply_to, edit)) => {
+                tx.send(Event::SendFailed { chat, text, reply_to, edit, error: format!("{e}") }).await
+            }
+            None => tx.send(Event::Error(format!("{e}"))).await,
+        };
     }
     log_slow(&name, started.elapsed());
 }
@@ -945,6 +980,9 @@ async fn handle_cmd(
             let msg = grammers_client::message::InputMessage::new().text(text.as_str()).reply_to(reply_to);
             let m = client.send_message(peer, msg).await?;
             let _ = tx.send(Event::New(to_msg(&m))).await;
+            if text.contains('.') && link_preview(&m).is_none() {
+                late_preview(client, tx, peer, chat, m.id());
+            }
         }
         Cmd::Edit { chat, id, text } => {
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!("чат не найден"))?;
@@ -1194,6 +1232,11 @@ async fn handle_cmd(
                     peer: tl::enums::InputDialogPeer::Peer(tl::types::InputDialogPeer { peer: peer.into() }),
                 })
                 .await?;
+            // «Прочитанным» значит и сбросить счётчик непрочитанных, а не только точку.
+            if !on && !crate::settings::ghost() {
+                client.mark_as_read(peer).await?;
+                let _ = tx.send(Event::ReadInbox { chat, unread: 0 }).await;
+            }
             let _ = tx.send(Event::ChatFlags { chat, muted: None, archived: None, unread_mark: Some(on) }).await;
         }
         Cmd::MarkRead { chat } => {

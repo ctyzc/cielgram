@@ -241,6 +241,8 @@ pub enum Event {
     ReadInbox { chat: i64, unread: i32 },
     /// Поменялись пометки чата; `None` — без изменений.
     ChatFlags { chat: i64, muted: Option<bool>, archived: Option<bool>, unread_mark: Option<bool> },
+    /// Сообщение не ушло: возвращаем набранное, чтобы оно не пропало.
+    SendFailed { chat: i64, text: String, reply_to: Option<i32>, edit: Option<i32>, error: String },
     ReadOutbox { chat: i64, max_id: i32 },
     /// Превью фото или стикера скачано.
     MediaReady { chat: i64, id: i32, path: std::path::PathBuf },

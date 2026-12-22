@@ -19,15 +19,18 @@ fn data_dir() -> std::path::PathBuf {
 }
 
 fn main() {
+    // Настройки нужны раньше сети: режим призрака должен действовать с первого запроса.
+    settings::load(&data_dir());
     let handle = if std::env::var_os("CIEL_DEMO").is_some() {
         tg::demo()
     } else {
         tg::spawn(data_dir())
     };
-    settings::load(&data_dir());
     tray::start();
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
+        // Окно всегда тёмное: без этого при светлой теме Windows набранный текст чёрный на чёрном.
+        gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);
         // Демо-окна открываются на втором мониторе и не забирают фокус, чтобы не мешать.
         let aside = std::env::var_os("CIEL_DEMO").and_then(|_| {
             let main = cx.primary_display()?.id();

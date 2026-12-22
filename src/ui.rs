@@ -55,6 +55,8 @@ pub struct Cielgram {
     kept: crate::kept::Kept,
     /// Что удалили сами из этого окна: такое не сохраняется.
     own_deleted: std::collections::HashSet<(i64, i32)>,
+    /// Пришедшие за этот запуск: их можно досыпать к ответу истории, старые из кэша — нет.
+    live: std::collections::HashSet<(i64, i32)>,
     /// Что пересылаем: (чат, сообщение). Пока задано, открыт выбор получателя.
     forwarding: Option<(i64, i32)>,
     forward_search: Entity<InputState>,
@@ -248,6 +250,7 @@ impl Cielgram {
             chat_menu: None,
             kept: crate::kept::Kept::new(crate::settings::dir().filter(|_| std::env::var_os("CIEL_DEMO").is_none())),
             own_deleted: Default::default(),
+            live: Default::default(),
             search_open: false,
             searching: false,
             results: None,
@@ -329,8 +332,26 @@ impl Cielgram {
                 self.phase = p;
                 self.error = None;
             }
+            Event::SendFailed { chat, text, reply_to, edit, error } => {
+                self.error = Some(format!("Не отправлено: {error}"));
+                if !text.is_empty() {
+                    if self.selected == Some(chat) {
+                        let typed = self.compose.read(cx).value().to_string();
+                        let back = if typed.is_empty() { text } else { format!("{text} {typed}") };
+                        self.compose.update(cx, |s, cx| s.set_value(back, window, cx));
+                        self.reply = reply_to;
+                        self.editing = edit;
+                    } else if edit.is_none() {
+                        let typed = self.drafts.get(chat);
+                        let back = if typed.is_empty() { text } else { format!("{text} {typed}") };
+                        self.drafts.save(chat, &back);
+                    }
+                }
+            }
             Event::Error(e) => {
                 self.media.borrow_mut().busy.clear();
+                // Иначе подгрузка старых сообщений не повторится.
+                self.older_pending = None;
                 self.searching = false;
                 self.error = Some(e);
             }
@@ -494,6 +515,13 @@ impl Cielgram {
                         }
                     }
                 } else {
+                    let mut msgs = msgs;
+                    // Пока шёл запрос, могли прийти сообщения новее ответа: не выбрасываем их.
+                    if !self.detached.contains(&chat) {
+                        if let (Some(last), Some(old)) = (msgs.last().map(|m| m.id), self.msgs.get(&chat)) {
+                            msgs.extend(old.iter().filter(|m| m.id > last && !m.deleted && self.live.contains(&(chat, m.id))).cloned());
+                        }
+                    }
                     self.msgs.insert(chat, msgs);
                     self.restore(chat, true);
                     self.ready.insert(chat);
@@ -519,6 +547,10 @@ impl Cielgram {
                                 }
                             }
                             self.refresh_list(true, true, cx);
+                        }
+                        if std::env::var_os("CIEL_DEMO_FAIL").is_some() {
+                            self.error = Some("Не отправлено: нет соединения с Telegram".into());
+                            self.compose.update(cx, |s, cx| s.set_value("Это сообщение не ушло", window, cx));
                         }
                         if std::env::var_os("CIEL_DEMO_CHATMENU").is_some() {
                             self.chat_menu = Some((3, point(px(200.), px(250.))));
@@ -562,6 +594,7 @@ impl Cielgram {
             }
             Event::New(m) => {
                 let chat = m.chat_id;
+                self.live.insert((chat, m.id));
                 // Один и тот же ответ может прийти дважды: счётчик растёт только на новом.
                 if !self.msgs.get(&chat).is_some_and(|l| l.iter().any(|x| x.id == m.id)) {
                     let text = if m.text.is_empty() { "Вложение" } else { m.text.as_str() };
@@ -585,6 +618,10 @@ impl Cielgram {
                         let _ = self.tg.cmds.send(Cmd::MarkRead { chat });
                     }
                 }
+                // Отправили, находясь в старой части переписки: возвращаемся к последним.
+                if m.outgoing && self.selected == Some(chat) && self.detached.contains(&chat) {
+                    let _ = self.tg.cmds.send(Cmd::OpenChat(chat));
+                }
                 let list = self.msgs.entry(chat).or_default();
                 if !self.detached.contains(&chat) && !list.iter().any(|x| x.id == m.id) {
                     list.push(m);
@@ -607,6 +644,7 @@ impl Cielgram {
                     }
                     *slot = m;
                 }
+                self.apply_read(chat);
                 if self.selected == Some(chat) {
                     self.refresh_list(false, false, cx);
                 }
@@ -1060,8 +1098,11 @@ impl Cielgram {
                 Cmd::MarkUnread { chat, on: !unread },
             ),
         ];
+        // В режиме призрака отметка о прочтении не уходит: не предлагаем действие, которое не сработает.
+        let useless = crate::settings::ghost() && ch.unread > 0;
         let rows: Vec<_> = items
             .into_iter()
+            .filter(|(_, cmd)| !(useless && matches!(cmd, Cmd::MarkUnread { .. })))
             .enumerate()
             .map(|(i, (label, cmd))| {
                 // Команда без `Clone`: кладём в ячейку и забираем по клику.
@@ -1918,6 +1959,22 @@ impl Cielgram {
                         list.into_any_element()
                     }))
                     .children(has_strip.then(|| strip.py_1()))
+                    .children(self.error.clone().map(|e| {
+                        div()
+                            .mx_3()
+                            .px_3()
+                            .py_1()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .rounded(px(theme::R_BUTTON))
+                            .bg(c(theme::COMPOSE))
+                            .child(div().flex_1().min_w_0().text_sm().text_color(c(theme::RED)).child(e))
+                            .child(self.pill("error-close", "✕", cx, |this, _, cx| {
+                                this.error = None;
+                                cx.notify();
+                            }))
+                    }))
                     .children(self.pasted.clone().map(|path| {
                         div()
                             .mx_3()
@@ -2067,6 +2124,10 @@ fn rich_text(m: &Msg, weak: &WeakEntity<Cielgram>) -> AnyElement {
 
 /// Сохраняет картинку из буфера во временный PNG (его потом чистит кэш превью).
 fn save_pasted(item: &ClipboardItem) -> Option<PathBuf> {
+    // Из Word, Excel и браузера вместе с текстом приходит и картинка: тогда вставляем текст.
+    if item.text().is_some_and(|t| !t.trim().is_empty()) {
+        return None;
+    }
     let image = item.entries().iter().find_map(|e| match e {
         ClipboardEntry::Image(i) => Some(i),
         _ => None,

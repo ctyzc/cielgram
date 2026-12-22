@@ -38,8 +38,16 @@ impl Kept {
     fn load(&mut self, chat: i64) -> &mut BTreeMap<i32, Msg> {
         let dir = self.dir.clone();
         self.chats.entry(chat).or_insert_with(|| {
-            dir.and_then(|d| std::fs::read(d.join(format!("{chat}.json"))).ok())
-                .and_then(|b| serde_json::from_slice::<Vec<Msg>>(&b).ok())
+            dir.map(|d| d.join(format!("{chat}.json")))
+                .and_then(|path| {
+                    let bytes = std::fs::read(&path).ok()?;
+                    let list = serde_json::from_slice::<Vec<Msg>>(&bytes);
+                    // Нечитаемый файл откладываем в сторону, чтобы следующая запись его не затёрла.
+                    if list.is_err() {
+                        let _ = std::fs::rename(&path, path.with_extension("bad"));
+                    }
+                    list.ok()
+                })
                 .map(|l| l.into_iter().map(|m| (m.id, m)).collect())
                 .unwrap_or_default()
         })
