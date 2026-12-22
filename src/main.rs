@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod audio;
 mod model;
 mod settings;
 mod tg;

@@ -782,6 +782,17 @@ async fn handle_cmd(
                 Some((_, l)) if !l.is_empty() => format!("{}.{ext}", safe_name(&l)),
                 _ => format!("file_{id}.{ext}"),
             };
+            // Голосовые играют в окне и в «Загрузках» не нужны: кладём во временный кэш превью.
+            if let (Some(MediaKind::Voice), Some(cache)) = (info.as_ref().map(|i| i.kind), previews()) {
+                let path = cache.dir.join(format!("{chat}_{id}.{ext}"));
+                if !path.exists() {
+                    let part = path.with_extension("part");
+                    client.download_media(&media, &part).await?;
+                    std::fs::rename(&part, &path)?;
+                }
+                let _ = tx.send(Event::Downloaded { chat, id, path }).await;
+                return Ok(());
+            }
             let mut path = dir.join(&name);
             let mut n = 1;
             while path.exists() {
@@ -963,6 +974,7 @@ fn demo_media(i: i32) -> Option<MediaInfo> {
         11 => mk(MediaKind::Photo, "", 240_000, 1280, 960, 0, false),
         13 => mk(MediaKind::Sticker, "😂", 0, 0, 0, 0, true),
         14 => mk(MediaKind::Video, "", 5_400_000, 1280, 720, 34, false),
+        16 => mk(MediaKind::Audio, "Демо — тон 440 Гц", 96_000, 0, 0, 8, false),
         _ => None,
     }
 }
@@ -1059,6 +1071,15 @@ pub fn demo() -> Handle {
                         let _ = ev_tx.send(Event::Pinned { chat: id, msg: Some(pinned) }).await;
                         if std::env::var_os("CIEL_DEMO_MENU").is_none() {
                             let _ = ev_tx.send(Event::Typing { chat: id, on: true }).await;
+                        }
+                    }
+                    Cmd::Download { chat, id } => {
+                        // Голосовое и аудио в демо — настоящий Ogg/Opus, чтобы проверить плеер.
+                        if let Some(mi) = demo_media(id).filter(|m| matches!(m.kind, MediaKind::Voice | MediaKind::Audio)) {
+                            let path = std::env::temp_dir().join(format!("ciel-demo-{id}.ogg"));
+                            if std::fs::write(&path, crate::audio::demo_tone(mi.duration as u32)).is_ok() {
+                                let _ = ev_tx.send(Event::Downloaded { chat, id, path }).await;
+                            }
                         }
                     }
                     Cmd::Send { chat, text, .. } => {

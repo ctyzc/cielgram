@@ -12,6 +12,7 @@ use gpui_kit::{
 };
 
 use crate::{
+    audio,
     model::{
         Chat, ChatInfo, Cmd, Drafts, Event, Folder, MediaKind, Msg, Phase, Span, SpanKind, fit_box, fmt_date, fmt_duration,
         fmt_size, fmt_time,
@@ -26,6 +27,7 @@ struct MediaState {
     previews: HashMap<(i64, i32), PathBuf>,
     done: HashMap<(i64, i32), PathBuf>,
     busy: std::collections::HashSet<(i64, i32)>,
+    playback: Option<audio::Playback>,
 }
 
 fn open_path(path: &std::path::Path) {
@@ -41,6 +43,9 @@ pub struct Cielgram {
     info: HashMap<i64, ChatInfo>,
     settings_open: bool,
     media: Rc<RefCell<MediaState>>,
+    audio: audio::Player,
+    /// Идёт таймер, двигающий полосу проигрывания.
+    audio_ticking: bool,
     /// Чаты, в которых уже пришла свежая история (можно подгружать старую).
     ready: std::collections::HashSet<i64>,
     exhausted: std::collections::HashSet<i64>,
@@ -192,6 +197,8 @@ impl Cielgram {
             info: HashMap::new(),
             settings_open: std::env::var_os("CIEL_DEMO_SETTINGS").is_some(),
             media: Rc::new(RefCell::new(MediaState::default())),
+            audio: Default::default(),
+            audio_ticking: false,
             ready: Default::default(),
             exhausted: Default::default(),
             older_pending: None,
@@ -299,7 +306,12 @@ impl Cielgram {
                     st.busy.remove(&(chat, id));
                     st.done.insert((chat, id), path.clone());
                 }
-                open_path(&path);
+                // Голосовые и аудио не открываем внешним плеером: они играют в окне.
+                if self.audio.is_wanted((chat, id)) {
+                    self.play_file((chat, id), path, cx);
+                } else if !self.is_audio((chat, id)) {
+                    open_path(&path);
+                }
                 if self.selected == Some(chat) {
                     self.refresh_list(false, false, cx);
                 }
@@ -448,6 +460,12 @@ impl Cielgram {
                         if std::env::var_os("CIEL_DEMO_JUMP").is_some() {
                             self.jump_to(5, cx);
                         }
+                        if std::env::var_os("CIEL_DEMO_AUDIO").is_some() && !self.audio_ticking {
+                            self.scroller.update(cx, |s, cx| {
+                                s.scroll_to_item(8, cx);
+                            });
+                            self.audio_click((chat, 10), cx);
+                        }
                         if std::env::var_os("CIEL_DEMO_SEARCH").is_some() && !self.search_open {
                             self.search_open = true;
                             let _ = self.tg.cmds.send(Cmd::Search { chat, query: "сообщение 2".into() });
@@ -503,6 +521,11 @@ impl Cielgram {
                 }
             }
             Event::Deleted { chat, ids } => {
+                let playing = self.media.borrow().playback.map(|p| p.key);
+                if let Some(key) = playing.filter(|(c, id)| chat.is_none_or(|x| x == *c) && ids.contains(id)) {
+                    self.audio.forget(key);
+                    self.sync_audio(cx);
+                }
                 for (cid, list) in self.msgs.iter_mut() {
                     // Без номера чата удаление относится к обычным чатам, не к каналам.
                     let applies = match chat {
@@ -862,6 +885,10 @@ impl Cielgram {
 
     fn media_click(&mut self, chat: i64, id: i32, cx: &mut Context<Self>) {
         let key = (chat, id);
+        if self.is_audio(key) {
+            self.audio_click(key, cx);
+            return;
+        }
         let target = {
             let st = self.media.borrow();
             st.done.get(&key).or_else(|| st.previews.get(&key)).cloned()
@@ -883,6 +910,82 @@ impl Cielgram {
             let _ = self.tg.cmds.send(Cmd::Download { chat, id });
             self.refresh_list(false, false, cx);
         }
+    }
+
+    fn media_info(&self, (chat, id): audio::Key) -> Option<&crate::model::MediaInfo> {
+        self.msgs.get(&chat)?.iter().find(|m| m.id == id)?.media.as_ref()
+    }
+
+    fn is_audio(&self, key: audio::Key) -> bool {
+        self.media_info(key).is_some_and(|mi| matches!(mi.kind, MediaKind::Voice | MediaKind::Audio))
+    }
+
+    /// Клик по голосовому: пауза или продолжение, иначе скачать (если нужно) и включить.
+    fn audio_click(&mut self, key: audio::Key, cx: &mut Context<Self>) {
+        if !self.audio.toggle(key) {
+            self.audio.request(key);
+            let (busy, path) = {
+                let st = self.media.borrow();
+                (st.busy.contains(&key), st.done.get(&key).filter(|p| p.exists()).cloned())
+            };
+            match path {
+                _ if busy => {}
+                Some(p) => self.play_file(key, p, cx),
+                None => {
+                    self.media.borrow_mut().busy.insert(key);
+                    let _ = self.tg.cmds.send(Cmd::Download { chat: key.0, id: key.1 });
+                }
+            }
+        }
+        self.sync_audio(cx);
+    }
+
+    /// Декодирует файл в фоне и включает его.
+    fn play_file(&mut self, key: audio::Key, path: PathBuf, cx: &mut Context<Self>) {
+        let length = self.media_info(key).map_or(0, |mi| mi.duration.max(0) as u64);
+        self.media.borrow_mut().busy.insert(key);
+        cx.spawn(async move |this, cx| {
+            let file = path.clone();
+            let clip = cx.background_executor().spawn(async move { audio::open(&file) }).await;
+            this.update(cx, |this, cx| {
+                this.media.borrow_mut().busy.remove(&key);
+                let wanted = this.audio.is_wanted(key);
+                let started = clip.and_then(|c| this.audio.start(key, c, std::time::Duration::from_secs(length)));
+                // Не смогли проиграть сами (формат, нет устройства вывода): отдаём системному плееру.
+                if started.is_err() && wanted {
+                    this.audio.forget(key);
+                    open_path(&path);
+                }
+                this.sync_audio(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Переносит состояние плеера в ячейки ленты и, пока играет, обновляет его по таймеру.
+    fn sync_audio(&mut self, cx: &mut Context<Self>) {
+        let state = self.audio.snapshot();
+        self.media.borrow_mut().playback = state;
+        cx.notify();
+        if self.audio_ticking || !state.is_some_and(|s| s.playing) {
+            return;
+        }
+        self.audio_ticking = true;
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+            let more = this.update(cx, |this, cx| {
+                let state = this.audio.snapshot();
+                this.media.borrow_mut().playback = state;
+                this.audio_ticking = state.is_some_and(|s| s.playing);
+                cx.notify();
+                this.audio_ticking
+            });
+            if !more.unwrap_or(false) {
+                break;
+            }
+        })
+        .detach();
     }
 
     fn send_files(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1603,11 +1706,32 @@ fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<
             _ => div().text_size(px(64.)).child(mi.label.clone()).into_any_element(),
         },
         MediaKind::Other => div().mb_1().child(mi.label.clone()).into_any_element(),
+        MediaKind::Voice | MediaKind::Audio => {
+            let title = match (mi.kind, mi.label.is_empty()) {
+                (MediaKind::Voice, _) => "Голосовое сообщение".to_string(),
+                (_, true) => "Аудио".to_string(),
+                _ => mi.label.clone(),
+            };
+            let state = st.playback.filter(|p| p.key == key);
+            let note = if st.busy.contains(&key) {
+                "загрузка…".to_string()
+            } else if let Some(p) = state {
+                format!("{} / {}", fmt_duration(p.pos.as_secs() as i32), fmt_duration(p.total.as_secs_f32().round() as i32))
+            } else {
+                let mut sub = Vec::new();
+                if mi.duration > 0 {
+                    sub.push(fmt_duration(mi.duration));
+                }
+                if mi.size > 0 {
+                    sub.push(fmt_size(mi.size));
+                }
+                sub.join(" · ")
+            };
+            audio::card(id, title, note, state, click)
+        }
         kind => {
             let (icon, title) = match kind {
-                MediaKind::Voice => ("🎤", "Голосовое сообщение".to_string()),
                 MediaKind::Video => ("🎬", "Видео".to_string()),
-                MediaKind::Audio => ("🎵", if mi.label.is_empty() { "Аудио".into() } else { mi.label.clone() }),
                 _ => ("📄", if mi.label.is_empty() { "Файл".into() } else { mi.label.clone() }),
             };
             let mut sub = Vec::new();
