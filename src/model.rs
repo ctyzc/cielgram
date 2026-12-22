@@ -134,6 +134,9 @@ pub struct Msg {
     pub read: bool,
     #[serde(default)]
     pub media: Option<MediaInfo>,
+    /// От кого переслано, если это пересланное сообщение.
+    #[serde(default)]
+    pub forwarded: Option<String>,
 }
 
 /// На каком шаге входа мы находимся.
@@ -164,6 +167,7 @@ pub enum Cmd {
     MarkRead { chat: i64 },
     /// Свои `api_id` и `api_hash` с my.telegram.org.
     Keys { id: String, hash: String },
+    Forward { from: i64, to: i64, id: i32 },
     Info { chat: i64 },
     /// Скачать вложение сообщения и открыть его.
     Download { chat: i64, id: i32 },
@@ -391,7 +395,7 @@ mod tests {
             reply_to: Some(3), edited: true,
             spans: vec![Span { range: 0..4, kind: SpanKind::Link("https://x.y".into()) }],
             reactions: vec![Reaction { emoji: "👍".into(), count: 2, mine: true }],
-            service: None, read: true, media: None,
+            service: None, read: true, media: None, forwarded: None,
         };
         let json = serde_json::to_string(&vec![m.clone()]).unwrap();
         let back: Vec<Msg> = serde_json::from_str(&json).unwrap();

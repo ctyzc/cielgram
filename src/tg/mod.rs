@@ -60,8 +60,28 @@ fn to_msg(m: &grammers_client::message::Message) -> Msg {
         reactions: reactions(m),
         read: false,
         media: media_info(m),
+        forwarded: forwarded_from(m),
         service: m.action().map(|a| service_text(a, &m.sender().map(name_of).unwrap_or_default())),
     }
+}
+
+/// Имена собеседников и каналов из списка чатов: по ним подписываются пересланные сообщения.
+static NAMES: std::sync::LazyLock<std::sync::Mutex<HashMap<i64, String>>> = std::sync::LazyLock::new(Default::default);
+
+fn forwarded_from(m: &grammers_client::message::Message) -> Option<String> {
+    use grammers_client::tl::enums as e;
+    use grammers_session::types::PeerId;
+    let e::MessageFwdHeader::Header(h) = m.forward_header()?;
+    let known = h.from_id.as_ref().and_then(|p| {
+        let id = match p {
+            e::Peer::User(x) => PeerId::user_unchecked(x.user_id),
+            e::Peer::Chat(x) => PeerId::chat_unchecked(x.chat_id),
+            e::Peer::Channel(x) => PeerId::channel_unchecked(x.channel_id),
+        };
+        NAMES.lock().ok()?.get(&id.bot_api_dialog_id_unchecked()).cloned()
+    });
+    // Пустая строка: переслано, но имя неизвестно.
+    Some(h.from_name.or(known).or(h.post_author).unwrap_or_default())
 }
 
 fn service_text(a: &grammers_client::tl::enums::MessageAction, who: &str) -> String {
@@ -465,7 +485,7 @@ async fn run(
             cmd = cmds.recv() => {
                 let Some(cmd) = cmd else { return Ok(()) };
                 match cmd {
-                    Cmd::Send { .. } => { let _ = texts.send(cmd); }
+                    Cmd::Send { .. } | Cmd::Forward { .. } => { let _ = texts.send(cmd); }
                     Cmd::SendFile { .. } => { let _ = files.send(cmd); }
                     cmd => {
                         let (client, tx, refs) = (client.clone(), tx.clone(), refs.clone());
@@ -627,6 +647,9 @@ async fn send_dialogs(
             grammers_client::peer::Peer::Channel(_) => ChatKind::Channel,
             _ => ChatKind::Group,
         };
+        if let Ok(mut n) = NAMES.lock() {
+            n.insert(id, name_of(d.peer()));
+        }
         let pinned = matches!(&d.raw, grammers_client::tl::enums::Dialog::Dialog(x) if x.pinned);
         chats.push(Chat {
             id,
@@ -909,6 +932,18 @@ async fn handle_cmd(
             }
             let _ = tx.send(Event::Info { chat, info }).await;
         }
+        Cmd::Forward { from, to, id } => {
+            let source = *refs.get(&from).ok_or_else(|| anyhow::anyhow!("чат не найден"))?;
+            let target = *refs.get(&to).ok_or_else(|| anyhow::anyhow!("чат не найден"))?;
+            for m in client.forward_messages(target, &[id], source).await?.into_iter().flatten() {
+                if let Some(p) = previews() {
+                    p.want(client, tx, to, &m);
+                }
+                let mut msg = to_msg(&m);
+                msg.chat_id = to;
+                let _ = tx.send(Event::New(msg)).await;
+            }
+        }
         Cmd::MarkRead { chat } => {
             if let Some(peer) = refs.get(&chat) {
                 client.mark_as_read(*peer).await?;
@@ -1031,7 +1066,7 @@ pub fn demo() -> Handle {
                         let msgs: Vec<Msg> = (1..=30)
                             .filter(|i| format!("привет сообщение {i}").contains(&q))
                             .take(8)
-                            .map(|i| Msg { id: i, chat_id: chat, outgoing: false, sender: "Анна".into(), text: format!("Привет! Сообщение {i}"), date: now - 60 * (31 - i as i64), reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None })
+                            .map(|i| Msg { id: i, chat_id: chat, outgoing: false, sender: "Анна".into(), text: format!("Привет! Сообщение {i}"), date: now - 60 * (31 - i as i64), reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None })
                             .collect();
                         let _ = ev_tx.send(Event::SearchResults { chat, query, msgs }).await;
                     }
@@ -1052,6 +1087,7 @@ pub fn demo() -> Handle {
                                 edited: i % 7 == 0,
                                 read: i % 2 == 0,
                                 media: demo_media(i),
+                                forwarded: (i == 29).then(|| "Саша".to_string()),
                                 service: if i == 12 { Some("Анна закрепила сообщение".to_string()) } else { None },
                                 reactions: if i % 4 == 0 { vec![Reaction { emoji: "👍".into(), count: 2, mine: true }, Reaction { emoji: "🔥".into(), count: 1, mine: false }] } else { Vec::new() },
                                 spans: if i % 3 != 0 { vec![Span { range: 0..13, kind: SpanKind::Bold }, Span { range: 14..28, kind: SpanKind::Italic }, Span { range: 24..32, kind: SpanKind::Link("https://example.com".into()) }] } else { Vec::new() },
@@ -1067,7 +1103,7 @@ pub fn demo() -> Handle {
                             last.reply_to = Some(5);
                         }
                         let _ = ev_tx.send(Event::History { chat: id, msgs, older: false }).await;
-                        let pinned = Msg { id: 5, chat_id: id, outgoing: false, sender: String::new(), text: "Закреплённое сообщение: правила чата".into(), date: now, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None };
+                        let pinned = Msg { id: 5, chat_id: id, outgoing: false, sender: String::new(), text: "Закреплённое сообщение: правила чата".into(), date: now, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None };
                         let _ = ev_tx.send(Event::Pinned { chat: id, msg: Some(pinned) }).await;
                         if std::env::var_os("CIEL_DEMO_MENU").is_none() {
                             let _ = ev_tx.send(Event::Typing { chat: id, on: true }).await;
@@ -1084,7 +1120,7 @@ pub fn demo() -> Handle {
                     }
                     Cmd::Send { chat, text, .. } => {
                         let _ = ev_tx
-                            .send(Event::New(Msg { id: 1000, chat_id: chat, outgoing: true, sender: String::new(), text, date: now, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None }))
+                            .send(Event::New(Msg { id: 1000, chat_id: chat, outgoing: true, sender: String::new(), text, date: now, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None }))
                             .await;
                     }
                     _ => {}

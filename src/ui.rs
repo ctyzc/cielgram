@@ -35,6 +35,9 @@ fn open_path(path: &std::path::Path) {
 }
 
 pub struct Cielgram {
+    /// Что пересылаем: (чат, сообщение). Пока задано, открыт выбор получателя.
+    forwarding: Option<(i64, i32)>,
+    forward_search: Entity<InputState>,
     /// Картинка из буфера, ждущая подтверждения отправки.
     pasted: Option<PathBuf>,
     key_id: Entity<InputState>,
@@ -139,6 +142,8 @@ impl Cielgram {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Поиск"));
         let key_id = cx.new(|cx| InputState::new(window, cx).placeholder("api_id, например 1234567"));
         let key_hash = cx.new(|cx| InputState::new(window, cx).placeholder("api_hash, длинная строка"));
+        let forward_search = cx.new(|cx| InputState::new(window, cx).placeholder("Кому переслать"));
+        cx.subscribe_in(&forward_search, window, |_, _, _: &InputEvent, _, cx| cx.notify()).detach();
         let msg_search = cx.new(|cx| InputState::new(window, cx).placeholder("Поиск по сообщениям, Enter"));
         let scroller = cx.new(|cx| {
             MessageScrollerState::new(0, cx).with_alignment(ListAlignment::Bottom)
@@ -204,6 +209,8 @@ impl Cielgram {
             older_pending: None,
             detached: Default::default(),
             msg_search,
+            forward_search,
+            forwarding: None,
             search_open: false,
             searching: false,
             results: None,
@@ -453,6 +460,9 @@ impl Cielgram {
                             self.scroller.update(cx, |s, cx| {
                                 s.scroll_to_item(13, cx);
                             });
+                        }
+                        if std::env::var_os("CIEL_DEMO_FORWARD").is_some() {
+                            self.forwarding = Some((chat, 29));
                         }
                         if std::env::var_os("CIEL_DEMO_PASTE").is_some() {
                             self.pasted = demo_paste();
@@ -855,6 +865,79 @@ impl Cielgram {
         .into_any_element()
     }
 
+    /// Окно выбора чата, в который переслать сообщение.
+    fn forward_view(&mut self, from: i64, id: i32, cx: &mut Context<Self>) -> AnyElement {
+        let q = self.forward_search.read(cx).value().to_lowercase();
+        let found: Vec<(i64, String)> = self
+            .chats
+            .iter()
+            .filter(|ch| q.is_empty() || ch.name.to_lowercase().contains(&q))
+            .map(|ch| (ch.id, ch.name.clone()))
+            .collect();
+        let rows: Vec<_> = found
+            .into_iter()
+            .map(|(to, name)| {
+                div()
+                    .id(("fwd", to as usize))
+                    .px_3()
+                    .py_2()
+                    .rounded(px(theme::R_BUTTON))
+                    .cursor_pointer()
+                    .text_color(c(theme::FG))
+                    .truncate()
+                    .hover(|s| s.bg(c(theme::DIALOG_OVER)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let _ = this.tg.cmds.send(Cmd::Forward { from, to, id });
+                        this.forwarding = None;
+                        this.open_chat(to, window, cx);
+                    }))
+                    .child(name)
+            })
+            .collect();
+        let card = div()
+            .w(px(380.))
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .rounded(px(theme::R_PANEL))
+            .bg(c(theme::PANEL))
+            .border_1()
+            .border_color(c(0x2a2c33))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(div().text_lg().text_color(c(theme::FG)).child("Переслать"))
+                    .child(self.pill("forward-close", "✕", cx, |this, _, cx| {
+                        this.forwarding = None;
+                        cx.notify();
+                    })),
+            )
+            .child(div().px_3().py_1().rounded(px(theme::R_BUTTON)).bg(c(theme::COMPOSE)).child(Input::new(&self.forward_search).appearance(false).bordered(false)))
+            .child(div().id("forward-list").h(px(360.)).overflow_y_scroll().children(rows));
+        deferred(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(hsla(0., 0., 0., 0.55))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                    this.forwarding = None;
+                    cx.notify();
+                }))
+                .child(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(card)),
+        )
+        .with_priority(20)
+        .into_any_element()
+    }
+
     fn check_top(&mut self, cx: &mut Context<Self>) {
         let Some(chat) = self.selected else { return };
         if !self.ready.contains(&chat) || self.exhausted.contains(&chat) {
@@ -1103,6 +1186,12 @@ impl Cielgram {
                     let _ = this.tg.cmds.send(Cmd::Pin { chat, id, pin: !is_pinned });
                 }
             })));
+        list = list.child(item("m-forward", "Переслать", false, cx, Box::new(move |this, window, cx| {
+            if let Some(chat) = this.selected {
+                this.forwarding = Some((chat, id));
+                this.forward_search.update(cx, |s, cx| s.set_value("", window, cx));
+            }
+        })));
         if !m.text.is_empty() {
             let text = m.text.clone();
             list = list.child(item("m-copy", "Копировать текст", false, cx, Box::new(move |_, _, cx| {
@@ -1558,7 +1647,8 @@ impl Cielgram {
 
         let menu = self.menu.map(|(id, pos)| self.menu_view(id, pos, cx));
         let settings = self.settings_open.then(|| self.settings_view(cx));
-        div().size_full().relative().flex().gap_2().p_2().child(sidebar).child(pane).children(menu).children(settings)
+        let forward = self.forwarding.map(|(from, id)| self.forward_view(from, id, cx));
+        div().size_full().relative().flex().gap_2().p_2().child(sidebar).child(pane).children(menu).children(settings).children(forward)
     }
 }
 
@@ -1831,6 +1921,10 @@ fn bubble(
                     .text_sm()
                     .text_color(c(date))
                     .child(q)
+            }))
+            .children(m.forwarded.as_ref().map(|who| {
+                let label = if who.is_empty() { "Переслано".to_string() } else { format!("Переслано от {who}") };
+                div().text_sm().text_color(c(date)).child(label)
             }))
             .children(extra)
             .children((!m.text.is_empty()).then(|| rich_text(m, weak)))
