@@ -813,6 +813,10 @@ impl Cielgram {
                     cx.notify();
                     return;
                 }
+                // Открытая тема, но окна не видно: счётчик темы нужен, чтобы потом снять его и у чата.
+                if self.is_forum(chat) && !window_focused() {
+                    self.count_new(&m);
+                }
                 let read_now = !m.outgoing && self.is_forum(chat) && self.selected == Some(chat) && window_focused();
                 let list = self.msgs.entry(chat).or_default();
                 if !self.detached.contains(&chat) && !list.iter().any(|x| x.id == m.id) {

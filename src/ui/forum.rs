@@ -6,7 +6,13 @@ use gpui_kit::*;
 
 use super::{Cielgram, short};
 use crate::model::{Cmd, Msg, Topic, in_topic};
+use crate::privacy;
 use crate::theme::{self, c};
+
+/// Название темы на экране.
+fn topic_name(hide: bool, t: &Topic) -> String {
+    if hide { format!("Тема {}", t.id) } else { t.title.clone() }
+}
 
 #[derive(Default)]
 pub(super) struct Forum {
@@ -167,13 +173,13 @@ impl Cielgram {
             .open_topic(chat)
             .and_then(|id| self.forum.topics.get(&chat)?.iter().find(|t| t.id == id));
         match topic {
-            Some(t) => format!("{name} › {}", t.title),
+            Some(t) => format!("{name} › {}", topic_name(privacy::on(), t)),
             None => name.to_string(),
         }
     }
 
     pub(super) fn topics_pane(&mut self, chat: i64, cx: &mut Context<Self>) -> Div {
-        let name = self.chats.iter().find(|c| c.id == chat).map(|c| c.name.clone()).unwrap_or_default();
+        let name = self.chats.iter().find(|c| c.id == chat).map(|c| privacy::chat_name(privacy::on(), c)).unwrap_or_default();
         let title = name.clone();
         let header = div().px_4().py_3().text_color(c(theme::FG)).child(
             div()
@@ -208,7 +214,15 @@ impl Cielgram {
 
     fn topic_row(&self, chat: i64, t: &Topic, cx: &mut Context<Self>) -> AnyElement {
         let id = t.id;
-        let mut title = t.title.clone();
+        // Режим стримера и фильтры действуют и на список тем.
+        let mut title = topic_name(privacy::on(), t);
+        let last = if privacy::on() {
+            privacy::preview(true, String::new())
+        } else if self.filters.list.borrow().matches(chat, &t.last_text) {
+            "Скрыто фильтром".to_string()
+        } else {
+            short(&t.last_text, 90)
+        };
         if t.pinned {
             title.push_str("  📌");
         }
@@ -234,7 +248,7 @@ impl Cielgram {
                     .flex_1()
                     .min_w_0()
                     .child(div().truncate().text_color(c(theme::FG)).child(title))
-                    .child(div().truncate().text_sm().text_color(c(theme::DIALOG_TEXT)).child(short(&t.last_text, 90))),
+                    .child(div().truncate().text_sm().text_color(c(theme::DIALOG_TEXT)).child(last)),
             )
             .children((t.unread > 0).then(|| {
                 div()
