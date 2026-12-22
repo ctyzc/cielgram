@@ -20,6 +20,25 @@ fn main_window() -> HWND {
     unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) }
 }
 
+/// Видно ли главное окно: не спрятано в трей и не свёрнуто.
+pub fn main_visible() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId, IsIconic, IsWindowVisible};
+    let title = wide("ciel");
+    let mut w = std::ptr::null_mut();
+    loop {
+        w = unsafe { FindWindowExW(std::ptr::null_mut(), w, std::ptr::null(), title.as_ptr()) };
+        if w.is_null() {
+            return true;
+        }
+        // Только своё окно: рядом может работать вторая копия.
+        let mut process = 0;
+        unsafe { GetWindowThreadProcessId(w, &mut process) };
+        if process == std::process::id() {
+            return unsafe { IsWindowVisible(w) != 0 && IsIconic(w) == 0 };
+        }
+    }
+}
+
 /// Прячет главное окно (значок в трее остаётся).
 pub fn hide_main() {
     let w = main_window();

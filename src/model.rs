@@ -271,6 +271,8 @@ pub enum Event {
     ReadOutbox { chat: i64, max_id: i32 },
     /// Превью фото или стикера скачано.
     MediaReady { chat: i64, id: i32, path: std::path::PathBuf },
+    /// Небольшой GIF скачан сам и может играть в ленте.
+    GifReady { chat: i64, id: i32, path: std::path::PathBuf },
     /// Файл кастомного эмодзи скачан.
     EmojiReady { id: i64, path: std::path::PathBuf },
     StickerLists { recent: Vec<Sticker>, sets: Vec<(i64, String)> },

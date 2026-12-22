@@ -41,9 +41,9 @@ pub fn cache_ext(name: &str, mime: &str) -> &'static str {
     }
 }
 
-/// Вписывает кадр в `MAX_FRAME`; стороны делаем чётными.
-fn scaled(w: u32, h: u32) -> (u32, u32) {
-    let k = (MAX_FRAME.0 as f32 / w as f32).min(MAX_FRAME.1 as f32 / h as f32).min(1.0);
+/// Вписывает кадр в `fit`; стороны делаем чётными.
+fn scaled(w: u32, h: u32, fit: (u32, u32)) -> (u32, u32) {
+    let k = (fit.0 as f32 / w as f32).min(fit.1 as f32 / h as f32).min(1.0);
     let even = |v: f32| ((v.round() as u32) & !1).max(2);
     (even(w as f32 * k), even(h as f32 * k))
 }
@@ -116,16 +116,22 @@ struct VideoStream {
 
 impl VideoStream {
     fn open(path: &Path) -> anyhow::Result<Self> {
+        Self::open_within(path, MAX_FRAME, u32::MAX)
+    }
+
+    /// Кадры не больше `fit`; файл со стороной больше `largest` не открывается.
+    fn open_within(path: &Path, fit: (u32, u32), largest: u32) -> anyhow::Result<Self> {
         let reader = reader(path, VIDEO)?;
         unsafe {
             let native = reader.GetNativeMediaType(VIDEO, 0)?;
             let size = native.GetUINT64(&MF_MT_FRAME_SIZE)?;
             let (w, h) = ((size >> 32) as u32, size as u32);
             anyhow::ensure!(w > 0 && h > 0, "пустой кадр");
+            anyhow::ensure!(w <= largest && h <= largest, "слишком большой кадр");
             let out = MFCreateMediaType()?;
             out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             out.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
-            let (sw, sh) = scaled(w, h);
+            let (sw, sh) = scaled(w, h, fit);
             out.SetUINT64(&MF_MT_FRAME_SIZE, (sw as u64) << 32 | sh as u64)?;
             if reader.SetCurrentMediaType(VIDEO, None, &out).is_err() {
                 // Уменьшать умеет не каждый декодер: тогда берём кадр как есть.
@@ -350,6 +356,83 @@ pub fn probe(path: &Path, cover: &Path) -> anyhow::Result<(i32, i32, Duration)> 
     let img = image::RgbaImage::from_raw(f.w, f.h, f.data).ok_or_else(|| anyhow::anyhow!("кадр обрезан"))?;
     image::DynamicImage::ImageRgba8(img).thumbnail(320, 320).to_rgb8().save(cover)?;
     Ok((f.w as i32, f.h as i32, Duration::from_nanos(total.unwrap_or(0) * 100)))
+}
+
+/// Кадр GIF для ленты.
+pub struct GifFrame {
+    pub w: u32,
+    pub h: u32,
+    /// BGRA, строки сверху вниз.
+    pub data: Vec<u8>,
+    /// Сколько кадр держится на экране.
+    pub len: Duration,
+}
+
+/// Декодирует ролик без звука по кругу, пока кадры кому-то нужны.
+/// Файл прислал собеседник и открывается сам, поэтому огромные кадры не принимаются.
+pub fn gif_frames(path: PathBuf) -> Option<mpsc::Receiver<GifFrame>> {
+    let (tx, rx) = mpsc::sync_channel(2);
+    let run = move || -> anyhow::Result<()> {
+        init_thread()?;
+        loop {
+            let mut stream = VideoStream::open_within(&path, (640, 640), 1920)?;
+            let Some(mut frame) = stream.next()? else { return Ok(()) };
+            let mut len = Duration::from_millis(40);
+            loop {
+                let next = stream.next()?;
+                // Длительность кадра — до начала следующего; у последнего как у предыдущего.
+                if let Some(next) = &next {
+                    len = next.pts.saturating_sub(frame.pts).clamp(Duration::from_millis(15), Duration::from_secs(1));
+                }
+                if tx.send(GifFrame { w: frame.w, h: frame.h, data: frame.data, len }).is_err() {
+                    return Ok(());
+                }
+                let Some(next) = next else { break };
+                frame = next;
+            }
+        }
+    };
+    std::thread::Builder::new()
+        .name("gif".into())
+        .spawn(move || {
+            // Ошибка и паника закрывают канал: в ленте остаётся миниатюра.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+        })
+        .ok()?;
+    Some(rx)
+}
+
+/// Играющий GIF в пузыре.
+pub fn gif(
+    id: i32,
+    (w, h): (f32, f32),
+    frame: Arc<RenderImage>,
+    click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    div()
+        .id(("media", id as usize))
+        .relative()
+        .w(px(w))
+        .h(px(h))
+        .mb_1()
+        .rounded(px(12.))
+        .overflow_hidden()
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, click)
+        .child(img(ImageSource::from(frame)).w(px(w)).h(px(h)).object_fit(ObjectFit::Cover))
+        .child(
+            div()
+                .absolute()
+                .left(px(8.))
+                .bottom(px(8.))
+                .px_2()
+                .rounded_full()
+                .bg(hsla(0., 0., 0.0, 0.55))
+                .text_xs()
+                .text_color(hsla(0., 0., 1.0, 0.95))
+                .child("GIF"),
+        )
+        .into_any_element()
 }
 
 /// Первый кадр как обычная картинка (миниатюра в демо-режиме).
@@ -683,7 +766,7 @@ pub fn thumb(
 #[cfg(test)]
 mod tests {
     // Не `*`: вместе с ним пришёл бы макрос `test` из gpui.
-    use super::{Duration, Path, cache_ext, open, scaled};
+    use super::{Duration, MAX_FRAME, Path, cache_ext, gif_frames, open, scaled};
 
     #[test]
     fn extension_is_from_a_fixed_list() {
@@ -694,9 +777,9 @@ mod tests {
 
     #[test]
     fn frames_are_scaled_down_only() {
-        assert_eq!(scaled(1920, 1080), (1280, 720));
-        assert_eq!(scaled(1080, 1920), (404, 720));
-        assert_eq!(scaled(320, 240), (320, 240));
+        assert_eq!(scaled(1920, 1080, MAX_FRAME), (1280, 720));
+        assert_eq!(scaled(1080, 1920, MAX_FRAME), (404, 720));
+        assert_eq!(scaled(320, 240, MAX_FRAME), (320, 240));
     }
 
     #[test]
@@ -715,6 +798,21 @@ mod tests {
         let s = open(&path, Duration::from_secs(2)).unwrap();
         let f = s.frames.recv_timeout(Duration::from_secs(10)).unwrap();
         assert!(f.pts >= Duration::from_millis(1900), "{:?}", f.pts);
+    }
+
+    #[test]
+    fn gif_loops() {
+        if !crate::vp9::has_mp4() {
+            eprintln!("пропущено: в Windows нет декодеров H.264 и AAC");
+            return;
+        }
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/demo.mp4");
+        let frames = gif_frames(path).unwrap();
+        // Ролик — сто кадров по 40 мс; дальше он начинается сначала.
+        let got: Vec<_> = (0..102).map(|_| frames.recv_timeout(Duration::from_secs(10)).unwrap()).collect();
+        assert_eq!((got[0].w, got[0].h), (320, 240));
+        assert!(got.iter().all(|f| f.len >= Duration::from_millis(30) && f.len <= Duration::from_millis(50)));
+        assert!(got[0].data == got[100].data && got[0].data != got[50].data);
     }
 
     /// Записывает `assets/demo.mp4` для демо-режима: `cargo test make_demo_video -- --ignored`.

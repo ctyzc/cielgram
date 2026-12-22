@@ -2,6 +2,7 @@
 
 mod album;
 mod emoji_text;
+mod gifs;
 mod sticker_tab;
 
 use crate::outgoing;
@@ -39,6 +40,7 @@ struct MediaState {
     playback: Option<audio::Playback>,
     stickers: sticker::Stickers,
     emoji: emoji_text::Emoji,
+    gifs: gifs::Gifs,
 }
 
 fn open_path(path: &std::path::Path) {
@@ -437,6 +439,17 @@ impl Cielgram {
                 self.sticker_tab.borrow_mut().thumbs.insert(id, path);
                 cx.notify();
             }
+            Event::GifReady { chat, id, path } => {
+                let fresh = {
+                    let mut st = self.media.borrow_mut();
+                    // Файл уже есть: клик открывает просмотр без скачивания.
+                    st.done.insert((chat, id), path.clone());
+                    st.gifs.add((chat, id), path)
+                };
+                if fresh && self.selected == Some(chat) {
+                    self.refresh_list(false, false, cx);
+                }
+            }
             Event::Progress { chat, id, percent } => {
                 {
                     let mut st = self.media.borrow_mut();
@@ -652,6 +665,12 @@ impl Cielgram {
                                 }
                             }
                             self.media_click(chat, 14, window, cx);
+                        }
+                        // CIEL_DEMO_AUTOGIF=1: показать GIF, который играет в ленте.
+                        if std::env::var_os("CIEL_DEMO_AUTOGIF").is_some() {
+                            self.scroller.update(cx, |s, cx| {
+                                s.scroll_to_item(13, cx);
+                            });
                         }
                         if std::env::var_os("CIEL_DEMO_DOWNLOAD").is_some() {
                             self.media.borrow_mut().busy.insert((chat, 9));
@@ -2572,7 +2591,11 @@ fn sticker_timer(cx: &mut Context<Cielgram>) {
                     let (mut old, changed, next) = st.stickers.tick();
                     let (more, emoji_changed, emoji_next) = st.emoji.players.tick();
                     old.extend(more);
-                    (old, changed || emoji_changed, next.min(emoji_next))
+                    // Под окном просмотра и в спрятанном окне смотреть на GIF некому.
+                    let paused = this.video.is_some() || !crate::tray::main_visible();
+                    let (frames, gif_changed, gif_next) = st.gifs.tick(paused);
+                    old.extend(frames);
+                    (old, changed || emoji_changed || gif_changed, next.min(emoji_next).min(gif_next))
                 };
                 for image in old {
                     cx.drop_image(image, None);
@@ -2667,6 +2690,9 @@ fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<
             })
         }
         MediaKind::Video => {
+            if let Some(frame) = mi.animated.then(|| st.gifs.show(key)).flatten() {
+                return Some(video::gif(id, fit_box(mi.w, mi.h), frame, click));
+            }
             let mut note = if mi.animated {
                 "GIF".to_string()
             } else if mi.duration > 0 {

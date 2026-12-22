@@ -24,6 +24,7 @@ src/
   ui.rs         the GPUI window: login, chat list, message list, menus, panels
   ui/emoji_text.rs  custom emoji inside message text: a gap in the line with the picture drawn over it
   ui/sticker_tab.rs  the sticker tab of the emoji panel; asks only for the set and the rows on screen
+  ui/gifs.rs   small GIFs playing by themselves in the chat: a few at once, only while seen
 ```
 
 ## How data flows / Как идут данные

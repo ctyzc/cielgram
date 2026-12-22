@@ -234,6 +234,9 @@ impl Previews {
         if let Media::Document(d) = &media {
             if media_info(m).is_some_and(|i| i.kind == MediaKind::Video) {
                 self.want_thumb(client, tx, chat, m.id(), d);
+                if media_info(m).is_some_and(|i| i.animated && i.size <= GIF_AUTO) && d.mime_type() == Some("video/mp4") {
+                    self.want_gif(client, tx, chat, m.id(), d);
+                }
             }
             return;
         }
@@ -312,6 +315,39 @@ impl Previews {
             let part = path.with_extension("part");
             if client.download_media(&size, &part).await.is_ok() && std::fs::rename(&part, &path).is_ok() {
                 let _ = tx.send(Event::MediaReady { chat, id, path }).await;
+            }
+        });
+    }
+}
+
+/// GIF крупнее этого сам не скачивается: только по клику.
+const GIF_AUTO: u64 = 4 << 20;
+
+impl Previews {
+    /// Сам GIF, чтобы он играл в ленте.
+    fn want_gif(&self, client: &Client, tx: &Tx, chat: i64, id: i32, d: &grammers_client::media::Document) {
+        static ASKED: std::sync::Mutex<Option<HashSet<(i64, i32)>>> = std::sync::Mutex::new(None);
+        let path = self.dir.join(format!("{chat}_{id}_gif.mp4"));
+        if path.exists() {
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let _ = tx.send(Event::GifReady { chat, id, path }).await;
+            });
+            return;
+        }
+        if !ASKED.lock().map(|mut a| a.get_or_insert_default().insert((chat, id))).unwrap_or(false) {
+            return;
+        }
+        // Своя очередь: GIF не должны задерживать миниатюры.
+        static GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+        let (client, tx, d) = (client.clone(), tx.clone(), d.clone());
+        tokio::spawn(async move {
+            let Ok(_permit) = GATE.acquire().await else { return };
+            let part = path.with_extension("part");
+            if client.download_media(&d, &part).await.is_ok() && std::fs::rename(&part, &path).is_ok() {
+                let _ = tx.send(Event::GifReady { chat, id, path }).await;
+            } else if let Ok(mut a) = ASKED.lock() {
+                a.get_or_insert_default().remove(&(chat, id));
             }
         });
     }
@@ -1428,7 +1464,7 @@ fn demo_media(i: i32) -> Option<MediaInfo> {
         27 => mk(MediaKind::Sticker, "🔵", 0, 0, 0, 0, false),
         28 => mk(MediaKind::Sticker, "🙂", 0, 0, 0, 0, true),
         29 => mk(MediaKind::Sticker, "🌀", 0, 0, 0, 0, true),
-        14 => mk(MediaKind::Video, "", 48_000, 320, 240, 4, false),
+        14 => mk(MediaKind::Video, "", 48_000, 320, 240, 4, std::env::var_os("CIEL_DEMO_AUTOGIF").is_some()),
         16 => mk(MediaKind::Audio, "Демо — тон 440 Гц", 96_000, 0, 0, 8, false),
         _ => None,
     }
@@ -1583,6 +1619,10 @@ pub fn demo() -> Handle {
                             if crate::video::poster(&video, &path).is_ok() {
                                 let _ = ev_tx.send(Event::MediaReady { chat: id, id: 14, path }).await;
                             }
+                        }
+                        // CIEL_DEMO_AUTOGIF=1: сообщение 14 становится GIF, который играет в ленте сам.
+                        if let Some(path) = demo_video().filter(|_| std::env::var_os("CIEL_DEMO_AUTOGIF").is_some()) {
+                            let _ = ev_tx.send(Event::GifReady { chat: id, id: 14, path }).await;
                         }
                         for (n, (_, path)) in (1..).zip(crate::sticker::demo()).filter(|_| custom) {
                             let _ = ev_tx.send(Event::EmojiReady { id: n, path }).await;
