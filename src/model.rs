@@ -172,6 +172,19 @@ pub struct LinkPreview {
     pub photo: bool,
 }
 
+/// Клетки QR-кода по строкам. В нём токен входа, поэтому в отладочный вывод клетки не идут.
+#[derive(Clone, Default, PartialEq)]
+pub struct QrMatrix {
+    pub side: usize,
+    pub dark: Vec<bool>,
+}
+
+impl std::fmt::Debug for QrMatrix {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("QrMatrix(..)")
+    }
+}
+
 /// На каком шаге входа мы находимся.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Phase {
@@ -179,6 +192,8 @@ pub enum Phase {
     /// Нет ключей Telegram API: просим ввести свои.
     NeedKeys,
     NeedPhone,
+    /// Вход по QR-коду; пустая матрица, пока код не получен.
+    NeedQr(QrMatrix),
     NeedCode,
     NeedPassword { hint: String },
     Ready { me: String },
@@ -190,6 +205,10 @@ pub enum Cmd {
     Phone(String),
     Code(String),
     Password(String),
+    /// Войти по QR-коду.
+    Qr,
+    /// Вернуться ко входу по номеру.
+    QrCancel,
     OpenChat(i64),
     /// Подгрузить сообщения старше `before_id`.
     LoadOlder { chat: i64, before_id: i32 },

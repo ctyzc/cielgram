@@ -20,7 +20,7 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) first: it explains the `Cmd` / `Event` r
 | 10 | Mute, archive, mark unread ✅ | M | yes |
 | 11 | Drafts per chat ✅ | S | no |
 | 12 | Scroll to a pinned or replied message ✅ | S | partly |
-| 13 | QR login | M | yes |
+| 13 | QR login ✅ | M | yes |
 | 14 | Several accounts | L | yes |
 | 15 | Create groups and channels | M | yes |
 | 16 | Proxy settings (SOCKS5 ✅, MTProxy not yet) | M | yes |

@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 
 mod download;
 mod emoji;
+mod qr;
 mod stickers;
 
 use crate::outgoing;
@@ -531,7 +532,8 @@ async fn run(
     let mut params = ConnectionParams::default();
     params.proxy_url = Some(crate::settings::proxy()).filter(|p| !p.is_empty());
     let SenderPool { runner, updates, handle } = SenderPool::with_configuration(Arc::clone(&session), api_id, params);
-    let client = Client::new(handle);
+    let mut updates = updates;
+    let client = Client::new(handle.clone());
     tokio::spawn(runner.run());
 
     // Кэш прошлого запуска: список чатов виден сразу, пока идёт подключение.
@@ -551,7 +553,17 @@ async fn run(
     }
 
     if !client.is_authorized().await? {
-        login(&client, &api_hash, &mut cmds, &tx).await?;
+        let qr = qr::QrLogin {
+            client: &client,
+            handle: &handle,
+            session: &session,
+            api_id,
+            api_hash: &api_hash,
+            cmds: &mut cmds,
+            updates: &mut updates,
+            tx: &tx,
+        };
+        login(qr).await?;
     }
     let me = client.get_me().await?;
     let _ = tx
@@ -784,18 +796,20 @@ fn log_slow(what: &str, took: std::time::Duration) {
     }
 }
 
-async fn login(
-    client: &Client,
-    api_hash: &str,
-    cmds: &mut mpsc::UnboundedReceiver<Cmd>,
-    tx: &Tx,
-) -> anyhow::Result<()> {
+async fn login(mut ways: qr::QrLogin<'_>) -> anyhow::Result<()> {
+    let (client, api_hash, tx) = (ways.client, ways.api_hash, ways.tx);
     let mut token: Option<LoginToken> = None;
     let mut pass: Option<PasswordToken> = None;
     let _ = tx.send(Event::Phase(Phase::NeedPhone)).await;
     loop {
-        let Some(cmd) = cmds.recv().await else { anyhow::bail!("окно закрыто") };
+        let Some(cmd) = ways.cmds.recv().await else { anyhow::bail!("окно закрыто") };
         match cmd {
+            Cmd::Qr => {
+                if ways.run().await? == qr::Outcome::SignedIn {
+                    return Ok(());
+                }
+                let _ = tx.send(Event::Phase(Phase::NeedPhone)).await;
+            }
             Cmd::Phone(p) => match client.request_login_code(p.trim(), api_hash).await {
                 Ok(t) => {
                     token = Some(t);
@@ -1484,6 +1498,10 @@ pub fn demo() -> Handle {
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async move {
+            // CIEL_DEMO_QR=1: экран входа по QR-коду.
+            if std::env::var_os("CIEL_DEMO_QR").is_some() {
+                qr::demo(&mut cmd_rx, &ev_tx).await;
+            }
             let now = 1_790_000_000;
             let names = ["Анна", "Рабочий чат", "Мама", "ciel dev", "Саша"];
             let chats: Vec<Chat> = names

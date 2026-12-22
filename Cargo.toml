@@ -21,6 +21,7 @@ flate2 = "1"
 ureq = { version = "3", features = ["socks-proxy"] }
 sha2 = "0.11"
 image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg"] }
+qrcode = { version = "0.15.0", default-features = false }
 
 [dependencies.windows]
 version = "0.62"

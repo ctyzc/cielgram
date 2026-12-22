@@ -3,6 +3,7 @@
 mod album;
 mod emoji_text;
 mod gifs;
+mod qr;
 mod sticker_tab;
 
 use crate::outgoing;
@@ -369,7 +370,8 @@ impl Cielgram {
     fn on_event(&mut self, ev: Event, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
             Event::Phase(p) => {
-                if self.phase != p {
+                // Новый QR-код на том же экране не повторяет появление.
+                if std::mem::discriminant(&self.phase) != std::mem::discriminant(&p) {
                     self.screen_gen += 1;
                 }
                 self.phase = p;
@@ -1903,7 +1905,7 @@ impl Cielgram {
 
     // ---- отрисовка ----
 
-    fn login_view(&self, title: &str, input: &Entity<InputState>) -> Div {
+    fn login_view(&self, title: &str, input: &Entity<InputState>, extra: Option<AnyElement>) -> Div {
         div().size_full().flex().items_center().justify_center().child(
             div()
                 .w(px(360.))
@@ -1916,6 +1918,7 @@ impl Cielgram {
                 .child(div().text_xl().text_color(c(theme::FG)).child("ciel"))
                 .child(div().text_color(c(theme::SUB)).child(title.to_string()))
                 .child(Input::new(input))
+                .children(extra)
                 .children(
                     self.error.clone().map(|e| div().text_sm().text_color(c(theme::RED)).child(e)),
                 ),
@@ -2882,15 +2885,23 @@ impl Render for Cielgram {
                     }))
                     .children(self.error.clone().map(|e| div().text_sm().text_color(c(theme::RED)).child(e))),
             ),
-            Phase::NeedPhone => self.login_view("Введите номер телефона", &self.phone),
-            Phase::NeedCode => self.login_view("Введите код из Telegram", &self.code),
+            Phase::NeedPhone => {
+                let qr = self.pill("qr-open", "Войти по QR-коду", cx, |this, _, _| {
+                    let _ = this.tg.cmds.send(Cmd::Qr);
+                });
+                // Обёртка не даёт кнопке растянуться на всю ширину панели.
+                let qr = div().flex().justify_center().child(qr).into_any_element();
+                self.login_view("Введите номер телефона", &self.phone, Some(qr))
+            }
+            Phase::NeedQr(code) => self.qr_view(&code, cx),
+            Phase::NeedCode => self.login_view("Введите код из Telegram", &self.code, None),
             Phase::NeedPassword { hint } => {
                 let t = if hint.is_empty() {
                     "Введите облачный пароль".to_string()
                 } else {
                     format!("Облачный пароль (подсказка: {hint})")
                 };
-                self.login_view(&t, &self.password)
+                self.login_view(&t, &self.password, None)
             }
             Phase::Ready { .. } => self.main_view(cx),
         };
