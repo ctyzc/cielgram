@@ -152,6 +152,19 @@ pub struct Msg {
     /// Прежние тексты изменённого сообщения, от старых к новым.
     #[serde(default)]
     pub history: Vec<String>,
+    /// Карточка ссылки, которую Telegram приложил к сообщению.
+    #[serde(default)]
+    pub link: Option<LinkPreview>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LinkPreview {
+    pub url: String,
+    pub site: String,
+    pub title: String,
+    pub description: String,
+    /// Есть картинка: она придёт как обычное превью этого сообщения.
+    pub photo: bool,
 }
 
 /// На каком шаге входа мы находимся.
@@ -393,7 +406,7 @@ mod tests {
 
     #[test]
     fn kept_messages_come_back() {
-        let msg = |id: i32| Msg { id, chat_id: 1, outgoing: false, sender: String::new(), text: format!("{id}"), date: 0, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new() };
+        let msg = |id: i32| Msg { id, chat_id: 1, outgoing: false, sender: String::new(), text: format!("{id}"), date: 0, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None };
         let mut kept = std::collections::BTreeMap::new();
         kept.insert(2, Msg { deleted: true, ..msg(2) });
         kept.insert(3, Msg { history: vec!["было".into()], ..msg(3) });
@@ -451,7 +464,7 @@ mod tests {
             reply_to: Some(3), edited: true,
             spans: vec![Span { range: 0..4, kind: SpanKind::Link("https://x.y".into()) }],
             reactions: vec![Reaction { emoji: "👍".into(), count: 2, mine: true }],
-            service: None, read: true, media: None, forwarded: None, deleted: false, history: Vec::new(),
+            service: None, read: true, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None,
         };
         let json = serde_json::to_string(&vec![m.clone()]).unwrap();
         let back: Vec<Msg> = serde_json::from_str(&json).unwrap();

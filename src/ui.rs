@@ -1779,7 +1779,8 @@ impl Cielgram {
             let weak = this.clone();
             let (w_close, w_open) = (weak.clone(), weak.clone());
             let extra = media_block(&m, &media_state.borrow(), &weak);
-            bubble(&m, quote, picked.get() == Some(id), extra, &weak)
+            let card = link_card(&m, &media_state.borrow());
+            bubble(&m, quote, picked.get() == Some(id), extra, card, &weak)
                 .id(("msg", id as usize))
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     w_close.update(cx, |this, cx| this.close_menu(cx)).ok();
@@ -2092,6 +2093,41 @@ fn demo_paste() -> Option<PathBuf> {
     Some(path)
 }
 
+/// Карточка ссылки под текстом: сайт, заголовок, описание и маленькая картинка.
+fn link_card(m: &Msg, st: &MediaState) -> Option<AnyElement> {
+    let p = m.link.as_ref()?;
+    let picture = p.photo.then(|| st.previews.get(&(m.chat_id, m.id)).cloned()).flatten();
+    let (accent, sub) = if m.outgoing { (c(0x1d5fbf), c(theme::OUT_DATE)) } else { (c(0x7ab3ff), c(theme::IN_DATE)) };
+    let url = p.url.clone();
+    Some(
+        div()
+            .id(("link", m.id as usize))
+            .mt_1()
+            .pl_2()
+            .border_l_2()
+            .border_color(accent)
+            .flex()
+            .gap_3()
+            .cursor_pointer()
+            .on_click(move |_, _, cx| {
+                if url.starts_with("http://") || url.starts_with("https://") {
+                    cx.open_url(&url);
+                }
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_sm()
+                    .children((!p.site.is_empty()).then(|| div().text_color(accent).child(p.site.clone())))
+                    .children((!p.title.is_empty()).then(|| div().font_weight(FontWeight::BOLD).child(short(&p.title, 90))))
+                    .children((!p.description.is_empty()).then(|| div().text_color(sub).child(short(&p.description, 160)))),
+            )
+            .children(picture.map(|path| img(path).size(px(64.)).flex_none().rounded(px(8.)).object_fit(ObjectFit::Cover)))
+            .into_any_element(),
+    )
+}
+
 /// Вложение внутри пузыря: картинка с нужными пропорциями или карточка файла.
 fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<AnyElement> {
     let mi = m.media.as_ref()?;
@@ -2212,6 +2248,7 @@ fn bubble(
     quote: Option<(i32, String)>,
     picked: bool,
     extra: Option<AnyElement>,
+    card: Option<AnyElement>,
     weak: &WeakEntity<Cielgram>,
 ) -> Div {
     if let Some(text) = &m.service {
@@ -2277,6 +2314,7 @@ fn bubble(
                 div().text_sm().text_color(c(date)).line_through().child(old.clone())
             }))
             .children((!m.text.is_empty()).then(|| rich_text(m, weak)))
+            .children(card)
             .children((!m.reactions.is_empty()).then(|| {
                 div().mt_1().flex().flex_wrap().gap_1().children(m.reactions.iter().map(|r| {
                     div()

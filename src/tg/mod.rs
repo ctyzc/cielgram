@@ -11,7 +11,7 @@ use grammers_mtsender::{SenderPool, UpdatesConfiguration};
 use grammers_session::{storages::SqliteSession, types::PeerRef};
 use tokio::sync::mpsc;
 
-use crate::model::{ChatInfo, MediaInfo, MediaKind, Chat, ChatKind, Cmd, Event, Folder, Msg, Phase, Reaction, Span, SpanKind};
+use crate::model::{ChatInfo, MediaInfo, MediaKind, Chat, ChatKind, Cmd, Event, Folder, LinkPreview, Msg, Phase, Reaction, Span, SpanKind};
 
 pub struct Handle {
     pub cmds: mpsc::UnboundedSender<Cmd>,
@@ -63,6 +63,7 @@ fn to_msg(m: &grammers_client::message::Message) -> Msg {
         forwarded: forwarded_from(m),
         deleted: false,
         history: Vec::new(),
+        link: link_preview(m),
         service: m.action().map(|a| service_text(a, &m.sender().map(name_of).unwrap_or_default())),
     }
 }
@@ -84,6 +85,21 @@ fn forwarded_from(m: &grammers_client::message::Message) -> Option<String> {
     });
     // Пустая строка: переслано, но имя неизвестно.
     Some(h.from_name.or(known).or(h.post_author).unwrap_or_default())
+}
+
+fn link_preview(m: &grammers_client::message::Message) -> Option<LinkPreview> {
+    use grammers_client::tl::enums as e;
+    let grammers_client::media::Media::WebPage(w) = m.media()? else { return None };
+    let e::WebPage::Page(p) = &w.raw.webpage else { return None };
+    let card = LinkPreview {
+        url: p.url.clone(),
+        site: p.site_name.clone().unwrap_or_default(),
+        title: p.title.clone().unwrap_or_default(),
+        description: p.description.clone().unwrap_or_default(),
+        photo: matches!(p.photo, Some(e::Photo::Photo(_))),
+    };
+    // Без заголовка и описания показывать нечего.
+    (!card.title.is_empty() || !card.description.is_empty()).then_some(card)
 }
 
 fn service_text(a: &grammers_client::tl::enums::MessageAction, who: &str) -> String {
@@ -193,6 +209,17 @@ impl Previews {
             }
             return;
         }
+        // Картинка из карточки ссылки скачивается так же, как обычное фото.
+        let media = match media {
+            Media::WebPage(w) => match &w.raw.webpage {
+                grammers_client::tl::enums::WebPage::Page(p) => match &p.photo {
+                    Some(photo) => Media::Photo(grammers_client::media::Photo::from_raw(photo.clone())),
+                    None => return,
+                },
+                _ => return,
+            },
+            other => other,
+        };
         let ext = match &media {
             Media::Photo(p) if p.size().unwrap_or(0) < 12 * 1024 * 1024 => "jpg",
             Media::Sticker(s) if s.document.mime_type() == Some("image/webp") => "webp",
@@ -1303,7 +1330,7 @@ pub fn demo() -> Handle {
                         let msgs: Vec<Msg> = (1..=30)
                             .filter(|i| format!("привет сообщение {i}").contains(&q))
                             .take(8)
-                            .map(|i| Msg { id: i, chat_id: chat, outgoing: false, sender: "Анна".into(), text: format!("Привет! Сообщение {i}"), date: now - 60 * (31 - i as i64), reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new() })
+                            .map(|i| Msg { id: i, chat_id: chat, outgoing: false, sender: "Анна".into(), text: format!("Привет! Сообщение {i}"), date: now - 60 * (31 - i as i64), reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None })
                             .collect();
                         let _ = ev_tx.send(Event::SearchResults { chat, query, msgs }).await;
                     }
@@ -1327,6 +1354,13 @@ pub fn demo() -> Handle {
                                 forwarded: (i == 29).then(|| "Саша".to_string()),
                                 deleted: false,
                                 history: Vec::new(),
+                                link: (i == 29).then(|| LinkPreview {
+                                    url: "https://example.com/news".into(),
+                                    site: "Example".into(),
+                                    title: "Заголовок страницы, на которую ведёт ссылка".into(),
+                                    description: "Короткое описание сайта: о чём страница и зачем её открывать. Длинный текст обрезается.".into(),
+                                    photo: true,
+                                }),
                                 service: if i == 12 { Some("Анна закрепила сообщение".to_string()) } else { None },
                                 reactions: if i % 4 == 0 { vec![Reaction { emoji: "👍".into(), count: 2, mine: true }, Reaction { emoji: "🔥".into(), count: 1, mine: false }] } else { Vec::new() },
                                 spans: if i % 3 != 0 { vec![Span { range: 0..13, kind: SpanKind::Bold }, Span { range: 14..28, kind: SpanKind::Italic }, Span { range: 24..32, kind: SpanKind::Link("https://example.com".into()) }] } else { Vec::new() },
@@ -1342,13 +1376,17 @@ pub fn demo() -> Handle {
                             last.reply_to = Some(5);
                         }
                         let _ = ev_tx.send(Event::History { chat: id, msgs, older: false }).await;
+                        let pic = std::env::temp_dir().join("cielgram-rs-demo-link.png");
+                        if image::RgbImage::from_fn(128, 128, |x, y| image::Rgb([90, x as u8, (y * 2) as u8])).save(&pic).is_ok() {
+                            let _ = ev_tx.send(Event::MediaReady { chat: id, id: 29, path: pic }).await;
+                        }
                         if let Some(video) = demo_video() {
                             let path = video.with_extension("png");
                             if crate::video::poster(&video, &path).is_ok() {
                                 let _ = ev_tx.send(Event::MediaReady { chat: id, id: 14, path }).await;
                             }
                         }
-                        let pinned = Msg { id: 5, chat_id: id, outgoing: false, sender: String::new(), text: "Закреплённое сообщение: правила чата".into(), date: now, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new() };
+                        let pinned = Msg { id: 5, chat_id: id, outgoing: false, sender: String::new(), text: "Закреплённое сообщение: правила чата".into(), date: now, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None };
                         let _ = ev_tx.send(Event::Pinned { chat: id, msg: Some(pinned) }).await;
                         if std::env::var_os("CIEL_DEMO_MENU").is_none() {
                             let _ = ev_tx.send(Event::Typing { chat: id, on: true }).await;
@@ -1379,7 +1417,7 @@ pub fn demo() -> Handle {
                     }
                     Cmd::Send { chat, text, .. } => {
                         let _ = ev_tx
-                            .send(Event::New(Msg { id: 1000, chat_id: chat, outgoing: true, sender: String::new(), text, date: now, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new() }))
+                            .send(Event::New(Msg { id: 1000, chat_id: chat, outgoing: true, sender: String::new(), text, date: now, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None }))
                             .await;
                     }
                     _ => {}
