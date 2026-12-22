@@ -215,19 +215,7 @@ fn reactions(m: &grammers_client::message::Message) -> Vec<Reaction> {
 fn spans(text: &str, ents: Option<&Vec<grammers_client::tl::enums::MessageEntity>>) -> Vec<Span> {
     use grammers_client::tl::enums::MessageEntity as E;
     let Some(ents) = ents else { return Vec::new() };
-    // Байтовое смещение для каждой единицы UTF-16 (плюс конец строки).
-    let mut at = Vec::with_capacity(text.len() + 1);
-    for (byte, ch) in text.char_indices() {
-        for _ in 0..ch.len_utf16() {
-            at.push(byte);
-        }
-    }
-    at.push(text.len());
-    let range = |o: i32, l: i32| {
-        let a = (o.max(0) as usize).min(at.len() - 1);
-        let b = ((o + l).max(0) as usize).min(at.len() - 1);
-        at[a]..at[b]
-    };
+    let range = |o: i32, l: i32| crate::model::utf16_range(text, o, l);
     let mut out = Vec::new();
     for e in ents {
         let (rg, kind) = match e {
@@ -242,6 +230,13 @@ fn spans(text: &str, ents: Option<&Vec<grammers_client::tl::enums::MessageEntity
                 let url = text[rg.clone()].to_string();
                 (rg, SpanKind::Link(url))
             }
+            E::Mention(x) => {
+                let rg = range(x.offset, x.length);
+                let name = text[rg.clone()].trim_start_matches('@').to_string();
+                (rg, SpanKind::Mention(name))
+            }
+            E::MentionName(x) => (range(x.offset, x.length), SpanKind::Mention(x.user_id.to_string())),
+            E::Hashtag(x) => (range(x.offset, x.length), SpanKind::Hashtag),
             E::TextUrl(x) => (range(x.offset, x.length), SpanKind::Link(x.url.clone())),
             _ => continue,
         };
@@ -567,6 +562,7 @@ async fn send_dialogs(
             unread,
             kind,
             read_outbox,
+            username: d.peer().username().unwrap_or_default().to_string(),
         });
     }
     if let Some(d) = DATA.get() {
@@ -913,6 +909,7 @@ pub fn demo() -> Handle {
                     unread: if i == 1 { 3 } else { 0 },
                     kind: if i % 2 == 0 { ChatKind::Contact } else { ChatKind::Group },
                     read_outbox: 20,
+                    username: if i == 1 { "boris".into() } else { String::new() },
                 })
                 .collect();
             if std::env::var_os("CIEL_DEMO_KEYS").is_some() {
@@ -948,7 +945,7 @@ pub fn demo() -> Handle {
                         let _ = ev_tx.send(Event::SearchResults { chat, query, msgs }).await;
                     }
                     Cmd::OpenChat(id) => {
-                        let msgs = (1..=30)
+                        let mut msgs: Vec<Msg> = (1..=30)
                             .map(|i| Msg {
                                 id: i,
                                 chat_id: id,
@@ -969,6 +966,15 @@ pub fn demo() -> Handle {
                                 spans: if i % 3 != 0 { vec![Span { range: 0..13, kind: SpanKind::Bold }, Span { range: 14..28, kind: SpanKind::Italic }, Span { range: 24..32, kind: SpanKind::Link("https://example.com".into()) }] } else { Vec::new() },
                             })
                             .collect();
+                        if let Some(last) = msgs.last_mut() {
+                            last.text = "Спроси у @boris про #релиз".into();
+                            let at = |w: &str| last.text.find(w).map(|a| a..a + w.len()).unwrap_or(0..0);
+                            last.spans = vec![
+                                Span { range: at("@boris"), kind: SpanKind::Mention("boris".into()) },
+                                Span { range: at("#релиз"), kind: SpanKind::Hashtag },
+                            ];
+                            last.reply_to = Some(5);
+                        }
                         let _ = ev_tx.send(Event::History { chat: id, msgs, older: false }).await;
                         let pinned = Msg { id: 5, chat_id: id, outgoing: false, sender: String::new(), text: "Закреплённое сообщение: правила чата".into(), date: now, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None };
                         let _ = ev_tx.send(Event::Pinned { chat: id, msg: Some(pinned) }).await;

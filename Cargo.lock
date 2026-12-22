@@ -959,6 +959,7 @@ dependencies = [
  "grammers-client",
  "grammers-mtsender",
  "grammers-session",
+ "image",
  "serde",
  "serde_json",
  "tokio",

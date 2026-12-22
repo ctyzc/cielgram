@@ -33,6 +33,8 @@ fn open_path(path: &std::path::Path) {
 }
 
 pub struct Cielgram {
+    /// Картинка из буфера, ждущая подтверждения отправки.
+    pasted: Option<PathBuf>,
     key_id: Entity<InputState>,
     key_hash: Entity<InputState>,
     info_open: bool,
@@ -181,6 +183,7 @@ impl Cielgram {
         .detach();
 
         Self {
+            pasted: None,
             key_id,
             key_hash,
             info_open: false,
@@ -428,6 +431,12 @@ impl Cielgram {
                                 s.scroll_to_item(13, cx);
                             });
                         }
+                        if std::env::var_os("CIEL_DEMO_PASTE").is_some() {
+                            self.pasted = demo_paste();
+                        }
+                        if std::env::var_os("CIEL_DEMO_JUMP").is_some() {
+                            self.jump_to(5, cx);
+                        }
                         if std::env::var_os("CIEL_DEMO_SEARCH").is_some() && !self.search_open {
                             self.search_open = true;
                             let _ = self.tg.cmds.send(Cmd::Search { chat, query: "сообщение 2".into() });
@@ -522,11 +531,63 @@ impl Cielgram {
             ch.unread = 0;
         }
         self.picked.set(None);
+        self.pasted = None;
         self.reply = None;
         self.editing = None;
         self.screen_gen += 1;
         self.refresh_list(true, true, cx);
         let _ = self.tg.cmds.send(Cmd::OpenChat(id));
+        cx.notify();
+    }
+
+    /// Прокручивает к сообщению и подсвечивает его; если его нет в памяти, подгружает.
+    fn jump_to(&mut self, id: i32, cx: &mut Context<Self>) {
+        let Some(chat) = self.selected else { return };
+        self.search_open = false;
+        self.results = None;
+        let ix = self.msgs.get(&chat).and_then(|l| l.iter().position(|m| m.id == id));
+        match ix {
+            Some(ix) => {
+                self.picked.set(Some(id));
+                self.scroller.update(cx, |s, cx| {
+                    s.scroll_to_item(ix, cx);
+                });
+            }
+            None => {
+                let _ = self.tg.cmds.send(Cmd::Jump { chat, id });
+            }
+        }
+        cx.notify();
+    }
+
+    /// Открывает чат из упоминания. Если его нет в списке, открывает ссылку t.me.
+    fn open_mention(&mut self, who: &str, cx: &mut Context<Self>) {
+        let found = match who.parse::<i64>() {
+            Ok(id) => self.chats.iter().find(|c| c.id == id),
+            Err(_) => self.chats.iter().find(|c| c.username.eq_ignore_ascii_case(who)),
+        };
+        if let Some(id) = found.map(|c| c.id) {
+            self.open_chat(id, cx);
+        } else if !who.is_empty() && who.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && who.parse::<i64>().is_err() {
+            cx.open_url(&format!("https://t.me/{who}"));
+        }
+    }
+
+    /// Клик по хэштегу ищет его в открытом чате.
+    fn search_tag(&mut self, tag: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(chat) = self.selected else { return };
+        self.search_open = true;
+        self.searching = true;
+        self.results = None;
+        self.msg_search.update(cx, |s, cx| s.set_value(tag.clone(), window, cx));
+        let _ = self.tg.cmds.send(Cmd::Search { chat, query: tag });
+        cx.notify();
+    }
+
+    fn cancel_paste(&mut self, cx: &mut Context<Self>) {
+        if let Some(p) = self.pasted.take() {
+            let _ = std::fs::remove_file(p);
+        }
         cx.notify();
     }
 
@@ -1154,15 +1215,16 @@ impl Cielgram {
         let list = MessageScroller::new("history", self.scroller.clone(), move |ix, _, _| {
             let all = shown.borrow();
             let Some(m) = all.get(ix).cloned() else { return div().into_any_element() };
-            let quote = m.reply_to.and_then(|rid| {
-                all.iter().find(|x| x.id == rid).map(|x| short(&x.text, 60))
+            let quote = m.reply_to.map(|rid| {
+                let text = all.iter().find(|x| x.id == rid).map(|x| short(&x.text, 60));
+                (rid, text.unwrap_or_else(|| "Ответ на сообщение".to_string()))
             });
             drop(all);
             let id = m.id;
             let weak = this.clone();
             let (w_close, w_open) = (weak.clone(), weak.clone());
             let extra = media_block(&m, &media_state.borrow(), &weak);
-            bubble(&m, quote, picked.get() == Some(id), extra)
+            bubble(&m, quote, picked.get() == Some(id), extra, &weak)
                 .id(("msg", id as usize))
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     w_close.update(cx, |this, cx| this.close_menu(cx)).ok();
@@ -1277,7 +1339,12 @@ impl Cielgram {
                             .child(Input::new(&self.msg_search).appearance(false).bordered(false))
                     }))
                     .children(self.pinned.get(&id).map(|p| {
+                        let pin = p.id;
                         div()
+                            .id("pinned-banner")
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(theme::DIALOG_OVER)))
+                            .on_click(cx.listener(move |this, _, _, cx| this.jump_to(pin, cx)))
                             .mx_3()
                             .mb_1()
                             .px_3()
@@ -1295,6 +1362,24 @@ impl Cielgram {
                         list.into_any_element()
                     }))
                     .children(has_strip.then(|| strip.py_1()))
+                    .children(self.pasted.clone().map(|path| {
+                        div()
+                            .mx_3()
+                            .p_2()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .rounded(px(theme::R_BUTTON))
+                            .bg(c(theme::COMPOSE))
+                            .child(img(path).w(px(96.)).h(px(64.)).object_fit(ObjectFit::Contain))
+                            .child(div().flex_1().text_sm().text_color(c(theme::DIALOG_TEXT)).child("Отправить картинку из буфера? Текст из поля уйдёт подписью."))
+                            .child(self.pill("paste-send", "Отправить", cx, |this, window, cx| {
+                                if let Some(p) = this.pasted.take() {
+                                    this.send_files(vec![p], window, cx);
+                                }
+                            }))
+                            .child(self.pill("paste-cancel", "Отмена", cx, |this, _, cx| this.cancel_paste(cx)))
+                    }))
                     .child(
                         div()
                             .m_3()
@@ -1306,7 +1391,20 @@ impl Cielgram {
                             .items_center()
                             .gap_2()
                             .child(self.pill("attach", "📎", cx, |this, window, cx| this.pick_files(window, cx)))
-                            .child(div().flex_1().child(Input::new(&self.compose).appearance(false).bordered(false))),
+                            .child({
+                                let weak = cx.entity().downgrade();
+                                div().flex_1().child(
+                                    Input::new(&self.compose).appearance(false).bordered(false).on_paste(move |item, _, cx| {
+                                        let Some(path) = save_pasted(item) else { return false };
+                                        weak.update(cx, |this, cx| {
+                                            this.cancel_paste(cx);
+                                            this.pasted = Some(path);
+                                            cx.notify();
+                                        })
+                                        .is_ok()
+                                    }),
+                                )
+                            }),
                     )
             }
         };
@@ -1333,7 +1431,7 @@ impl Cielgram {
 }
 
 /// Текст сообщения с жирным, курсивом, кодом и кликабельными ссылками.
-fn rich_text(m: &Msg) -> AnyElement {
+fn rich_text(m: &Msg, weak: &WeakEntity<Cielgram>) -> AnyElement {
     if m.spans.is_empty() {
         return m.text.clone().into_any_element();
     }
@@ -1350,6 +1448,10 @@ fn rich_text(m: &Msg) -> AnyElement {
         SpanKind::Code => into.background_color = Some(hsla(0., 0., 0.5, 0.25)),
         SpanKind::Link(_) => {
             into.underline = Some(UnderlineStyle { thickness: px(1.), color: Some(ink), wavy: false })
+        }
+        // На тёмном и на светлом пузыре нужен свой оттенок синего.
+        SpanKind::Mention(_) | SpanKind::Hashtag => {
+            into.color = Some(if m.outgoing { c(0x1d5fbf) } else { c(0x7ab3ff) })
         }
     };
     // Участки могут перекрываться (жирный + ссылка): режем по границам и складываем стили.
@@ -1373,30 +1475,64 @@ fn rich_text(m: &Msg) -> AnyElement {
             highlights.push((a..b, st));
         }
     }
-    let links: Vec<(Range<usize>, String)> = m
+    let hits: Vec<(Range<usize>, SpanKind)> = m
         .spans
         .iter()
-        .filter_map(|sp| match &sp.kind {
-            SpanKind::Link(u) => Some((sp.range.clone(), u.clone())),
-            _ => None,
-        })
+        .filter(|sp| matches!(sp.kind, SpanKind::Link(_) | SpanKind::Mention(_) | SpanKind::Hashtag))
+        .map(|sp| (sp.range.clone(), sp.kind.clone()))
         .collect();
     let styled = StyledText::new(m.text.clone()).with_highlights(highlights);
-    if links.is_empty() {
+    if hits.is_empty() {
         return styled.into_any_element();
     }
-    let ranges: Vec<Range<usize>> = links.iter().map(|(r, _)| r.clone()).collect();
-    let urls: Vec<String> = links.into_iter().map(|(_, u)| u).collect();
+    let ranges: Vec<Range<usize>> = hits.iter().map(|(r, _)| r.clone()).collect();
+    let text = m.text.clone();
+    let weak = weak.clone();
     InteractiveText::new(("txt", m.id as usize), styled)
-        .on_click(ranges, move |ix, _, cx| {
-            if let Some(u) = urls.get(ix) {
+        .on_click(ranges, move |ix, window, cx| {
+            let Some((range, kind)) = hits.get(ix) else { return };
+            match kind {
                 // Открываем только обычные веб-ссылки.
-                if u.starts_with("http://") || u.starts_with("https://") {
-                    cx.open_url(u);
+                SpanKind::Link(u) if u.starts_with("http://") || u.starts_with("https://") => cx.open_url(u),
+                SpanKind::Mention(who) => {
+                    weak.update(cx, |this, cx| this.open_mention(who, cx)).ok();
                 }
+                SpanKind::Hashtag => {
+                    let tag = text.get(range.clone()).unwrap_or_default().to_string();
+                    weak.update(cx, |this, cx| this.search_tag(tag, window, cx)).ok();
+                }
+                _ => {}
             }
         })
         .into_any_element()
+}
+
+/// Сохраняет картинку из буфера во временный PNG (его потом чистит кэш превью).
+fn save_pasted(item: &ClipboardItem) -> Option<PathBuf> {
+    let image = item.entries().iter().find_map(|e| match e {
+        ClipboardEntry::Image(i) => Some(i),
+        _ => None,
+    })?;
+    let dir = std::env::temp_dir().join("cielgram-rs").join("media");
+    std::fs::create_dir_all(&dir).ok()?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
+    // Снимки экрана часто лежат в буфере как BMP, а Telegram такое фото не принимает.
+    if image.format == ImageFormat::Bmp {
+        let path = dir.join(format!("paste-{stamp}.png"));
+        image::load_from_memory_with_format(&image.bytes, image::ImageFormat::Bmp).ok()?.save(&path).ok()?;
+        return Some(path);
+    }
+    let path = dir.join(format!("paste-{stamp}.{}", image.format.extension()));
+    std::fs::write(&path, &image.bytes).ok()?;
+    Some(path)
+}
+
+/// Картинка для демо-режима, чтобы не трогать настоящий буфер обмена.
+fn demo_paste() -> Option<PathBuf> {
+    let path = std::env::temp_dir().join("cielgram-rs-demo-paste.png");
+    let pic = image::RgbImage::from_fn(192, 128, |x, y| image::Rgb([(x % 255) as u8, (y * 2 % 255) as u8, 160]));
+    pic.save(&path).ok()?;
+    Some(path)
 }
 
 /// Вложение внутри пузыря: картинка с нужными пропорциями или карточка файла.
@@ -1485,7 +1621,13 @@ fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<
     })
 }
 
-fn bubble(m: &Msg, quote: Option<String>, picked: bool, extra: Option<AnyElement>) -> Div {
+fn bubble(
+    m: &Msg,
+    quote: Option<(i32, String)>,
+    picked: bool,
+    extra: Option<AnyElement>,
+    weak: &WeakEntity<Cielgram>,
+) -> Div {
     if let Some(text) = &m.service {
         return div().w_full().py_2().flex().justify_center().child(
             div()
@@ -1522,8 +1664,13 @@ fn bubble(m: &Msg, quote: Option<String>, picked: bool, extra: Option<AnyElement
             .bg(c(bg))
             .text_color(c(fg))
             .when(picked, |d| d.border_2().border_color(c(0x8e8f92)))
-            .children(quote.map(|q| {
+            .children(quote.map(|(rid, q)| {
+                let w = weak.clone();
                 div()
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        w.update(cx, |this, cx| this.jump_to(rid, cx)).ok();
+                    })
                     .mb_1()
                     .pl_2()
                     .border_l_2()
@@ -1533,7 +1680,7 @@ fn bubble(m: &Msg, quote: Option<String>, picked: bool, extra: Option<AnyElement
                     .child(q)
             }))
             .children(extra)
-            .children((!m.text.is_empty()).then(|| rich_text(m)))
+            .children((!m.text.is_empty()).then(|| rich_text(m, weak)))
             .children((!m.reactions.is_empty()).then(|| {
                 div().mt_1().flex().flex_wrap().gap_1().children(m.reactions.iter().map(|r| {
                     div()

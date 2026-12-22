@@ -21,6 +21,9 @@ pub struct Chat {
     /// Последнее своё сообщение, которое собеседник уже прочитал.
     #[serde(default)]
     pub read_outbox: i32,
+    /// Имя пользователя без `@`, если есть: по нему открывается чат из упоминания.
+    #[serde(default)]
+    pub username: String,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -31,6 +34,9 @@ pub enum SpanKind {
     Strike,
     Code,
     Link(String),
+    /// Упоминание: имя пользователя без `@` или числовой id (упоминание по имени).
+    Mention(String),
+    Hashtag,
 }
 
 /// Участок текста сообщения с оформлением; границы — байты в `Msg::text`.
@@ -281,9 +287,35 @@ pub fn fmt_time(unix: i64) -> String {
     fmt_time_with(unix, *OFFSET.get_or_init(local_offset_secs))
 }
 
+/// Telegram считает позиции в единицах UTF-16, а Rust режет строки по байтам.
+pub fn utf16_range(text: &str, offset: i32, len: i32) -> std::ops::Range<usize> {
+    let byte_at = |units: i32| {
+        let mut seen = 0i32;
+        for (byte, ch) in text.char_indices() {
+            if seen >= units {
+                return byte;
+            }
+            seen += ch.len_utf16() as i32;
+        }
+        text.len()
+    };
+    let start = byte_at(offset.max(0));
+    let end = byte_at(offset.saturating_add(len).max(0));
+    start..end.max(start)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn utf16_offsets() {
+        let t = "Привет 👋 @anna и #тест";
+        // «👋» занимает две единицы UTF-16 и четыре байта.
+        assert_eq!(&t[utf16_range(t, 10, 5)], "@anna");
+        assert_eq!(&t[utf16_range(t, 18, 5)], "#тест");
+        assert_eq!(utf16_range(t, 100, 5), t.len()..t.len());
+    }
     #[test]
     fn date_format() {
         assert_eq!(fmt_date_with(1_700_000_000, 0), "14.11.2023");
@@ -320,7 +352,7 @@ mod tests {
 
     #[test]
     fn folder_rules() {
-        let chat = |id, kind, unread| Chat { id, name: String::new(), last_text: String::new(), last_date: 0, unread, kind, read_outbox: 0 };
+        let chat = |id, kind, unread| Chat { id, name: String::new(), last_text: String::new(), last_date: 0, unread, kind, read_outbox: 0, username: String::new() };
         let f = Folder { include: vec![7], groups: true, exclude: vec![9], exclude_read: true, ..Default::default() };
         assert!(f.contains(&chat(7, ChatKind::Contact, 0)), "явно включён");
         assert!(f.contains(&chat(1, ChatKind::Group, 2)), "по типу");
