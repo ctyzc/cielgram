@@ -281,6 +281,25 @@ pub fn fmt_time(unix: i64) -> String {
     fmt_time_with(unix, *OFFSET.get_or_init(local_offset_secs))
 }
 
+/// Черновики: что набрано в поле ввода каждого чата, пока открыт другой.
+#[derive(Default, Debug)]
+pub struct Drafts(std::collections::HashMap<i64, String>);
+
+impl Drafts {
+    /// Запоминает текст чата; пустой или из одних пробелов — удаляет черновик.
+    pub fn save(&mut self, chat: i64, text: &str) {
+        if text.trim().is_empty() {
+            self.0.remove(&chat);
+        } else {
+            self.0.insert(chat, text.to_string());
+        }
+    }
+
+    pub fn get(&self, chat: i64) -> &str {
+        self.0.get(&chat).map(String::as_str).unwrap_or("")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -333,5 +352,22 @@ mod tests {
     fn time_is_padded() {
         assert_eq!(fmt_time_with(3600 * 5 + 60 * 7, 0), "05:07");
         assert_eq!(fmt_time_with(3600 * 22, 3 * 3600), "01:00");
+    }
+
+    #[test]
+    fn drafts_per_chat() {
+        let mut d = Drafts::default();
+        assert_eq!(d.get(1), "");
+        d.save(1, "привет, как д");
+        d.save(2, "second");
+        assert_eq!(d.get(1), "привет, как д");
+        assert_eq!(d.get(2), "second");
+        d.save(1, "привет, как дела");
+        assert_eq!(d.get(1), "привет, как дела");
+        d.save(1, "  \n ");
+        assert_eq!(d.get(1), "", "пробелы — не черновик");
+        assert_eq!(d.get(2), "second", "другой чат не тронут");
+        d.save(2, "");
+        assert_eq!(d.get(2), "");
     }
 }

@@ -18,7 +18,7 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) first: it explains the `Cmd` / `Event` r
 | 8 | Emoji panel and custom emoji | L | yes |
 | 9 | GIF and animated stickers | L | yes |
 | 10 | Mute, archive, mark unread | M | yes |
-| 11 | Drafts per chat | S | no |
+| 11 | Drafts per chat ✅ | S | no |
 | 12 | Scroll to a pinned or replied message | S | partly |
 | 13 | QR login | M | yes |
 | 14 | Several accounts | L | yes |
@@ -83,9 +83,9 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) first: it explains the `Cmd` / `Event` r
 **Where:** raw API calls in `handle_cmd` (`account.UpdateNotifySettings`, `folders.EditPeerFolders`, `messages.MarkDialogUnread`); menu in `src/ui.rs`.
 **Done when:** a muted chat has no notification and shows a mute mark.
 
-## 11. Drafts / Черновики
+## 11. Drafts / Черновики ✅ done (issue 1)
 **What:** the text typed in the input stays when you switch chats and returns when you come back.
-**Where:** a `HashMap<i64, String>` in `Cielgram`, saved in `open_chat` in `src/ui.rs`.
+**Where:** `Drafts` in `src/model.rs` (a field of `Cielgram`), saved and restored in `open_chat` in `src/ui.rs`.
 **Done when:** switching chats back and forth keeps the text. No account needed.
 
 ## 12. Jump to pinned or replied message / Переход к закреплённому

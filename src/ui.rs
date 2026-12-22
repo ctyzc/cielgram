@@ -13,7 +13,7 @@ use gpui_kit::{
 
 use crate::{
     model::{
-        Chat, ChatInfo, Cmd, Event, Folder, MediaKind, Msg, Phase, Span, SpanKind, fit_box, fmt_date, fmt_duration,
+        Chat, ChatInfo, Cmd, Drafts, Event, Folder, MediaKind, Msg, Phase, Span, SpanKind, fit_box, fmt_date, fmt_duration,
         fmt_size, fmt_time,
     },
     theme::{self, c},
@@ -77,6 +77,8 @@ pub struct Cielgram {
     code: Entity<InputState>,
     password: Entity<InputState>,
     compose: Entity<InputState>,
+    /// Недописанный текст других чатов.
+    drafts: Drafts,
     search: Entity<InputState>,
     /// Счётчик смены экрана: от него зависит id анимации появления.
     screen_gen: usize,
@@ -217,6 +219,7 @@ impl Cielgram {
             code,
             password,
             compose,
+            drafts: Drafts::default(),
             search,
             screen_gen: 0,
         }
@@ -263,7 +266,7 @@ impl Cielgram {
         cx.notify();
     }
 
-    fn on_event(&mut self, ev: Event, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_event(&mut self, ev: Event, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
             Event::Phase(p) => {
                 if self.phase != p {
@@ -383,7 +386,15 @@ impl Cielgram {
                 // Для проверки окна без аккаунта: CIEL_DEMO_OPEN=1 открывает первый чат и выбирает сообщение.
                 if std::env::var_os("CIEL_DEMO_OPEN").is_some() && self.selected.is_none() {
                     if let Some(id) = self.chats.first().map(|c| c.id) {
-                        self.open_chat(id, cx);
+                        self.open_chat(id, window, cx);
+                        // CIEL_DEMO_DRAFT=1: набрать текст, уйти в другой чат и вернуться.
+                        if std::env::var_os("CIEL_DEMO_DRAFT").is_some() {
+                            self.compose.update(cx, |s, cx| s.set_value("Не забыть купить молоко", window, cx));
+                            if let Some(other) = self.chats.get(1).map(|c| c.id) {
+                                self.open_chat(other, window, cx);
+                                self.open_chat(id, window, cx);
+                            }
+                        }
                         self.picked.set(Some(27));
                         if std::env::var_os("CIEL_DEMO_INFO").is_some() {
                             self.info_open = true;
@@ -508,10 +519,17 @@ impl Cielgram {
         });
     }
 
-    fn open_chat(&mut self, id: i64, cx: &mut Context<Self>) {
+    fn open_chat(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected == Some(id) {
             return;
         }
+        // Текст изменяемого сообщения черновиком не считается.
+        if let Some(prev) = self.selected {
+            let text = if self.editing.is_some() { String::new() } else { self.compose.read(cx).value().to_string() };
+            self.drafts.save(prev, &text);
+        }
+        let draft = self.drafts.get(id).to_string();
+        self.compose.update(cx, |s, cx| s.set_value(draft, window, cx));
         self.selected = Some(id);
         self.ready.remove(&id);
         self.detached.remove(&id);
@@ -1002,7 +1020,7 @@ impl Cielgram {
             .cursor_pointer()
             .bg(if active { c(theme::DIALOG_ACTIVE) } else { c(theme::PANEL) })
             .hover(|s| s.bg(c(if active { theme::DIALOG_ACTIVE } else { theme::DIALOG_OVER })))
-            .on_click(cx.listener(move |this, _, _, cx| this.open_chat(id, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_chat(id, window, cx)))
             .child(
                 div()
                     .size(px(44.))
