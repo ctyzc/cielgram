@@ -11,6 +11,8 @@ use grammers_mtsender::{SenderPool, UpdatesConfiguration};
 use grammers_session::{storages::SqliteSession, types::PeerRef};
 use tokio::sync::mpsc;
 
+mod download;
+
 use crate::model::{ChatInfo, MediaInfo, MediaKind, Chat, ChatKind, Cmd, Event, Folder, LinkPreview, Msg, Phase, Reaction, Span, SpanKind};
 
 pub struct Handle {
@@ -1000,7 +1002,9 @@ async fn handle_cmd(
                 let _ = tx.send(Event::Reacted(to_msg(&m))).await;
             }
         }
+        Cmd::CancelDownload { chat, id } => download::cancel((chat, id)),
         Cmd::Download { chat, id } => {
+            let ticket = download::Ticket::new((chat, id));
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!("чат не найден"))?;
             let m = client
                 .get_messages_by_id(peer, &[id])
@@ -1033,6 +1037,11 @@ async fn handle_cmd(
                 Some((_, l)) if !l.is_empty() => format!("{}.{ext}", safe_name(&l)),
                 _ => format!("file_{id}.{ext}"),
             };
+            // Размер для процентов знаем только у файлов; у фото он приблизительный.
+            let size = match &media {
+                grammers_client::media::Media::Document(d) => d.size().unwrap_or(0) as u64,
+                _ => 0,
+            };
             // Видео тоже играет в окне. Качаем отдельной задачей: большой файл не должен задерживать остальное.
             if let (Some(MediaKind::Video), Some(cache)) = (info.as_ref().map(|i| i.kind), previews()) {
                 let label = info.as_ref().map(|i| i.label.as_str()).unwrap_or("");
@@ -1040,14 +1049,13 @@ async fn handle_cmd(
                 let (client, tx) = (client.clone(), tx.clone());
                 tokio::spawn(async move {
                     if !path.exists() {
-                        let part = path.with_extension("part");
-                        let done = match client.download_media(&media, &part).await {
-                            Ok(()) => std::fs::rename(&part, &path).map_err(anyhow::Error::from),
-                            Err(e) => Err(anyhow::Error::from(e)),
-                        };
-                        if let Err(e) = done {
-                            let _ = tx.send(Event::Error(format!("{e}"))).await;
-                            return;
+                        match download::fetch(&client, &tx, &media, size, &ticket, &path).await {
+                            Ok(true) => {}
+                            Ok(false) => return,
+                            Err(e) => {
+                                let _ = tx.send(Event::Error(format!("{e}"))).await;
+                                return;
+                            }
                         }
                     }
                     let _ = tx.send(Event::Downloaded { chat, id, path }).await;
@@ -1057,10 +1065,8 @@ async fn handle_cmd(
             // Голосовые играют в окне и в «Загрузках» не нужны: кладём во временный кэш превью.
             if let (Some(MediaKind::Voice), Some(cache)) = (info.as_ref().map(|i| i.kind), previews()) {
                 let path = cache.dir.join(format!("{chat}_{id}.{ext}"));
-                if !path.exists() {
-                    let part = path.with_extension("part");
-                    client.download_media(&media, &part).await?;
-                    std::fs::rename(&part, &path)?;
+                if !path.exists() && !download::fetch(client, tx, &media, size, &ticket, &path).await? {
+                    return Ok(());
                 }
                 let _ = tx.send(Event::Downloaded { chat, id, path }).await;
                 return Ok(());
@@ -1073,9 +1079,9 @@ async fn handle_cmd(
                 path = dir.join(format!("{stem} ({n}).{ext}"));
                 n += 1;
             }
-            let part = path.with_extension("part");
-            client.download_media(&media, &part).await?;
-            std::fs::rename(&part, &path)?;
+            if !download::fetch(client, tx, &media, size, &ticket, &path).await? {
+                return Ok(());
+            }
             let _ = tx.send(Event::Downloaded { chat, id, path }).await;
         }
         Cmd::SendFile { chat, path, caption, reply_to } => {
@@ -1436,6 +1442,9 @@ pub fn demo() -> Handle {
                         }
                     }
                     Cmd::Download { chat, id } => {
+                        if id == 9 {
+                            let _ = ev_tx.send(Event::Progress { chat, id, percent: 37 }).await;
+                        }
                         if demo_media(id).is_some_and(|m| m.kind == MediaKind::Video) {
                             if let Some(path) = demo_video() {
                                 let _ = ev_tx.send(Event::Downloaded { chat, id, path }).await;

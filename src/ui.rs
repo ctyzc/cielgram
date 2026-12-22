@@ -28,6 +28,8 @@ struct MediaState {
     previews: HashMap<(i64, i32), PathBuf>,
     done: HashMap<(i64, i32), PathBuf>,
     busy: std::collections::HashSet<(i64, i32)>,
+    /// Идущие скачивания: проценты. Пока запись есть, клик по вложению отменяет.
+    progress: HashMap<(i64, i32), u8>,
     playback: Option<audio::Playback>,
 }
 
@@ -354,6 +356,7 @@ impl Cielgram {
             }
             Event::Error(e) => {
                 self.media.borrow_mut().busy.clear();
+                self.media.borrow_mut().progress.clear();
                 // Иначе подгрузка старых сообщений не повторится.
                 self.older_pending = None;
                 self.searching = false;
@@ -369,10 +372,23 @@ impl Cielgram {
                     self.refresh_list(false, false, cx);
                 }
             }
+            Event::Progress { chat, id, percent } => {
+                {
+                    let mut st = self.media.borrow_mut();
+                    // Опоздавшее после отмены сообщение о процентах не оживляет загрузку.
+                    if st.busy.contains(&(chat, id)) {
+                        st.progress.insert((chat, id), percent);
+                    }
+                }
+                if self.selected == Some(chat) {
+                    self.refresh_list(false, false, cx);
+                }
+            }
             Event::Downloaded { chat, id, path } => {
                 {
                     let mut st = self.media.borrow_mut();
                     st.busy.remove(&(chat, id));
+                    st.progress.remove(&(chat, id));
                     st.done.insert((chat, id), path.clone());
                 }
                 // Голосовые и аудио не открываем внешним плеером: они играют в окне.
@@ -555,6 +571,13 @@ impl Cielgram {
                         if std::env::var_os("CIEL_DEMO_FAIL").is_some() {
                             self.error = Some("Не отправлено: нет соединения с Telegram".into());
                             self.compose.update(cx, |s, cx| s.set_value("Это сообщение не ушло", window, cx));
+                        }
+                        if std::env::var_os("CIEL_DEMO_DOWNLOAD").is_some() {
+                            self.media.borrow_mut().busy.insert((chat, 9));
+                            let _ = self.tg.cmds.send(Cmd::Download { chat, id: 9 });
+                            self.scroller.update(cx, |s, cx| {
+                                s.scroll_to_item(8, cx);
+                            });
                         }
                         if std::env::var_os("CIEL_DEMO_EMOJI").is_some() {
                             self.emoji_open = true;
@@ -1736,6 +1759,22 @@ impl Cielgram {
             .child(label.to_string())
     }
 
+    fn cancel_download(&mut self, key: audio::Key, cx: &mut Context<Self>) {
+        let _ = self.tg.cmds.send(Cmd::CancelDownload { chat: key.0, id: key.1 });
+        {
+            let mut st = self.media.borrow_mut();
+            st.busy.remove(&key);
+            st.progress.remove(&key);
+        }
+        // Чтобы скачанное в последний миг не открылось само.
+        if self.video_wanted == Some(key) {
+            self.video_wanted = None;
+        }
+        self.audio.forget(key);
+        self.sync_audio(cx);
+        self.refresh_list(false, false, cx);
+    }
+
     fn emoji_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let (tabs, picks) = (cx.entity().downgrade(), cx.entity().downgrade());
         crate::emoji::panel(
@@ -2236,12 +2275,23 @@ fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<
     let key = (m.chat_id, m.id);
     let (chat, id) = key;
     let w = weak.clone();
-    let click = move |_: &MouseDownEvent, window: &mut Window, cx: &mut App| {
+    let click = move |ev: &MouseDownEvent, window: &mut Window, cx: &mut App| {
         // Иначе клик заберёт фокус себе, и Esc в окне видео не сработает.
         window.prevent_default();
-        w.update(cx, |this, cx| this.media_click(chat, id, window, cx)).ok();
+        // Второй щелчок двойного клика не должен сразу отменять только что начатое.
+        let again = ev.click_count > 1;
+        w.update(cx, |this, cx| {
+            let loading = this.media.borrow().progress.contains_key(&(chat, id));
+            match (loading, again) {
+                (false, _) => this.media_click(chat, id, window, cx),
+                (true, false) => this.cancel_download((chat, id), cx),
+                (true, true) => {}
+            }
+        })
+        .ok();
     };
     let tint = hsla(0., 0., 0.5, 0.15);
+    let loading = st.progress.get(&key).map(|p| format!("загрузка {p}% · отменить"));
     Some(match mi.kind {
         MediaKind::Photo => {
             let (bw, bh) = fit_box(mi.w, mi.h);
@@ -2278,7 +2328,9 @@ fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<
                 _ => mi.label.clone(),
             };
             let state = st.playback.filter(|p| p.key == key);
-            let note = if st.busy.contains(&key) {
+            let note = if let Some(l) = &loading {
+                l.clone()
+            } else if st.busy.contains(&key) {
                 "загрузка…".to_string()
             } else if let Some(p) = state {
                 format!("{} / {}", fmt_duration(p.pos.as_secs() as i32), fmt_duration(p.total.as_secs_f32().round() as i32))
@@ -2296,7 +2348,9 @@ fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<
         }
         MediaKind::Video => {
             let mut note = if mi.duration > 0 { fmt_duration(mi.duration) } else { "Видео".to_string() };
-            if st.busy.contains(&key) {
+            if let Some(l) = &loading {
+                note = format!("{note} · {l}");
+            } else if st.busy.contains(&key) {
                 note.push_str(" · загрузка…");
             } else if !st.done.contains_key(&key) && mi.size > 0 {
                 note = format!("{note} · {}", fmt_size(mi.size));
@@ -2312,7 +2366,9 @@ fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<
             if mi.size > 0 {
                 sub.push(fmt_size(mi.size));
             }
-            let state = if st.busy.contains(&key) {
+            let state = if let Some(l) = &loading {
+                l.as_str()
+            } else if st.busy.contains(&key) {
                 "скачивается…"
             } else if st.done.contains_key(&key) {
                 "открыть"

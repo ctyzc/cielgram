@@ -1,0 +1,129 @@
+//! Скачивание вложения кусками: с процентами и отменой.
+
+use std::{
+    collections::{HashMap, VecDeque},
+    io::Write as _,
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, LazyLock, Mutex,
+    },
+};
+
+use grammers_client::{media::Media, Client};
+
+use crate::model::Event;
+
+const CHUNK: i32 = 512 * 1024;
+/// Сколько кусков запрашивать одновременно, когда размер известен.
+const PARALLEL: usize = 4;
+
+type Key = (i64, i32);
+static ACTIVE: LazyLock<Mutex<HashMap<Key, Arc<AtomicBool>>>> = LazyLock::new(Default::default);
+
+/// Заводит загрузку до первого запроса, чтобы отмена не потерялась.
+pub struct Ticket {
+    key: Key,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Ticket {
+    pub fn new(key: Key) -> Self {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        if let Ok(mut a) = ACTIVE.lock() {
+            a.insert(key, cancelled.clone());
+        }
+        Self { key, cancelled }
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        if let Ok(mut a) = ACTIVE.lock() {
+            // Ту же вещь могли уже начать качать заново: чужую запись не трогаем.
+            if a.get(&self.key).is_some_and(|f| Arc::ptr_eq(f, &self.cancelled)) {
+                a.remove(&self.key);
+            }
+        }
+    }
+}
+
+pub fn cancel(key: Key) {
+    if let Some(flag) = ACTIVE.lock().ok().and_then(|a| a.get(&key).cloned()) {
+        flag.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Качает в `path` через временный файл. `false`: отменили, на диске ничего не осталось.
+pub async fn fetch(
+    client: &Client,
+    tx: &async_channel::Sender<Event>,
+    media: &Media,
+    size: u64,
+    ticket: &Ticket,
+    path: &Path,
+) -> anyhow::Result<bool> {
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+    // Своё имя у каждой попытки: отменённая не должна стереть файл новой.
+    let part = path.with_extension(format!("{}.part", SERIAL.fetch_add(1, Ordering::Relaxed)));
+    let done = write_parts(client, tx, media, size, ticket, &part).await;
+    if matches!(done, Ok(true)) {
+        std::fs::rename(&part, path)?;
+    } else {
+        let _ = std::fs::remove_file(&part);
+    }
+    done
+}
+
+async fn write_parts(
+    client: &Client,
+    tx: &async_channel::Sender<Event>,
+    media: &Media,
+    size: u64,
+    ticket: &Ticket,
+    part: &Path,
+) -> anyhow::Result<bool> {
+    let (chat, id) = ticket.key;
+    let mut file = std::fs::File::create(part)?;
+    let mut got = 0u64;
+    let mut shown = None;
+    // Размер неизвестен: идём по порядку одним запросом за другим.
+    let mut serial = (size == 0).then(|| client.iter_download(media).chunk_size(CHUNK));
+    let chunks = size.div_ceil(CHUNK as u64);
+    let mut next = 0u64;
+    let mut queue = VecDeque::new();
+    loop {
+        if ticket.cancelled() {
+            queue.iter().for_each(|t: &tokio::task::JoinHandle<_>| t.abort());
+            return Ok(false);
+        }
+        let percent = (got * 100).checked_div(size).map_or(0, |p| p.min(100) as u8);
+        if shown != Some(percent) {
+            shown = Some(percent);
+            let _ = tx.send(Event::Progress { chat, id, percent }).await;
+        }
+        let bytes = if let Some(it) = serial.as_mut() {
+            it.next().await?
+        } else {
+            while queue.len() < PARALLEL && next < chunks {
+                let mut it = client.iter_download(media).chunk_size(CHUNK).skip_chunks(next as i32);
+                queue.push_back(tokio::spawn(async move { it.next().await }));
+                next += 1;
+            }
+            match queue.pop_front() {
+                Some(task) => task.await??,
+                None => None,
+            }
+        };
+        let Some(bytes) = bytes else { break };
+        file.write_all(&bytes)?;
+        got += bytes.len() as u64;
+    }
+    // Обрезанный файл не выдаём за скачанный.
+    anyhow::ensure!(size == 0 || got >= size, "файл скачался не полностью");
+    Ok(true)
+}
