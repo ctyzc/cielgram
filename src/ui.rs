@@ -52,6 +52,8 @@ fn save_to_downloads(path: &std::path::Path) -> std::io::Result<()> {
 pub struct Cielgram {
     /// Меню чата в списке: чей и где открыто.
     chat_menu: Option<(i64, Point<Pixels>)>,
+    emoji_open: bool,
+    emoji_tab: usize,
     kept: crate::kept::Kept,
     /// Что удалили сами из этого окна: такое не сохраняется.
     own_deleted: std::collections::HashSet<(i64, i32)>,
@@ -248,6 +250,8 @@ impl Cielgram {
             forward_search,
             forwarding: None,
             chat_menu: None,
+            emoji_open: false,
+            emoji_tab: 0,
             kept: crate::kept::Kept::new(crate::settings::dir().filter(|_| std::env::var_os("CIEL_DEMO").is_none())),
             own_deleted: Default::default(),
             live: Default::default(),
@@ -551,6 +555,13 @@ impl Cielgram {
                         if std::env::var_os("CIEL_DEMO_FAIL").is_some() {
                             self.error = Some("Не отправлено: нет соединения с Telegram".into());
                             self.compose.update(cx, |s, cx| s.set_value("Это сообщение не ушло", window, cx));
+                        }
+                        if std::env::var_os("CIEL_DEMO_EMOJI").is_some() {
+                            self.emoji_open = true;
+                            self.compose.update(cx, |s, cx| {
+                                s.set_value("Привет ", window, cx);
+                                s.insert("😀", window, cx);
+                            });
                         }
                         if std::env::var_os("CIEL_DEMO_CHATMENU").is_some() {
                             self.chat_menu = Some((3, point(px(200.), px(250.))));
@@ -1725,6 +1736,31 @@ impl Cielgram {
             .child(label.to_string())
     }
 
+    fn emoji_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (tabs, picks) = (cx.entity().downgrade(), cx.entity().downgrade());
+        crate::emoji::panel(
+            self.emoji_tab,
+            std::rc::Rc::new(move |tab, cx: &mut App| {
+                tabs.update(cx, |this, cx| {
+                    this.emoji_tab = tab;
+                    cx.notify();
+                })
+                .ok();
+            }),
+            std::rc::Rc::new(move |emoji, window: &mut Window, cx: &mut App| {
+                picks
+                    .update(cx, |this, cx| {
+                        // Вставляется туда, где стоит курсор; фокус остаётся в поле.
+                        this.compose.update(cx, |s, cx| {
+                            s.insert(emoji, window, cx);
+                            s.focus(window, cx);
+                        });
+                    })
+                    .ok();
+            }),
+        )
+    }
+
     fn main_view(&mut self, cx: &mut Context<Self>) -> Div {
         let q = self.search.read(cx).value().to_lowercase();
         let chats: Vec<Chat> = self
@@ -1993,6 +2029,7 @@ impl Cielgram {
                             }))
                             .child(self.pill("paste-cancel", "Отмена", cx, |this, _, cx| this.cancel_paste(cx)))
                     }))
+                    .children(self.emoji_open.then(|| self.emoji_view(cx)))
                     .child(
                         div()
                             .m_3()
@@ -2017,7 +2054,11 @@ impl Cielgram {
                                         .is_ok()
                                     }),
                                 )
-                            }),
+                            })
+                            .child(self.pill("emoji-toggle", "😀", cx, |this, _, cx| {
+                                this.emoji_open = !this.emoji_open;
+                                cx.notify();
+                            })),
                     )
             }
         };
