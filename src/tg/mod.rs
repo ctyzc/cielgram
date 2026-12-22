@@ -12,6 +12,7 @@ use grammers_session::{storages::SqliteSession, types::PeerRef};
 use tokio::sync::mpsc;
 
 mod download;
+mod emoji;
 
 use crate::outgoing;
 use crate::model::{ChatInfo, MediaInfo, MediaKind, Chat, ChatKind, Cmd, Event, Folder, LinkPreview, Msg, Phase, Reaction, Span, SpanKind};
@@ -227,6 +228,7 @@ static PREVIEWS: std::sync::OnceLock<Previews> = std::sync::OnceLock::new();
 impl Previews {
     fn want(&self, client: &Client, tx: &Tx, chat: i64, m: &grammers_client::message::Message) {
         use grammers_client::media::Media;
+        emoji::want(self, client, tx, m);
         let Some(media) = m.media() else { return };
         if let Media::Document(d) = &media {
             if media_info(m).is_some_and(|i| i.kind == MediaKind::Video) {
@@ -358,6 +360,7 @@ fn spans(text: &str, ents: Option<&Vec<grammers_client::tl::enums::MessageEntity
             }
             E::MentionName(x) => (range(x.offset, x.length), SpanKind::Mention(x.user_id.to_string())),
             E::Hashtag(x) => (range(x.offset, x.length), SpanKind::Hashtag),
+            E::CustomEmoji(x) => (range(x.offset, x.length), SpanKind::CustomEmoji(x.document_id)),
             E::TextUrl(x) => (range(x.offset, x.length), SpanKind::Link(x.url.clone())),
             _ => continue,
         };
@@ -574,6 +577,9 @@ async fn run(
                         let _ = tx.send(Event::New(to_msg(&m))).await;
                     }
                     Ok(Update::MessageEdited(m)) => {
+                        if let Some(p) = previews() {
+                            emoji::want(p, &client, &tx, &m);
+                        }
                         let _ = tx.send(Event::Edited(to_msg(&m))).await;
                     }
                     Ok(Update::MessageDeleted(d)) => {
@@ -1532,6 +1538,17 @@ pub fn demo() -> Handle {
                             ];
                             last.reply_to = Some(5);
                         }
+                        // CIEL_DEMO_EMOJI=1: в последнем сообщении — кастомные эмодзи всех трёх видов и один недоступный.
+                        let custom = std::env::var_os("CIEL_DEMO_EMOJI").is_some();
+                        if let Some(last) = msgs.last_mut().filter(|_| custom) {
+                            last.text = "Эмодзи: 🔵 webp, 🙂 tgs, 🌀 webm, ⭐ нет файла, снова 🙂 в длинной строке, которая переносится".into();
+                            let found = |w: &str| last.text.match_indices(w).map(|(a, _)| a..a + w.len()).collect::<Vec<_>>();
+                            last.spans = ["🔵", "🙂", "🌀", "⭐"]
+                                .into_iter()
+                                .zip(1..)
+                                .flat_map(|(w, n)| found(w).into_iter().map(move |range| Span { range, kind: SpanKind::CustomEmoji(n) }))
+                                .collect();
+                        }
                         // CIEL_DEMO_ALBUM=1: сообщения 24–27 становятся альбомом из трёх фото и видео.
                         let album = std::env::var_os("CIEL_DEMO_ALBUM").is_some();
                         if album {
@@ -1560,6 +1577,9 @@ pub fn demo() -> Handle {
                             if crate::video::poster(&video, &path).is_ok() {
                                 let _ = ev_tx.send(Event::MediaReady { chat: id, id: 14, path }).await;
                             }
+                        }
+                        for (n, (_, path)) in (1..).zip(crate::sticker::demo()).filter(|_| custom) {
+                            let _ = ev_tx.send(Event::EmojiReady { id: n, path }).await;
                         }
                         for (sticker, path) in crate::sticker::demo() {
                             let _ = ev_tx.send(Event::MediaReady { chat: id, id: sticker, path }).await;

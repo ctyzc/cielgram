@@ -25,7 +25,7 @@ use crate::{
     vp9::{Decoder, Picture, Runtime},
 };
 
-/// Сторона кадра в пикселях: вдвое больше, чем стикер занимает в пузыре.
+/// Сторона кадра стикера в пикселях: вдвое больше, чем он занимает в пузыре.
 const SIDE: u32 = 320;
 /// Столько держим поток и последний кадр после того, как стикер пропал из виду.
 const KEEP: Duration = Duration::from_secs(10);
@@ -64,6 +64,8 @@ pub struct Stickers(RefCell<State>);
 
 #[derive(Default)]
 struct State {
+    /// Сторона кадра; 0 — обычная для стикеров.
+    side: u32,
     all: HashMap<PathBuf, Entry>,
     /// Не разобрались, зависли или не прошли проверку: второй раз не пробуем.
     bad: HashSet<PathBuf>,
@@ -72,6 +74,15 @@ struct State {
 }
 
 impl Stickers {
+    /// Проигрыватель с кадрами поменьше: для эмодзи в тексте.
+    pub fn with_side(side: u32) -> Self {
+        Self(RefCell::new(State { side, ..State::default() }))
+    }
+
+    fn side(state: &State) -> u32 {
+        if state.side == 0 { SIDE } else { state.side }
+    }
+
     /// Можно ли отдать статичный стикер окну на разбор.
     pub fn still(&self, path: &Path) -> bool {
         let state = &mut *self.0.borrow_mut();
@@ -96,7 +107,7 @@ impl Stickers {
         let now = Instant::now();
         if !state.all.contains_key(path) {
             // Свободного потока нет: попробуем при следующей отрисовке.
-            let frames = spawn(path.to_path_buf())?;
+            let frames = spawn(path.to_path_buf(), Self::side(state))?;
             let entry = Entry { frames, image: None, due: now, fresh: now, seen: now, visible: true };
             state.all.insert(path.to_path_buf(), entry);
         }
@@ -178,7 +189,7 @@ impl Drop for Slot {
     }
 }
 
-fn spawn(path: PathBuf) -> Option<mpsc::Receiver<Frame>> {
+fn spawn(path: PathBuf, side: u32) -> Option<mpsc::Receiver<Frame>> {
     if WORKERS.fetch_add(1, Ordering::Relaxed) >= MAX_WORKERS {
         WORKERS.fetch_sub(1, Ordering::Relaxed);
         return None;
@@ -191,27 +202,27 @@ fn spawn(path: PathBuf) -> Option<mpsc::Receiver<Frame>> {
         .spawn(move || {
             let _slot = slot;
             // Файл прислал собеседник: ошибка и паника оставляют эмодзи и ничего не роняют.
-            let _ = std::panic::catch_unwind(|| play(&path, &tx));
+            let _ = std::panic::catch_unwind(|| play(&path, side, &tx));
         })
         .ok()?;
     Some(rx)
 }
 
 /// Крутит стикер по кругу, пока кадры кому-то нужны.
-fn play(path: &Path, tx: &mpsc::SyncSender<Frame>) -> anyhow::Result<()> {
+fn play(path: &Path, side: u32, tx: &mpsc::SyncSender<Frame>) -> anyhow::Result<()> {
     match path.extension().and_then(|e| e.to_str()) {
-        Some("tgs") => tgs(&read(path)?, |f| tx.send(f).is_ok()),
-        Some("webm") => webm(&read(path)?, |f| tx.send(f).is_ok()),
+        Some("tgs") => tgs(&read(path)?, side, |f| tx.send(f).is_ok()),
+        Some("webm") => webm(&read(path)?, side, |f| tx.send(f).is_ok()),
         _ => Ok(()),
     }
 }
 
 /// TGS: кадры рисуются по одному, не чаще тридцати в секунду.
-fn tgs(file: &[u8], mut send: impl FnMut(Frame) -> bool) -> anyhow::Result<()> {
+fn tgs(file: &[u8], side: u32, mut send: impl FnMut(Frame) -> bool) -> anyhow::Result<()> {
     let mut json = String::new();
     flate2::read::GzDecoder::new(file).take(MAX_JSON as u64 + 1).read_to_string(&mut json)?;
     anyhow::ensure!(json.len() <= MAX_JSON, "слишком большой файл");
-    let mut lottie = Lottie::new(check::lottie(&json)?, SIDE as u16)?;
+    let mut lottie = Lottie::new(check::lottie(&json)?, side as u16)?;
     let (from, to, rate) = lottie.frames();
     let (w, h) = lottie.size();
     let step = (rate / 30.0).round().max(1.0);
@@ -246,7 +257,7 @@ struct Packet<'a> {
     alpha: Option<&'a [u8]>,
 }
 
-fn webm(file: &[u8], mut send: impl FnMut(Frame) -> bool) -> anyhow::Result<()> {
+fn webm(file: &[u8], side: u32, mut send: impl FnMut(Frame) -> bool) -> anyhow::Result<()> {
     let packets = demux(file);
     anyhow::ensure!(!packets.is_empty() && packets.len() <= MAX_FRAMES, "число кадров");
     // Размер задаёт первый, ключевой кадр; у настоящих стикеров он дальше не меняется.
@@ -293,7 +304,7 @@ fn webm(file: &[u8], mut send: impl FnMut(Frame) -> bool) -> anyhow::Result<()> 
                 let mask = masks.iter().position(|m: &Picture| m.at == at).map(|i| masks.swap_remove(i));
                 // Без своей маски кадр с прозрачностью стал бы непрозрачным квадратом.
                 anyhow::ensure!(mask.is_some() || alpha.is_none(), "нет прозрачности");
-                let frame = compose(&picture, mask.as_ref(), len(at as usize))?;
+                let frame = compose(&picture, mask.as_ref(), side, len(at as usize))?;
                 anyhow::ensure!(started.elapsed() < SLOW, "кадр декодируется слишком долго");
                 shown = true;
                 if !send(frame) {
@@ -305,10 +316,10 @@ fn webm(file: &[u8], mut send: impl FnMut(Frame) -> bool) -> anyhow::Result<()> 
     }
 }
 
-/// YUV 4:2:0 (BT.601) и прозрачность в BGRA, заодно уменьшая до `SIDE`.
-fn compose(f: &Picture, mask: Option<&Picture>, len: Duration) -> anyhow::Result<Frame> {
+/// YUV 4:2:0 (BT.601) и прозрачность в BGRA, заодно уменьшая до `side`.
+fn compose(f: &Picture, mask: Option<&Picture>, side: u32, len: Duration) -> anyhow::Result<Frame> {
     let (fw, fh) = (f.width, f.height);
-    let k = (SIDE as f32 / fw.max(fh) as f32).min(1.0);
+    let k = (side as f32 / fw.max(fh) as f32).min(1.0);
     let w = ((fw as f32 * k).round() as usize).max(1);
     let h = ((fh as f32 * k).round() as usize).max(1);
     let mask = mask.filter(|m| m.width == fw && m.height == fh);
@@ -467,7 +478,7 @@ mod tests {
     #[test]
     fn tgs_moves_and_is_transparent() {
         let file = include_bytes!("../assets/demo-sticker.tgs");
-        let got = take(|send| tgs(file, send), 20);
+        let got = take(|send| tgs(file, 320, send), 20);
         assert_eq!((got[0].w, got[0].h), (320, 320));
         assert_eq!(alpha(&got[0], 2, 2), 0);
         assert!(got[0].data != got[15].data);
@@ -482,7 +493,7 @@ mod tests {
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), Default::default());
         gz.write_all(json.as_bytes())?;
         let mut got = None;
-        tgs(&gz.finish()?, |f| {
+        tgs(&gz.finish()?, 320, |f| {
             got = Some(f);
             false
         })?;
@@ -549,7 +560,7 @@ mod tests {
         let file = include_bytes!("../assets/demo-sticker.webm");
         let total = demux(file).len();
         assert!(total > 10 && demux(file).iter().all(|p| p.alpha.is_some()));
-        let got = take(|send| webm(file, send), total + 1);
+        let got = take(|send| webm(file, 320, send), total + 1);
         assert_eq!(got.len(), total + 1);
         assert_eq!(alpha(&got[0], 2, 2), 0);
         assert!(got[0].data.chunks_exact(4).any(|p| p[3] == 255));
@@ -563,11 +574,11 @@ mod tests {
         let cases: [(&[u8], Run); 2] = [
             (include_bytes!("../assets/demo-sticker.tgs"), |f| {
                 let mut left = 3;
-                tgs(f, |_| { left -= 1; left > 0 })
+                tgs(f, 320, |_| { left -= 1; left > 0 })
             }),
             (include_bytes!("../assets/demo-sticker.webm"), |f| {
                 let mut left = 40;
-                webm(f, |_| { left -= 1; left > 0 })
+                webm(f, 320, |_| { left -= 1; left > 0 })
             }),
         ];
         let mut seed = 0x2545_f491_4f6c_dd1du64;
@@ -585,7 +596,7 @@ mod tests {
             let mut gz = flate2::write::GzEncoder::new(Vec::new(), Default::default());
             gz.write_all(json)?;
             let mut left = 3;
-            tgs(&gz.finish()?, |_| { left -= 1; left > 0 })
+            tgs(&gz.finish()?, 320, |_| { left -= 1; left > 0 })
         };
         for (file, run) in cases.into_iter().chain([(&json[..], text)]) {
             for round in 0..300 {
@@ -614,7 +625,7 @@ mod tests {
         let good: &[u8] = include_bytes!("../assets/demo-sticker.webm");
         let frames = |file: &[u8]| {
             let mut got = Vec::new();
-            let _ = webm(file, |f| {
+            let _ = webm(file, 320, |f| {
                 got.push(f.data);
                 got.len() < 30
             });
@@ -661,8 +672,8 @@ mod tests {
 
     #[test]
     fn broken_files_are_errors_not_panics() {
-        assert!(tgs(b"not gzip", |_| false).is_err());
-        assert!(webm(b"\x1a\x45\xdf\xa3junk", |_| false).is_err());
+        assert!(tgs(b"not gzip", 320, |_| false).is_err());
+        assert!(webm(b"\x1a\x45\xdf\xa3junk", 320, |_| false).is_err());
         assert!(demux(&[0x18, 0x53, 0x80, 0x67, 0xff, 0x1f, 0x43, 0xb6, 0x75, 0xff, 0xa3, 0x81]).is_empty());
     }
 }

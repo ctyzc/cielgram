@@ -49,6 +49,8 @@ pub enum SpanKind {
     /// Упоминание: имя пользователя без `@` или числовой id (упоминание по имени).
     Mention(String),
     Hashtag,
+    /// Кастомный эмодзи: номер его файла у Telegram. Сам участок — обычный эмодзи взамен.
+    CustomEmoji(i64),
 }
 
 /// Участок текста сообщения с оформлением; границы — байты в `Msg::text`.
@@ -255,6 +257,8 @@ pub enum Event {
     ReadOutbox { chat: i64, max_id: i32 },
     /// Превью фото или стикера скачано.
     MediaReady { chat: i64, id: i32, path: std::path::PathBuf },
+    /// Файл кастомного эмодзи скачан.
+    EmojiReady { id: i64, path: std::path::PathBuf },
     /// Вложение скачано в папку «Загрузки».
     Downloaded { chat: i64, id: i32, path: std::path::PathBuf },
     SearchResults { chat: i64, query: String, msgs: Vec<Msg> },

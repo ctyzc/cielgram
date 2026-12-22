@@ -1,6 +1,7 @@
 //! Окно: вход, список чатов с поиском, лента, ответы, правка, удаление, поле ввода.
 
 mod album;
+mod emoji_text;
 
 use crate::outgoing;
 use std::{cell::{Cell, RefCell}, collections::HashMap, ops::Range, path::PathBuf, rc::Rc};
@@ -36,6 +37,7 @@ struct MediaState {
     progress: HashMap<(i64, i32), u8>,
     playback: Option<audio::Playback>,
     stickers: sticker::Stickers,
+    emoji: emoji_text::Emoji,
 }
 
 fn open_path(path: &std::path::Path) {
@@ -411,6 +413,11 @@ impl Cielgram {
             Event::MediaReady { chat, id, path } => {
                 self.media.borrow_mut().previews.insert((chat, id), path);
                 if self.selected == Some(chat) {
+                    self.refresh_list(false, false, cx);
+                }
+            }
+            Event::EmojiReady { id, path } => {
+                if self.media.borrow_mut().emoji.files.insert(id, path.clone()) != Some(path) {
                     self.refresh_list(false, false, cx);
                 }
             }
@@ -2125,7 +2132,8 @@ impl Cielgram {
                 Some(album::grid(&members, &media_state.borrow(), &weak))
             };
             let card = link_card(&m, &media_state.borrow());
-            bubble(&m, quote, picked.get() == Some(id), extra, card, &weak)
+            let text = (!m.text.is_empty()).then(|| message_text(&m, &media_state.borrow(), &weak));
+            bubble(&m, quote, picked.get() == Some(id), extra, card, &weak, text)
                 .id(("msg", id as usize))
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     w_close.update(cx, |this, cx| this.close_menu(cx)).ok();
@@ -2335,13 +2343,25 @@ impl Cielgram {
     }
 }
 
-/// Текст сообщения с жирным, курсивом, кодом и кликабельными ссылками.
-fn rich_text(m: &Msg, weak: &WeakEntity<Cielgram>) -> AnyElement {
+/// Текст сообщения вместе с картинками кастомных эмодзи.
+fn message_text(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> AnyElement {
+    let Some((m, places)) = st.emoji.prepare(m) else { return rich_text(m, weak).0 };
+    let (body, layout) = rich_text(&m, weak);
+    match layout {
+        Some(layout) => emoji_text::Inline { body, layout, places }.into_any_element(),
+        None => body,
+    }
+}
+
+/// Текст сообщения с жирным, курсивом, кодом и кликабельными ссылками; с ним его раскладка,
+/// если оформление есть.
+fn rich_text(m: &Msg, weak: &WeakEntity<Cielgram>) -> (AnyElement, Option<TextLayout>) {
     if m.spans.is_empty() {
-        return m.text.clone().into_any_element();
+        return (m.text.clone().into_any_element(), None);
     }
     let ink = if m.outgoing { c(theme::OUT_FG) } else { c(theme::FG) };
     let style_of = |kind: &SpanKind, into: &mut HighlightStyle| match kind {
+        SpanKind::CustomEmoji(_) => {}
         SpanKind::Bold => into.font_weight = Some(FontWeight::BOLD),
         SpanKind::Italic => into.font_style = Some(FontStyle::Italic),
         SpanKind::Underline => {
@@ -2387,13 +2407,14 @@ fn rich_text(m: &Msg, weak: &WeakEntity<Cielgram>) -> AnyElement {
         .map(|sp| (sp.range.clone(), sp.kind.clone()))
         .collect();
     let styled = StyledText::new(m.text.clone()).with_highlights(highlights);
+    let layout = styled.layout().clone();
     if hits.is_empty() {
-        return styled.into_any_element();
+        return (styled.into_any_element(), Some(layout));
     }
     let ranges: Vec<Range<usize>> = hits.iter().map(|(r, _)| r.clone()).collect();
     let text = m.text.clone();
     let weak = weak.clone();
-    InteractiveText::new(("txt", m.id as usize), styled)
+    let body = InteractiveText::new(("txt", m.id as usize), styled)
         .on_click(ranges, move |ix, window, cx| {
             let Some((range, kind)) = hits.get(ix) else { return };
             match kind {
@@ -2409,7 +2430,8 @@ fn rich_text(m: &Msg, weak: &WeakEntity<Cielgram>) -> AnyElement {
                 _ => {}
             }
         })
-        .into_any_element()
+        .into_any_element();
+    (body, Some(layout))
 }
 
 /// Сохраняет картинку из буфера во временный PNG (его потом чистит кэш превью).
@@ -2505,7 +2527,13 @@ fn sticker_timer(cx: &mut Context<Cielgram>) {
         loop {
             cx.background_executor().timer(wait).await;
             let next = this.update(cx, |this, cx| {
-                let (old, changed, next) = this.media.borrow().stickers.tick();
+                let (old, changed, next) = {
+                    let st = this.media.borrow();
+                    let (mut old, changed, next) = st.stickers.tick();
+                    let (more, emoji_changed, emoji_next) = st.emoji.players.tick();
+                    old.extend(more);
+                    (old, changed || emoji_changed, next.min(emoji_next))
+                };
                 for image in old {
                     cx.drop_image(image, None);
                 }
@@ -2659,6 +2687,7 @@ fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn bubble(
     m: &Msg,
     quote: Option<(i32, String)>,
@@ -2666,6 +2695,7 @@ fn bubble(
     extra: Option<AnyElement>,
     card: Option<AnyElement>,
     weak: &WeakEntity<Cielgram>,
+    text: Option<AnyElement>,
 ) -> Div {
     if let Some(text) = &m.service {
         return div().w_full().py_2().flex().justify_center().child(
@@ -2729,7 +2759,7 @@ fn bubble(
             .children(m.history.iter().map(|old| {
                 div().text_sm().text_color(c(date)).line_through().child(old.clone())
             }))
-            .children((!m.text.is_empty()).then(|| rich_text(m, weak)))
+            .children(text)
             .children(card)
             .children((!m.reactions.is_empty()).then(|| {
                 div().mt_1().flex().flex_wrap().gap_1().children(m.reactions.iter().map(|r| {
