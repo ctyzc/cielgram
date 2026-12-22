@@ -8,6 +8,11 @@ src/
   settings.rs   settings.json (notifications, flash, close to tray)
   tray.rs       hidden Win32 window: tray icon, balloon notifications, tray menu
   audio.rs      voice and audio player: decoding (Ogg/Opus and rodio formats), playback state, the bubble card
+  emoji.rs      emoji panel
+  kept.rs       deleted and edited messages saved on disk
+  video.rs      video thumbnails and in-window playback (Windows Media Foundation)
+  tg/download.rs  attachment download with progress and cancel
+  ui/album.rs   albums drawn as one grid
   tg/mod.rs     the network thread: tokio + grammers; handles Cmd, produces Event; caches on disk; demo mode
   ui.rs         the GPUI window: login, chat list, message list, menus, panels
 ```
@@ -34,7 +39,7 @@ GPUI window (ui.rs)  --Cmd-->  network thread (tg/mod.rs)  --Telegram-->  server
 
 ## Demo mode / Демо-режим
 
-`CIEL_DEMO=1` starts with fake chats and messages. Extra switches used for screenshots: `CIEL_DEMO_OPEN=1` (open the first chat), `CIEL_DEMO_MENU=1`, `CIEL_DEMO_INFO=1`, `CIEL_DEMO_SETTINGS=1`, `CIEL_DEMO_SEARCH=1`, `CIEL_DEMO_MEDIA=1`, `CIEL_DEMO_DRAFT=1` (type text, switch chat and back), `CIEL_DEMO_AUDIO=1` (play the demo voice message).
+`CIEL_DEMO=1` starts with fake chats and messages. Extra switches used for screenshots: `CIEL_DEMO_OPEN=1` (open the first chat), `CIEL_DEMO_MENU=1`, `CIEL_DEMO_INFO=1`, `CIEL_DEMO_SETTINGS=1`, `CIEL_DEMO_SEARCH=1`, `CIEL_DEMO_MEDIA=1`, `CIEL_DEMO_DRAFT=1` (type text, switch chat and back), `CIEL_DEMO_AUDIO=1` (play the demo voice message), `CIEL_DEMO_PASTE=1`, `CIEL_DEMO_JUMP=1`, `CIEL_DEMO_FORWARD=1`, `CIEL_DEMO_KEPT=1`, `CIEL_DEMO_CHATMENU=1`, `CIEL_DEMO_EMOJI=1`, `CIEL_DEMO_DOWNLOAD=1`, `CIEL_DEMO_ALBUM=1`, `CIEL_DEMO_FAIL=1`, `CIEL_DEMO_KEYS=1`.
 
 ## Data on disk / Данные на диске
 

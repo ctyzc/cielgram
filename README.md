@@ -33,7 +33,9 @@
 - **Native and light**: one `exe`, no browser engine. The window is drawn with GPUI (the UI engine of the Zed editor) on Direct3D 11; the protocol is [grammers](https://codeberg.org/Lonami/grammers).
 - **The ciel theme**: strict monochrome, floating panels, soft rounded bubbles and smooth easing animations.
 - **Everyday chatting**: login by phone, code and cloud password; chat list with folders and search; history that loads as you scroll up; send, reply, edit, delete; reactions; pinned messages; "typing…"; read marks (✓ / ✓✓).
-- **Text and media**: bold, italic, underline, strikethrough, code and clickable links; photos, stickers, files, video, voice and audio; send files with 📎 or drag and drop.
+- **Text and media**: bold, italic, underline, strikethrough, code, clickable links, @mentions and #hashtags; link preview cards; photos, albums, stickers and files; voice, audio and video play inside the window; download progress with cancel; send files with 📎, drag and drop or Ctrl+V; emoji panel.
+- **Chats**: forward messages, mute, archive, mark unread, per-chat drafts.
+- **Extras**: ghost mode (no read marks) and keeping messages that others deleted or edited, both off by default.
 - **Search inside a chat** with a jump to the found message.
 - **Profiles**: name, username, phone, bio and the member list of groups and channels.
 - **Desktop manners**: tray icon with notifications, taskbar flash, optional close-to-tray, local cache so the chat list appears instantly on launch.
@@ -71,7 +73,7 @@ $env:CIEL_DEMO = "1"; cargo run --release
 
 ## Status
 
-Usable for daily reading and writing. Voice and video open in an external player, calls, stories and bots are not there yet. See the [roadmap](docs/ROADMAP.md) and the list of [concrete tasks](docs/TASKS.md).
+Usable for daily reading and writing. Calls, stories, bots and animated stickers are not there yet. The newest features have had little testing on real accounts. See the [roadmap](docs/ROADMAP.md) and the list of [concrete tasks](docs/TASKS.md).
 
 ## Join in
 
@@ -87,7 +89,7 @@ Pick a task from [docs/TASKS.md](docs/TASKS.md): each one says what to do, where
 
 **cielgram** — неофициальный клиент Telegram для Windows на Rust: один `exe` без браузерного движка, тёмная тема ciel, плавные анимации.
 
-**Что уже есть:** вход по номеру, коду и облачному паролю; список чатов с папками и поиском; подгрузка истории при прокрутке; отправка, ответ, правка, удаление; реакции; закреплённые; «печатает»; отметки о прочтении; форматирование текста и ссылки; фото, стикеры, файлы, видео, голосовые; отправка файлов кнопкой 📎 и перетаскиванием; поиск по чату; профили и участники; значок в трее, уведомления, настройки; кэш для мгновенного старта.
+**Что уже есть:** вход по номеру, коду и облачному паролю; список чатов с папками и поиском; подгрузка истории при прокрутке; отправка, ответ, правка, удаление; реакции; закреплённые; «печатает»; отметки о прочтении; форматирование текста и ссылки; фото, альбомы, стикеры и файлы; голосовые, аудио и видео играют в окне; прогресс скачивания с отменой; карточки ссылок; @упоминания и #хэштеги; пересылка, черновики, без звука, архив, непрочитанное; режим призрака и сохранение удалённых и изменённых (выключены по умолчанию); панель эмодзи; отправка файлов кнопкой 📎, перетаскиванием и Ctrl+V; поиск по чату; профили и участники; значок в трее, уведомления, настройки; кэш для мгновенного старта.
 
 **Установка:** скачайте zip на странице [Releases](https://github.com/ctyzc/cielgram/releases/latest), распакуйте и запустите `cielgram.exe`. Если в вашей сборке нет вшитых ключей (например, при сборке из исходников), первый экран попросит ваши `api_id` и `api_hash`: получите их на <https://my.telegram.org> (API development tools) и вставьте. Они сохранятся только на вашем компьютере, в `%APPDATA%\cielgram-rs\config.txt`. Не публикуйте эти значения.
 

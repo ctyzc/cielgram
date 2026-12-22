@@ -8,16 +8,16 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) first: it explains the `Cmd` / `Event` r
 
 | # | Task | Size | Needs an account to test |
 |---|---|---|---|
-| 1 | Forward messages | M | yes |
+| 1 | Forward messages ✅ | M | yes |
 | 2 | Mentions and hashtags in text ✅ | S | yes |
-| 3 | Link previews | M | yes |
+| 3 | Link previews ✅ | M | yes |
 | 4 | Paste an image from the clipboard ✅ | S | yes |
-| 5 | Voice messages player inside the window | M | yes |
-| 6 | Video: thumbnail and in-window preview | L | yes |
-| 7 | Albums (grouped photos) | M | yes |
-| 8 | Emoji panel and custom emoji | L | yes |
+| 5 | Voice messages player inside the window ✅ | M | yes |
+| 6 | Video: thumbnail and in-window preview ✅ | L | yes |
+| 7 | Albums (grouped photos) ✅ | M | yes |
+| 8 | Emoji panel and custom emoji ✅ | L | yes |
 | 9 | GIF and animated stickers | L | yes |
-| 10 | Mute, archive, mark unread | M | yes |
+| 10 | Mute, archive, mark unread ✅ | M | yes |
 | 11 | Drafts per chat ✅ | S | no |
 | 12 | Scroll to a pinned or replied message ✅ | S | partly |
 | 13 | QR login | M | yes |
@@ -25,9 +25,9 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) first: it explains the `Cmd` / `Event` r
 | 15 | Create groups and channels | M | yes |
 | 16 | Proxy settings (SOCKS5 / MTProxy) | M | yes |
 | 17 | Settings: language, font size, theme accent | M | no |
-| 18 | Download progress and cancel | M | yes |
-| 19 | AyuGram-style features: keep deleted and edited messages | M | yes |
-| 20 | Ghost mode (no read marks, no typing) | S | yes |
+| 18 | Download progress and cancel ✅ | M | yes |
+| 19 | AyuGram-style features: keep deleted and edited messages ✅ | M | yes |
+| 20 | Ghost mode (no read marks, no typing) ✅ | S | yes |
 | 21 | Windows installer and auto-update | L | no |
 | 22 | Tests for `tg` helpers (entities, media info) | S | no |
 
