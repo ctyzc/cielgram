@@ -3,6 +3,7 @@ mod audio;
 mod emoji;
 mod kept;
 mod model;
+mod outgoing;
 mod settings;
 mod sticker;
 mod sticker_check;
@@ -23,6 +24,9 @@ fn data_dir() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("."))
         .join("cielgram-rs")
 }
+
+/// Просили перезапуститься (например, после смены прокси).
+pub static RESTART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn main() {
     // Настройки нужны раньше сети: режим призрака должен действовать с первого запроса.
@@ -78,4 +82,9 @@ fn main() {
         .detach_and_log_err(cx);
     });
     tray::stop();
+    if RESTART.load(std::sync::atomic::Ordering::Relaxed) {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).spawn();
+        }
+    }
 }

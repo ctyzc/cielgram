@@ -2,13 +2,14 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 static NOTIFY: AtomicBool = AtomicBool::new(true);
 static FLASH: AtomicBool = AtomicBool::new(true);
 static CLOSE_TO_TRAY: AtomicBool = AtomicBool::new(false);
 static GHOST: AtomicBool = AtomicBool::new(false);
 static KEEP_DELETED: AtomicBool = AtomicBool::new(false);
+static PROXY: Mutex<String> = Mutex::new(String::new());
 static FILE: OnceLock<PathBuf> = OnceLock::new();
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -23,6 +24,8 @@ struct Stored {
     ghost: bool,
     #[serde(default)]
     keep_deleted: bool,
+    #[serde(default)]
+    proxy: String,
 }
 
 fn yes() -> bool {
@@ -37,19 +40,66 @@ pub fn load(dir: &Path) {
         CLOSE_TO_TRAY.store(s.close_to_tray, Ordering::Relaxed);
         GHOST.store(s.ghost, Ordering::Relaxed);
         KEEP_DELETED.store(s.keep_deleted, Ordering::Relaxed);
+        set_proxy(s.proxy);
     }
     let _ = FILE.set(file);
 }
 
 pub fn save() {
     let Some(file) = FILE.get() else { return };
-    let s = Stored { notify: notify(), flash: flash(), close_to_tray: close_to_tray(), ghost: ghost(), keep_deleted: keep_deleted() };
+    let s = Stored { notify: notify(), flash: flash(), close_to_tray: close_to_tray(), ghost: ghost(), keep_deleted: keep_deleted(), proxy: proxy() };
     if let Ok(bytes) = serde_json::to_vec_pretty(&s) {
         if let Some(parent) = file.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
         let _ = std::fs::write(file, bytes);
     }
+}
+
+/// Адрес SOCKS5-прокси вида `socks5://[имя:пароль@]адрес:порт`; пустой — без прокси.
+pub fn proxy() -> String {
+    PROXY.lock().map(|p| p.clone()).unwrap_or_default()
+}
+pub fn set_proxy(v: String) {
+    if let Ok(mut p) = PROXY.lock() {
+        *p = v;
+    }
+}
+
+/// Приводит введённый адрес к виду для библиотеки или объясняет, что с ним не так.
+pub fn parse_proxy(input: &str) -> Result<String, &'static str> {
+    const FORMAT: &str = "Нужен вид адрес:порт или имя:пароль@адрес:порт";
+    let s = input.trim();
+    if s.is_empty() {
+        return Ok(String::new());
+    }
+    if s.contains("t.me/proxy") || s.starts_with("tg://proxy") || s.starts_with("mtproxy:") {
+        return Err("MTProxy пока не поддерживается, только SOCKS5");
+    }
+    let rest = s.strip_prefix("socks5://").unwrap_or(s);
+    if rest.contains("://") {
+        return Err("Поддерживается только SOCKS5");
+    }
+    let rest = rest.trim_end_matches('/');
+    let (login, server) = match rest.rsplit_once('@') {
+        Some((login, server)) => (Some(login), server),
+        None => (None, rest),
+    };
+    if let Some(login) = login {
+        // Библиотека передаёт имя и пароль как есть из адреса, поэтому особые знаки она исказит.
+        let plain = |c: char| c.is_ascii_alphanumeric() || "-._~!$&'()*+,".contains(c);
+        let (user, pass) = login.split_once(':').unwrap_or((login, ""));
+        if user.is_empty() || !user.chars().chain(pass.chars()).all(plain) {
+            return Err("В имени и пароле можно только латиницу, цифры и -._~!$&'()*+,");
+        }
+    }
+    let (host, port) = server.rsplit_once(':').ok_or(FORMAT)?;
+    let v6 = host.starts_with('[') && host.ends_with(']');
+    let host_ok = v6 || (!host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_'));
+    if !host_ok || port.parse::<u16>().map_or(true, |p| p == 0) {
+        return Err(FORMAT);
+    }
+    Ok(format!("socks5://{rest}"))
 }
 
 /// Папка данных (там же, где настройки).
@@ -86,4 +136,20 @@ pub fn set_flash(v: bool) {
 }
 pub fn set_close_to_tray(v: bool) {
     CLOSE_TO_TRAY.store(v, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_proxy;
+
+    #[test]
+    fn proxy_addresses() {
+        assert_eq!(parse_proxy("  "), Ok(String::new()));
+        assert_eq!(parse_proxy("127.0.0.1:1080"), Ok("socks5://127.0.0.1:1080".into()));
+        assert_eq!(parse_proxy("socks5://bob:pw1@host.example:5678/"), Ok("socks5://bob:pw1@host.example:5678".into()));
+        assert!(parse_proxy("[::1]:1080").is_ok());
+        for bad in ["host", "host:0", "host:99999", "http://h:1", "bob:p@ss@h:1", "bob:p ss@h:1", "tg://proxy?server=a", ":1080"] {
+            assert!(parse_proxy(bad).is_err(), "{bad}");
+        }
+    }
 }

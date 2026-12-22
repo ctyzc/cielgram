@@ -332,6 +332,26 @@ pub fn open(path: &Path, from: Duration) -> anyhow::Result<Session> {
     Ok(Session { frames, audio, total })
 }
 
+/// Что сообщить Telegram об отправляемом видео: размеры, длину и маленькую обложку (JPEG).
+pub fn probe(path: &Path, cover: &Path) -> anyhow::Result<(i32, i32, Duration)> {
+    init_thread()?;
+    let mut stream = VideoStream::open(path)?;
+    let total = unsafe {
+        stream
+            .reader
+            .GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION)
+            .ok()
+            .and_then(|v| u64::try_from(&v).ok())
+    };
+    let mut f = stream.next()?.ok_or_else(|| anyhow::anyhow!("нет кадров"))?;
+    for px in f.data.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    let img = image::RgbaImage::from_raw(f.w, f.h, f.data).ok_or_else(|| anyhow::anyhow!("кадр обрезан"))?;
+    image::DynamicImage::ImageRgba8(img).thumbnail(320, 320).to_rgb8().save(cover)?;
+    Ok((f.w as i32, f.h as i32, Duration::from_nanos(total.unwrap_or(0) * 100)))
+}
+
 /// Первый кадр как обычная картинка (миниатюра в демо-режиме).
 pub fn poster(path: &Path, to: &Path) -> anyhow::Result<()> {
     init_thread()?;

@@ -7,12 +7,13 @@ use grammers_client::{
     client::{LoginToken, PasswordToken},
     update::Update,
 };
-use grammers_mtsender::{SenderPool, UpdatesConfiguration};
+use grammers_mtsender::{ConnectionParams, SenderPool, UpdatesConfiguration};
 use grammers_session::{storages::SqliteSession, types::PeerRef};
 use tokio::sync::mpsc;
 
 mod download;
 
+use crate::outgoing;
 use crate::model::{ChatInfo, MediaInfo, MediaKind, Chat, ChatKind, Cmd, Event, Folder, LinkPreview, Msg, Phase, Reaction, Span, SpanKind};
 
 pub struct Handle {
@@ -486,7 +487,10 @@ async fn run(
         gate: Arc::new(tokio::sync::Semaphore::new(4)),
     });
     let session = Arc::new(SqliteSession::open(dir.join("cielgram.session")).await?);
-    let SenderPool { runner, updates, handle } = SenderPool::new(Arc::clone(&session), api_id);
+    // Прокси берётся из настроек при запуске. Мимо него не ходим, даже если он не отвечает.
+    let mut params = ConnectionParams::default();
+    params.proxy_url = Some(crate::settings::proxy()).filter(|p| !p.is_empty());
+    let SenderPool { runner, updates, handle } = SenderPool::with_configuration(Arc::clone(&session), api_id, params);
     let client = Client::new(handle);
     tokio::spawn(runner.run());
 
@@ -591,7 +595,7 @@ async fn run(
                 let Some(cmd) = cmd else { return Ok(()) };
                 match cmd {
                     Cmd::Send { .. } | Cmd::Forward { .. } => { let _ = texts.send(cmd); }
-                    Cmd::SendFile { .. } => { let _ = files.send(cmd); }
+                    Cmd::SendFiles { .. } => { let _ = files.send(cmd); }
                     cmd => {
                         let (client, tx, refs) = (client.clone(), tx.clone(), refs.clone());
                         tokio::spawn(async move { run_cmd(&client, &tx, &refs, cmd).await });
@@ -624,7 +628,7 @@ async fn run_cmd(client: &Client, tx: &Tx, refs: &Refs, cmd: Cmd) {
     let started = std::time::Instant::now();
     let typed = match &cmd {
         Cmd::Send { chat, text, reply_to } => Some((*chat, text.clone(), *reply_to, None)),
-        Cmd::SendFile { chat, caption, reply_to, .. } => Some((*chat, caption.clone(), *reply_to, None)),
+        Cmd::SendFiles { chat, caption, reply_to, .. } => Some((*chat, caption.clone(), *reply_to, None)),
         Cmd::Edit { chat, id, text } => Some((*chat, text.clone(), None, Some(*id))),
         _ => None,
     };
@@ -644,6 +648,84 @@ async fn run_cmd(client: &Client, tx: &Tx, refs: &Refs, cmd: Cmd) {
         };
     }
     log_slow(&name, started.elapsed());
+}
+
+/// Загруженный файл и то, что Telegram надо знать о видео.
+struct Upload {
+    file: grammers_client::media::Uploaded,
+    kind: outgoing::Kind,
+    video: Option<(grammers_client::media::Attribute, grammers_client::media::Uploaded)>,
+}
+
+async fn upload(client: &Client, path: PathBuf, kind: outgoing::Kind) -> anyhow::Result<Upload> {
+    let file = client.upload_file(&path).await?;
+    let mut video = None;
+    if kind == outgoing::Kind::Video {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let cover = outgoing::temp_media().join(format!("cover-{}-{n}.jpg", std::process::id()));
+        let to = cover.clone();
+        // Не разобрали ролик: уйдёт обычным файлом.
+        if let Ok(Ok((w, h, duration))) = tokio::task::spawn_blocking(move || crate::video::probe(&path, &to)).await {
+            let info = grammers_client::media::Attribute::Video { round_message: false, supports_streaming: true, duration, w, h };
+            video = Some((info, client.upload_file(&cover).await?));
+        }
+        let _ = std::fs::remove_file(cover);
+    }
+    Ok(Upload { file, kind, video })
+}
+
+/// Отправляет один альбом; одиночный файл — обычным сообщением.
+async fn send_album(
+    client: &Client,
+    tx: &Tx,
+    chat: i64,
+    peer: PeerRef,
+    album: Vec<(PathBuf, outgoing::Kind)>,
+    caption: &str,
+    reply_to: Option<i32>,
+) -> anyhow::Result<()> {
+    let mut ups = Vec::new();
+    for (path, kind) in album {
+        ups.push(upload(client, path, kind).await?);
+    }
+    let sent = if ups.len() == 1 {
+        let Some(u) = ups.pop() else { return Ok(()) };
+        let msg = grammers_client::message::InputMessage::new().text(caption).reply_to(reply_to);
+        let msg = match (u.kind, u.video) {
+            (outgoing::Kind::Photo, _) => msg.photo(u.file),
+            (_, Some((info, cover))) => msg.document(u.file).attribute(info).thumbnail(cover),
+            _ => msg.file(u.file),
+        };
+        vec![Some(client.send_message(peer, msg).await?)]
+    } else {
+        let medias = ups
+            .into_iter()
+            .enumerate()
+            .map(|(i, u)| {
+                let m = grammers_client::media::InputMedia::new()
+                    .caption(if i == 0 { caption } else { "" })
+                    .reply_to(reply_to);
+                match (u.kind, u.video) {
+                    (outgoing::Kind::Photo, _) => m.photo(u.file),
+                    (_, Some((info, cover))) => m.document(u.file).attribute(info).thumbnail(cover),
+                    _ => m.file(u.file),
+                }
+            })
+            .collect();
+        client.send_album(peer, medias).await?
+    };
+    let lost = sent.iter().filter(|m| m.is_none()).count();
+    for m in sent.into_iter().flatten() {
+        if let Some(p) = previews() {
+            p.want(client, tx, chat, &m);
+        }
+        let _ = tx.send(Event::New(to_msg(&m))).await;
+    }
+    if lost > 0 {
+        let _ = tx.send(Event::Error(format!("Не отправилось файлов: {lost}"))).await;
+    }
+    Ok(())
 }
 
 /// Долгие запросы пишутся в `slow.log`: только название команды и время, без содержимого.
@@ -1100,21 +1182,28 @@ async fn handle_cmd(
             }
             let _ = tx.send(Event::Downloaded { chat, id, path }).await;
         }
-        Cmd::SendFile { chat, path, caption, reply_to } => {
+        Cmd::SendFiles { chat, paths, caption, reply_to } => {
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!("чат не найден"))?;
-            let up = client.upload_file(&path).await?;
-            let is_img = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|e| matches!(e.to_lowercase().as_str(), "jpg" | "jpeg" | "png" | "webp"))
-                .unwrap_or(false);
-            let msg = grammers_client::message::InputMessage::new().text(caption.as_str()).reply_to(reply_to);
-            let msg = if is_img { msg.photo(up) } else { msg.file(up) };
-            let m = client.send_message(peer, msg).await?;
-            if let Some(p) = previews() {
-                p.want(client, tx, chat, &m);
+            let files = paths
+                .into_iter()
+                .map(|p| {
+                    let size = std::fs::metadata(&p).map_or(0, |m| m.len());
+                    let kind = outgoing::kind_of(&p, size);
+                    (p, kind)
+                })
+                .collect();
+            for (n, album) in outgoing::albums(files).into_iter().enumerate() {
+                let (caption, reply_to) = if n == 0 { (caption.as_str(), reply_to) } else { ("", None) };
+                match send_album(client, tx, chat, peer, album, caption, reply_to).await {
+                    Ok(()) => {}
+                    // Первый не ушёл: вернём подпись в поле. Дальше подпись уже у получателя.
+                    Err(e) if n == 0 => return Err(e),
+                    Err(e) => {
+                        let _ = tx.send(Event::Error(format!("Отправилось не всё: {e}"))).await;
+                        break;
+                    }
+                }
             }
-            let _ = tx.send(Event::New(to_msg(&m))).await;
         }
         Cmd::Search { chat, query } => {
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!("чат не найден"))?;

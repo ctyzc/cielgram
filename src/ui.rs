@@ -2,6 +2,7 @@
 
 mod album;
 
+use crate::outgoing;
 use std::{cell::{Cell, RefCell}, collections::HashMap, ops::Range, path::PathBuf, rc::Rc};
 
 use gpui_kit::{
@@ -69,9 +70,12 @@ pub struct Cielgram {
     forwarding: Option<(i64, i32)>,
     forward_search: Entity<InputState>,
     /// Картинка из буфера, ждущая подтверждения отправки.
-    pasted: Option<PathBuf>,
     key_id: Entity<InputState>,
     key_hash: Entity<InputState>,
+    /// Файлы, ждущие подтверждения перед отправкой.
+    staged: Vec<PathBuf>,
+    proxy_input: Entity<InputState>,
+    proxy_note: Option<String>,
     info_open: bool,
     info: HashMap<i64, ChatInfo>,
     settings_open: bool,
@@ -184,6 +188,14 @@ impl Cielgram {
         let key_hash = cx.new(|cx| InputState::new(window, cx).placeholder("api_hash, длинная строка"));
         let forward_search = cx.new(|cx| InputState::new(window, cx).placeholder("Кому переслать"));
         cx.subscribe_in(&forward_search, window, |_, _, _: &InputEvent, _, cx| cx.notify()).detach();
+        let proxy_input = cx.new(|cx| InputState::new(window, cx).placeholder("адрес:порт или имя:пароль@адрес:порт"));
+        proxy_input.update(cx, |s, cx| s.set_value(crate::settings::proxy(), window, cx));
+        cx.subscribe_in(&proxy_input, window, |this, _, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) {
+                this.save_proxy(cx);
+            }
+        })
+        .detach();
         let msg_search = cx.new(|cx| InputState::new(window, cx).placeholder("Поиск по сообщениям, Enter"));
         let scroller = cx.new(|cx| {
             MessageScrollerState::new(0, cx).with_alignment(ListAlignment::Bottom)
@@ -243,9 +255,11 @@ impl Cielgram {
         sticker_timer(cx);
 
         Self {
-            pasted: None,
             key_id,
             key_hash,
+            staged: Vec::new(),
+            proxy_input,
+            proxy_note: None,
             info_open: false,
             info: HashMap::new(),
             settings_open: std::env::var_os("CIEL_DEMO_SETTINGS").is_some(),
@@ -325,6 +339,8 @@ impl Cielgram {
                 let hash = take(&self.key_hash, window, cx);
                 let _ = self.tg.cmds.send(Cmd::Keys { id, hash });
             }
+            // Есть файлы в очереди: Enter отправляет их, текст становится подписью.
+            _ if !self.staged.is_empty() && self.editing.is_none() => self.send_staged(window, cx),
             _ => {
                 let text = take(&self.compose, window, cx);
                 if let (Some(chat), false) = (self.selected, text.trim().is_empty()) {
@@ -635,7 +651,18 @@ impl Cielgram {
                             self.forwarding = Some((chat, 29));
                         }
                         if std::env::var_os("CIEL_DEMO_PASTE").is_some() {
-                            self.pasted = demo_paste();
+                            self.stage(demo_paste().into_iter().collect(), cx);
+                        }
+                        // CIEL_DEMO_FILES=1: несколько файлов в очереди на отправку.
+                        if std::env::var_os("CIEL_DEMO_FILES").is_some() && self.staged.is_empty() {
+                            let mut paths: Vec<PathBuf> = demo_paste().into_iter().collect();
+                            for name in ["ciel-demo-отчёт за декабрь.pdf", "ciel-demo-архив.zip"] {
+                                let p = std::env::temp_dir().join(name);
+                                if std::fs::write(&p, b"demo").is_ok() {
+                                    paths.push(p);
+                                }
+                            }
+                            self.stage(paths, cx);
                         }
                         if std::env::var_os("CIEL_DEMO_JUMP").is_some() {
                             self.jump_to(5, cx);
@@ -814,7 +841,7 @@ impl Cielgram {
             }
         }
         self.picked.set(None);
-        self.pasted = None;
+        self.cancel_staged(cx);
         self.reply = None;
         self.editing = None;
         self.screen_gen += 1;
@@ -867,10 +894,46 @@ impl Cielgram {
         cx.notify();
     }
 
-    fn cancel_paste(&mut self, cx: &mut Context<Self>) {
-        if let Some(p) = self.pasted.take() {
-            let _ = std::fs::remove_file(p);
+    /// Ставит файлы в очередь: уйдут только после подтверждения.
+    fn stage(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if self.selected.is_none() {
+            return;
         }
+        for p in paths {
+            if p.is_file() && !self.staged.contains(&p) {
+                self.staged.push(p);
+            }
+        }
+        cx.notify();
+    }
+
+    fn unstage(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.staged.len() {
+            let p = self.staged.remove(index);
+            // Стираем только свои временные картинки, файлы пользователя не трогаем.
+            if outgoing::is_pasted(&p) {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+        cx.notify();
+    }
+
+    fn cancel_staged(&mut self, cx: &mut Context<Self>) {
+        while !self.staged.is_empty() {
+            self.unstage(0, cx);
+        }
+    }
+
+    fn save_proxy(&mut self, cx: &mut Context<Self>) {
+        let text = self.proxy_input.read(cx).value().to_string();
+        self.proxy_note = Some(match crate::settings::parse_proxy(&text) {
+            Ok(url) => {
+                crate::settings::set_proxy(url);
+                crate::settings::save();
+                "Сохранено. Заработает после перезапуска.".to_string()
+            }
+            Err(e) => e.to_string(),
+        });
         cx.notify();
     }
 
@@ -1070,6 +1133,28 @@ impl Cielgram {
             .child(toggle(self, "set-tray", "Сворачивать в трей", "Крестик прячет окно в трей, выйти можно из меню значка", crate::settings::close_to_tray(), cx, crate::settings::set_close_to_tray))
             .child(toggle(self, "set-ghost", "Режим призрака", "Собеседник не видит, что вы прочитали", crate::settings::ghost(), cx, crate::settings::set_ghost))
             .child(toggle(self, "set-keep", "Сохранять удалённые и изменённые", "Удалённые собеседником остаются у вас, у изменённых виден прежний текст", crate::settings::keep_deleted(), cx, crate::settings::set_keep_deleted));
+        let card = card.child(
+            div()
+                .px_3()
+                .py_2()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(div().text_color(c(theme::FG)).child("Прокси SOCKS5"))
+                .child(div().text_xs().text_color(c(theme::SUB)).child("Пусто — без прокси. Пароль хранится на этом компьютере без шифрования."))
+                .child(Input::new(&self.proxy_input))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(self.pill("proxy-save", "Сохранить", cx, |this, _, cx| this.save_proxy(cx)))
+                        .child(self.pill("proxy-restart", "Перезапустить", cx, |_, _, cx| {
+                            crate::RESTART.store(true, std::sync::atomic::Ordering::Relaxed);
+                            cx.quit();
+                        })),
+                )
+                .children(self.proxy_note.clone().map(|n| div().text_xs().text_color(c(theme::SUB)).child(n))),
+        );
         deferred(
             div()
                 .absolute()
@@ -1511,22 +1596,86 @@ impl Cielgram {
         .detach();
     }
 
-    fn send_files(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    fn send_staged(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(chat) = self.selected else { return };
+        if self.staged.is_empty() {
+            return;
+        }
         let caption = self.compose.read(cx).value().to_string();
         if !caption.is_empty() {
             self.compose.update(cx, |s, cx| s.set_value("", window, cx));
         }
-        for (i, path) in paths.into_iter().enumerate() {
-            let first = i == 0;
-            let _ = self.tg.cmds.send(Cmd::SendFile {
-                chat,
-                path,
-                caption: if first { caption.clone() } else { String::new() },
-                reply_to: if first { self.reply.take() } else { None },
-            });
-        }
+        let paths = std::mem::take(&mut self.staged);
+        let _ = self.tg.cmds.send(Cmd::SendFiles { chat, paths, caption, reply_to: self.reply.take() });
         cx.notify();
+    }
+
+    fn staged_view(&self, cx: &mut Context<Self>) -> Div {
+        let files: Vec<(PathBuf, outgoing::Kind)> = self
+            .staged
+            .iter()
+            .map(|p| (p.clone(), outgoing::kind_of(p, std::fs::metadata(p).map_or(0, |m| m.len()))))
+            .collect();
+        let items: Vec<_> = files
+            .iter()
+            .enumerate()
+            .map(|(i, (path, kind))| {
+                let body = if *kind == outgoing::Kind::Photo {
+                    div().child(img(path.clone()).w(px(96.)).h(px(64.)).object_fit(ObjectFit::Contain))
+                } else {
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let icon = match kind {
+                        outgoing::Kind::Video => "🎬",
+                        outgoing::Kind::Audio => "🎵",
+                        _ => "📄",
+                    };
+                    div().max_w(px(220.)).py_2().text_sm().text_color(c(theme::FG)).truncate().child(format!("{icon} {name}"))
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(theme::R_BUTTON))
+                    .bg(c(theme::PANEL))
+                    .child(body)
+                    .child(
+                        div()
+                            .id(("unstage", i))
+                            .px_1()
+                            .cursor_pointer()
+                            .text_color(c(theme::SUB))
+                            .child("✕")
+                            .on_click(cx.listener(move |this, _, _, cx| this.unstage(i, cx))),
+                    )
+            })
+            .collect();
+        let count = files.len();
+        let albums = outgoing::albums(files).len();
+        let hint = match (count, albums) {
+            (1, _) => "Отправить? Текст из поля уйдёт подписью.".to_string(),
+            (_, 1) => format!("Файлов: {count}, уйдут одним альбомом. Текст из поля станет общей подписью."),
+            _ => format!("Файлов: {count}, уйдут частями: {albums}. Подпись достанется первой."),
+        };
+        div()
+            .mx_3()
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .rounded(px(theme::R_BUTTON))
+            .bg(c(theme::COMPOSE))
+            .child(div().id("staged").max_h(px(180.)).overflow_y_scroll().flex().flex_wrap().gap_2().children(items))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(div().flex_1().min_w_0().text_sm().text_color(c(theme::DIALOG_TEXT)).child(hint))
+                    .child(self.pill("paste-send", "Отправить", cx, |this, window, cx| this.send_staged(window, cx)))
+                    .child(self.pill("paste-cancel", "Отмена", cx, |this, _, cx| this.cancel_staged(cx))),
+            )
     }
 
     fn pick_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1538,7 +1687,7 @@ impl Cielgram {
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await {
-                this.update_in(cx, |this, window, cx| this.send_files(paths, window, cx)).ok();
+                this.update_in(cx, |this, _, cx| this.stage(paths, cx)).ok();
             }
         })
         .detach();
@@ -2130,24 +2279,7 @@ impl Cielgram {
                                 cx.notify();
                             }))
                     }))
-                    .children(self.pasted.clone().map(|path| {
-                        div()
-                            .mx_3()
-                            .p_2()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .rounded(px(theme::R_BUTTON))
-                            .bg(c(theme::COMPOSE))
-                            .child(img(path).w(px(96.)).h(px(64.)).object_fit(ObjectFit::Contain))
-                            .child(div().flex_1().text_sm().text_color(c(theme::DIALOG_TEXT)).child("Отправить картинку из буфера? Текст из поля уйдёт подписью."))
-                            .child(self.pill("paste-send", "Отправить", cx, |this, window, cx| {
-                                if let Some(p) = this.pasted.take() {
-                                    this.send_files(vec![p], window, cx);
-                                }
-                            }))
-                            .child(self.pill("paste-cancel", "Отмена", cx, |this, _, cx| this.cancel_paste(cx)))
-                    }))
+                    .children((!self.staged.is_empty()).then(|| self.staged_view(cx)))
                     .children(self.emoji_open.then(|| self.emoji_view(cx)))
                     .child(
                         div()
@@ -2166,9 +2298,7 @@ impl Cielgram {
                                     Input::new(&self.compose).appearance(false).bordered(false).on_paste(move |item, _, cx| {
                                         let Some(path) = save_pasted(item) else { return false };
                                         weak.update(cx, |this, cx| {
-                                            this.cancel_paste(cx);
-                                            this.pasted = Some(path);
-                                            cx.notify();
+                                            this.stage(vec![path], cx);
                                         })
                                         .is_ok()
                                     }),
@@ -2188,8 +2318,8 @@ impl Cielgram {
             .min_w_0()
             .h_full()
             .flex()
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                this.send_files(paths.paths().to_vec(), window, cx);
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.stage(paths.paths().to_vec(), cx);
             }))
             .child(pane).with_animation(
             ("pane", self.screen_gen),
@@ -2661,6 +2791,15 @@ impl Render for Cielgram {
             }
             Phase::Ready { .. } => self.main_view(cx),
         };
+        // До входа главного окна нет, а прокси бывает нужен именно тут.
+        let before_login = !matches!(self.phase, Phase::Ready { .. });
+        let proxy_button = before_login.then(|| {
+            div().absolute().bottom(px(16.)).left(px(16.)).child(self.pill("proxy-open", "Прокси", cx, |this, _, cx| {
+                this.settings_open = true;
+                cx.notify();
+            }))
+        });
+        let settings = (before_login && self.settings_open).then(|| self.settings_view(cx));
         let viewer = self.video.as_ref().map(|v| {
             let this = cx.entity().downgrade();
             video::overlay(v, &self.video_focus, move |action, _, cx| {
@@ -2673,5 +2812,7 @@ impl Render for Cielgram {
             |el, t| el.opacity(t),
         ))
         .children(viewer)
+        .children(proxy_button)
+        .children(settings)
     }
 }

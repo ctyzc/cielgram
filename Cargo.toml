@@ -7,7 +7,7 @@ edition = "2024"
 gpui-kit = "1"
 grammers-client = "0.12"
 grammers-session = "0.12"
-grammers-mtsender = "0.12"
+grammers-mtsender = { version = "0.12", features = ["proxy"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 async-channel = "2"
 serde = { version = "1", features = ["derive"] }

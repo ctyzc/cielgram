@@ -206,7 +206,8 @@ pub enum Cmd {
     Info { chat: i64 },
     /// Скачать вложение сообщения и открыть его.
     Download { chat: i64, id: i32 },
-    SendFile { chat: i64, path: std::path::PathBuf, caption: String, reply_to: Option<i32> },
+    /// Несколько файлов уходят альбомами; подпись и ответ достаются первому.
+    SendFiles { chat: i64, paths: Vec<std::path::PathBuf>, caption: String, reply_to: Option<i32> },
     Search { chat: i64, query: String },
     /// Загрузить историю вокруг сообщения (переход из поиска).
     Jump { chat: i64, id: i32 },
