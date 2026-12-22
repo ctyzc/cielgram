@@ -220,6 +220,13 @@ impl Cielgram {
             }
         })
         .detach();
+        // Вернулись в окно: пришедшее в открытый чат теперь прочитано.
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.mark_seen(cx);
+            }
+        })
+        .detach();
         // Прокрутка к началу ленты подгружает более старые сообщения.
         cx.observe(&scroller, |this, _, cx| this.check_top(cx)).detach();
 
@@ -359,9 +366,23 @@ impl Cielgram {
                     }
                 }
             }
+            Event::DownloadFailed { chat, id, error } => {
+                {
+                    let mut st = self.media.borrow_mut();
+                    st.busy.remove(&(chat, id));
+                    st.progress.remove(&(chat, id));
+                }
+                if self.video_wanted == Some((chat, id)) {
+                    self.video_wanted = None;
+                }
+                self.audio.forget((chat, id));
+                self.sync_audio(cx);
+                self.error = Some(format!("Не скачалось: {error}"));
+                if self.selected == Some(chat) {
+                    self.refresh_list(false, false, cx);
+                }
+            }
             Event::Error(e) => {
-                self.media.borrow_mut().busy.clear();
-                self.media.borrow_mut().progress.clear();
                 // Иначе подгрузка старых сообщений не повторится.
                 self.older_pending = None;
                 self.searching = false;
@@ -511,7 +532,9 @@ impl Cielgram {
                             let _ = self.tg.cmds.send(Cmd::Info { chat: id });
                         }
                         if std::env::var_os("CIEL_DEMO_MENU").is_some() {
-                            self.open_menu(28, point(px(520.), px(260.)), cx);
+                            // CIEL_DEMO_EDGE=1: у нижнего правого угла, чтобы проверить, что меню остаётся в окне.
+                            let at = if std::env::var_os("CIEL_DEMO_EDGE").is_some() { point(px(1030.), px(690.)) } else { point(px(520.), px(260.)) };
+                            self.open_menu(28, at, cx);
                         }
                     }
                 }
@@ -581,6 +604,15 @@ impl Cielgram {
                             self.scroller.update(cx, |s, cx| {
                                 s.scroll_to_item(26, cx);
                             });
+                        }
+                        // CIEL_DEMO_GIF=1: открыть демо-ролик как GIF (должен крутиться по кругу).
+                        if std::env::var_os("CIEL_DEMO_GIF").is_some() && self.video.is_none() {
+                            if let Some(m) = self.msgs.get_mut(&chat).and_then(|l| l.iter_mut().find(|m| m.id == 14)) {
+                                if let Some(mi) = &mut m.media {
+                                    mi.animated = true;
+                                }
+                            }
+                            self.media_click(chat, 14, window, cx);
                         }
                         if std::env::var_os("CIEL_DEMO_DOWNLOAD").is_some() {
                             self.media.borrow_mut().busy.insert((chat, 9));
@@ -747,8 +779,18 @@ impl Cielgram {
         });
     }
 
+    /// Открытый чат увидели: снимаем счётчик. В режиме призрака отметка на сервер не уйдёт.
+    fn mark_seen(&mut self, cx: &mut Context<Self>) {
+        let Some(chat) = self.selected else { return };
+        let Some(ch) = self.chats.iter_mut().find(|c| c.id == chat && c.unread > 0) else { return };
+        ch.unread = 0;
+        let _ = self.tg.cmds.send(Cmd::MarkRead { chat });
+        cx.notify();
+    }
+
     fn open_chat(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected == Some(id) {
+            self.mark_seen(cx);
             return;
         }
         // Текст изменяемого сообщения черновиком не считается.
@@ -1196,7 +1238,12 @@ impl Cielgram {
                 .size_full()
                 .occlude()
                 .on_mouse_down(MouseButton::Left, close)
-                .child(div().absolute().left(pos.x).top(pos.y).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(panel)),
+                .child(
+                    anchored()
+                        .position(pos)
+                        .snap_to_window_with_margin(px(8.))
+                        .child(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(panel)),
+                ),
         )
         .with_priority(15)
         .into_any_element()
@@ -1298,7 +1345,9 @@ impl Cielgram {
         self.audio.stop();
         self.sync_audio(cx);
         let total = self.media_info(key).map_or(0, |mi| mi.duration.max(0) as u64);
-        self.video = Some(video::Viewer::new(path, std::time::Duration::from_secs(total)));
+        let mut viewer = video::Viewer::new(path, std::time::Duration::from_secs(total));
+        viewer.looping = self.media_info(key).is_some_and(|mi| mi.animated);
+        self.video = Some(viewer);
         window.focus(&self.video_focus, cx);
         self.play_video(std::time::Duration::ZERO, cx);
     }
@@ -1350,6 +1399,11 @@ impl Cielgram {
                     }
                     if v.finished() {
                         cx.notify();
+                        // GIF крутится по кругу: открываем тот же файл заново.
+                        if v.looping && !v.total.is_zero() {
+                            this.play_video(std::time::Duration::ZERO, cx);
+                            return false;
+                        }
                     }
                     !v.finished()
                 });
@@ -1567,7 +1621,9 @@ impl Cielgram {
                 .child(item("m-copy", "Копировать текст", false, cx, Box::new(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                 })));
-            return deferred(div().absolute().left(pos.x).top(pos.y).occlude().child(only)).with_priority(10).into_any_element();
+            return deferred(anchored().position(pos).snap_to_window_with_margin(px(8.)).child(div().occlude().child(only)))
+                .with_priority(10)
+                .into_any_element();
         }
         let mut list = div()
             .w(px(220.))
@@ -1624,17 +1680,18 @@ impl Cielgram {
                 .occlude()
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_menu(cx)))
                 .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| this.close_menu(cx)))
+                // `anchored` сдвигает меню внутрь окна, если у края оно не помещается.
                 .child(
-                    div()
-                        .absolute()
-                        .left(pos.x)
-                        .top(pos.y)
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(reactions)
-                        .child(list),
+                    anchored().position(pos).snap_to_window_with_margin(px(8.)).child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .gap_2()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(reactions)
+                            .child(list),
+                    ),
                 ),
         )
         .with_priority(10)
@@ -2402,10 +2459,23 @@ fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<
                 }
                 sub.join(" · ")
             };
-            audio::card(id, title, note, state, click)
+            let seek = weak.clone();
+            audio::card(id, title, note, state, click, move |part, _, cx| {
+                seek.update(cx, |this, cx| {
+                    this.audio.seek(key, part);
+                    this.sync_audio(cx);
+                })
+                .ok();
+            })
         }
         MediaKind::Video => {
-            let mut note = if mi.duration > 0 { fmt_duration(mi.duration) } else { "Видео".to_string() };
+            let mut note = if mi.animated {
+                "GIF".to_string()
+            } else if mi.duration > 0 {
+                fmt_duration(mi.duration)
+            } else {
+                "Видео".to_string()
+            };
             if let Some(l) = &loading {
                 note = format!("{note} · {l}");
             } else if st.busy.contains(&key) {

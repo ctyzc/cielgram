@@ -178,6 +178,7 @@ fn media_info(m: &grammers_client::message::Message) -> Option<MediaInfo> {
             };
             let mut kind = MediaKind::File;
             let (mut name, mut w, mut h, mut dur) = (String::new(), 0, 0, 0);
+            let mut gif = false;
             for a in &doc.attributes {
                 match a {
                     e::DocumentAttribute::Filename(x) => name = x.file_name.clone(),
@@ -185,6 +186,7 @@ fn media_info(m: &grammers_client::message::Message) -> Option<MediaInfo> {
                         kind = MediaKind::Video;
                         (w, h, dur) = (x.w, x.h, x.duration as i32);
                     }
+                    e::DocumentAttribute::Animated => gif = true,
                     e::DocumentAttribute::Audio(x) => {
                         kind = if x.voice { MediaKind::Voice } else { MediaKind::Audio };
                         dur = x.duration;
@@ -199,7 +201,7 @@ fn media_info(m: &grammers_client::message::Message) -> Option<MediaInfo> {
                     _ => {}
                 }
             }
-            mk(kind, name, doc.size.max(0) as u64, w, h, dur, false)
+            mk(kind, name, doc.size.max(0) as u64, w, h, dur, gif && kind == MediaKind::Video)
         }
         Media::Contact(_) => mk(MediaKind::Other, "👤 Контакт".into(), 0, 0, 0, 0, false),
         Media::Poll(_) => mk(MediaKind::Other, "📊 Опрос".into(), 0, 0, 0, 0, false),
@@ -626,12 +628,19 @@ async fn run_cmd(client: &Client, tx: &Tx, refs: &Refs, cmd: Cmd) {
         Cmd::Edit { chat, id, text } => Some((*chat, text.clone(), None, Some(*id))),
         _ => None,
     };
+    let loading = match &cmd {
+        Cmd::Download { chat, id } => Some((*chat, *id)),
+        _ => None,
+    };
     if let Err(e) = handle_cmd(client, tx, &mut known, cmd).await {
         let _ = match typed {
             Some((chat, text, reply_to, edit)) => {
                 tx.send(Event::SendFailed { chat, text, reply_to, edit, error: format!("{e}") }).await
             }
-            None => tx.send(Event::Error(format!("{e}"))).await,
+            None => match loading {
+                Some((chat, id)) => tx.send(Event::DownloadFailed { chat, id, error: format!("{e}") }).await,
+                None => tx.send(Event::Error(format!("{e}"))).await,
+            },
         };
     }
     log_slow(&name, started.elapsed());
@@ -1060,7 +1069,7 @@ async fn handle_cmd(
                             Ok(true) => {}
                             Ok(false) => return,
                             Err(e) => {
-                                let _ = tx.send(Event::Error(format!("{e}"))).await;
+                                let _ = tx.send(Event::DownloadFailed { chat, id, error: format!("{e}") }).await;
                                 return;
                             }
                         }

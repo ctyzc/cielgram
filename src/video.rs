@@ -351,6 +351,8 @@ pub struct Viewer {
     pub generation: u64,
     pub total: Duration,
     pub saved: bool,
+    /// GIF: доиграв, начинать сначала.
+    pub looping: bool,
     frames: Option<mpsc::Receiver<RawFrame>>,
     next: Option<RawFrame>,
     image: Option<Arc<RenderImage>>,
@@ -372,6 +374,7 @@ impl Viewer {
             generation: 0,
             total,
             saved: false,
+            looping: false,
             frames: None,
             next: None,
             image: None,

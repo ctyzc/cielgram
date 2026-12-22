@@ -75,6 +75,14 @@ impl Player {
         Ok(())
     }
 
+    /// Перематывает загруженное сообщение на долю `part` от длины.
+    pub fn seek(&mut self, key: Key, part: f32) {
+        if let Some((_, p, total)) = self.current.as_ref().filter(|(k, ..)| *k == key) {
+            // Не вышло (формат без перемотки): играем дальше с того же места.
+            let _ = p.try_seek(total.mul_f32(part.clamp(0.0, 1.0)));
+        }
+    }
+
     /// Замолкает совсем (например, открыли видео).
     pub fn stop(&mut self) {
         self.current = None;
@@ -147,6 +155,7 @@ pub fn card(
     note: String,
     state: Option<Playback>,
     click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    seek: impl Fn(f32, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let tint = hsla(0., 0., 0.5, 0.15);
     let playing = state.is_some_and(|s| s.playing);
@@ -180,15 +189,39 @@ pub fn card(
                 .child(div().truncate().child(title))
                 .child(
                     div()
+                        .relative()
                         .w_full()
-                        .h(px(4.))
-                        .rounded_full()
-                        .bg(hsla(0., 0., 0.5, 0.35))
-                        .child(div().h_full().rounded_full().bg(hsla(0., 0., 0.6, 1.0)).w(relative(part))),
+                        .h(px(12.))
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(4.))
+                                .left_0()
+                                .w_full()
+                                .h(px(4.))
+                                .rounded_full()
+                                .bg(hsla(0., 0., 0.5, 0.35))
+                                .child(div().h_full().rounded_full().bg(hsla(0., 0., 0.6, 1.0)).w(relative(part))),
+                        )
+                        .children(state.map(|_| seek_strip(seek))),
                 )
                 .child(div().text_xs().opacity(0.7).child(note)),
         )
         .into_any_element()
+}
+
+/// Невидимые отрезки поверх полосы: клик по отрезку перематывает на него.
+fn seek_strip(seek: impl Fn(f32, &mut Window, &mut App) + 'static) -> Div {
+    const STEPS: usize = 50;
+    let seek = std::rc::Rc::new(seek);
+    div().absolute().inset_0().flex().children((0..STEPS).map(|i| {
+        let seek = seek.clone();
+        div().id(("seek", i)).flex_1().h_full().on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            // Иначе тот же клик дойдёт до карточки и поставит на паузу.
+            cx.stop_propagation();
+            seek(i as f32 / STEPS as f32, window, cx);
+        })
+    }))
 }
 
 #[cfg(test)]
@@ -202,6 +235,15 @@ mod tests {
         assert_eq!(progress(s(3), s(12)), 0.25);
         assert_eq!(progress(s(20), s(12)), 1.0);
         assert_eq!(progress(s(1), Duration::ZERO), 0.0);
+    }
+
+    #[test]
+    fn decoded_voice_can_be_seeked() {
+        let path = std::env::temp_dir().join(format!("ciel-audio-seek-{}.ogg", std::process::id()));
+        std::fs::write(&path, demo_tone(2)).unwrap();
+        let clip = open(&path);
+        let _ = std::fs::remove_file(&path);
+        clip.unwrap().try_seek(Duration::from_secs(1)).unwrap();
     }
 
     #[test]

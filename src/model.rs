@@ -247,6 +247,8 @@ pub enum Event {
     ChatFlags { chat: i64, muted: Option<bool>, archived: Option<bool>, unread_mark: Option<bool> },
     /// Сообщение не ушло: возвращаем набранное, чтобы оно не пропало.
     SendFailed { chat: i64, text: String, reply_to: Option<i32>, edit: Option<i32>, error: String },
+    /// Не скачалось только это вложение; остальные загрузки идут дальше.
+    DownloadFailed { chat: i64, id: i32, error: String },
     /// Сколько процентов вложения уже скачано.
     Progress { chat: i64, id: i32, percent: u8 },
     ReadOutbox { chat: i64, max_id: i32 },
