@@ -1,0 +1,116 @@
+//! Альбом: фото и видео, отправленные группой, в одном пузыре сеткой.
+
+use gpui_kit::*;
+
+use super::{Cielgram, MediaState, media_press};
+use crate::model::{MediaKind, Msg};
+
+const WIDTH: f32 = 360.;
+const GAP: f32 = 3.;
+
+/// Соседние сообщения той же группы вокруг `ix`. `None`: сообщение само по себе.
+pub(super) fn group_of(all: &[Msg], ix: usize) -> Option<std::ops::Range<usize>> {
+    let visual = |m: &Msg| m.media.as_ref().is_some_and(|i| matches!(i.kind, MediaKind::Photo | MediaKind::Video));
+    let group = all.get(ix)?.group?;
+    let same = |m: &&Msg| m.group == Some(group) && visual(m);
+    if !same(&&all[ix]) {
+        return None;
+    }
+    let start = ix - all[..ix].iter().rev().take_while(same).count();
+    let end = ix + all[ix..].iter().take_while(same).count();
+    (end - start > 1).then_some(start..end)
+}
+
+/// Сколько плиток в каждом ряду: 4 дают 2×2, остаток от трёх уходит в верхние ряды по две.
+fn rows(n: usize) -> Vec<usize> {
+    let (twos, threes) = match (n, n % 3) {
+        (0, _) => return Vec::new(),
+        (1, _) => return vec![1],
+        (3, _) => return vec![1, 2],
+        (_, 0) => (0, n / 3),
+        (_, 1) => (2, (n - 4) / 3),
+        _ => (1, (n - 2) / 3),
+    };
+    std::iter::repeat_n(2, twos).chain(std::iter::repeat_n(3, threes)).collect()
+}
+
+/// От чьего имени пузырь: подпись, меню, ответ и реакции берутся у сообщения с подписью.
+pub(super) fn representative(members: &[Msg]) -> Msg {
+    let Some(last) = members.last() else { unreachable!("в группе не меньше двух сообщений") };
+    let mut rep = members.iter().find(|m| !m.text.is_empty()).unwrap_or(last).clone();
+    rep.date = last.date;
+    rep.read = members.iter().all(|m| m.read);
+    rep.deleted = members.iter().all(|m| m.deleted);
+    rep.reactions = members.iter().find(|m| !m.reactions.is_empty()).map(|m| m.reactions.clone()).unwrap_or_default();
+    rep
+}
+
+pub(super) fn grid(members: &[Msg], st: &MediaState, weak: &WeakEntity<Cielgram>) -> AnyElement {
+    let mut rest = members.iter();
+    let lines = rows(members.len()).into_iter().map(|k| {
+        let w = (WIDTH - GAP * (k as f32 - 1.)) / k as f32;
+        let h = match k {
+            1 => 200.,
+            2 => 150.,
+            _ => 118.,
+        };
+        div().flex().gap(px(GAP)).children(rest.by_ref().take(k).map(|m| tile(m, (w, h), st, weak)).collect::<Vec<_>>())
+    });
+    div().mb_1().flex().flex_col().gap(px(GAP)).rounded(px(12.)).overflow_hidden().children(lines.collect::<Vec<_>>()).into_any_element()
+}
+
+/// Плитка: клик открывает именно этот снимок, правый клик даёт его меню.
+fn tile(m: &Msg, (w, h): (f32, f32), st: &MediaState, weak: &WeakEntity<Cielgram>) -> AnyElement {
+    let key = (m.chat_id, m.id);
+    let id = m.id;
+    let video = m.media.as_ref().filter(|i| i.kind == MediaKind::Video);
+    let mut note = video.map(|i| super::fmt_duration(i.duration));
+    if let Some(p) = st.progress.get(&key) {
+        note = Some(format!("{p}% · отменить"));
+    } else if st.busy.contains(&key) {
+        note = Some("загрузка…".into());
+    }
+    if m.deleted {
+        note = Some(format!("🗑 {}", note.unwrap_or_default()));
+    }
+    let menu = weak.clone();
+    let holder = div()
+        .id(("tile", id as usize))
+        .relative()
+        .w(px(w))
+        .h(px(h))
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(hsla(0., 0., 0.5, 0.15))
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, media_press(m.chat_id, id, weak.clone()))
+        .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+            cx.stop_propagation();
+            let pos = ev.position;
+            menu.update(cx, |this, cx| this.open_menu(id, pos, cx)).ok();
+        });
+    let holder = match st.previews.get(&key) {
+        Some(p) => holder.child(img(p.clone()).absolute().top_0().left_0().w(px(w)).h(px(h)).object_fit(ObjectFit::Cover)),
+        None => holder.child(if video.is_some() { "🎬" } else { "🖼" }),
+    };
+    holder
+        .children(video.map(|_| {
+            div().absolute().size(px(40.)).flex().items_center().justify_center().rounded_full().bg(hsla(0., 0., 0.0, 0.55)).text_color(hsla(0., 0., 1.0, 0.95)).child("▶")
+        }))
+        .children(note.map(|n| {
+            div().absolute().left(px(6.)).bottom(px(6.)).px_2().rounded_full().bg(hsla(0., 0., 0.0, 0.55)).text_xs().text_color(hsla(0., 0., 1.0, 0.95)).child(n)
+        }))
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn rows_cover_every_tile() {
+        assert_eq!(super::rows(4), [2, 2]);
+        for n in 1..=10 {
+            assert_eq!(super::rows(n).iter().sum::<usize>(), n);
+        }
+    }
+}

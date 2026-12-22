@@ -28,7 +28,8 @@ fn main() {
         tg::spawn(data_dir())
     };
     tray::start();
-    gpui_kit::application().run(move |cx| {
+    // Без набора значков кнопки компонентов (например «вниз») выходят пустыми кружками.
+    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
         // Окно всегда тёмное: без этого при светлой теме Windows набранный текст чёрный на чёрном.
         gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);

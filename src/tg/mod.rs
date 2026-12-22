@@ -66,6 +66,7 @@ fn to_msg(m: &grammers_client::message::Message) -> Msg {
         deleted: false,
         history: Vec::new(),
         link: link_preview(m),
+        group: m.grouped_id(),
         service: m.action().map(|a| service_text(a, &m.sender().map(name_of).unwrap_or_default())),
     }
 }
@@ -1379,7 +1380,7 @@ pub fn demo() -> Handle {
                         let msgs: Vec<Msg> = (1..=30)
                             .filter(|i| format!("привет сообщение {i}").contains(&q))
                             .take(8)
-                            .map(|i| Msg { id: i, chat_id: chat, outgoing: false, sender: "Анна".into(), text: format!("Привет! Сообщение {i}"), date: now - 60 * (31 - i as i64), reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None })
+                            .map(|i| Msg { id: i, chat_id: chat, outgoing: false, sender: "Анна".into(), text: format!("Привет! Сообщение {i}"), date: now - 60 * (31 - i as i64), reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None })
                             .collect();
                         let _ = ev_tx.send(Event::SearchResults { chat, query, msgs }).await;
                     }
@@ -1410,6 +1411,7 @@ pub fn demo() -> Handle {
                                     description: "Короткое описание сайта: о чём страница и зачем её открывать. Длинный текст обрезается.".into(),
                                     photo: true,
                                 }),
+                                group: None,
                                 service: if i == 12 { Some("Анна закрепила сообщение".to_string()) } else { None },
                                 reactions: if i % 4 == 0 { vec![Reaction { emoji: "👍".into(), count: 2, mine: true }, Reaction { emoji: "🔥".into(), count: 1, mine: false }] } else { Vec::new() },
                                 spans: if i % 3 != 0 { vec![Span { range: 0..13, kind: SpanKind::Bold }, Span { range: 14..28, kind: SpanKind::Italic }, Span { range: 24..32, kind: SpanKind::Link("https://example.com".into()) }] } else { Vec::new() },
@@ -1424,7 +1426,25 @@ pub fn demo() -> Handle {
                             ];
                             last.reply_to = Some(5);
                         }
+                        // CIEL_DEMO_ALBUM=1: сообщения 24–27 становятся альбомом из трёх фото и видео.
+                        let album = std::env::var_os("CIEL_DEMO_ALBUM").is_some();
+                        if album {
+                            for m in msgs.iter_mut().filter(|m| (24..=27).contains(&m.id)) {
+                                m.group = Some(1);
+                                m.outgoing = false;
+                                m.reply_to = None;
+                                m.spans.clear();
+                                m.text = if m.id == 24 { "Подпись к альбому".into() } else { String::new() };
+                                m.media = demo_media(if m.id == 26 { 14 } else { 11 });
+                            }
+                        }
                         let _ = ev_tx.send(Event::History { chat: id, msgs, older: false }).await;
+                        for n in (24..=27).filter(|_| album) {
+                            let pic = std::env::temp_dir().join(format!("cielgram-rs-demo-{n}.png"));
+                            if image::RgbImage::from_fn(200, 150, |x, y| image::Rgb([(n * 40) as u8, x as u8, y as u8])).save(&pic).is_ok() {
+                                let _ = ev_tx.send(Event::MediaReady { chat: id, id: n, path: pic }).await;
+                            }
+                        }
                         let pic = std::env::temp_dir().join("cielgram-rs-demo-link.png");
                         if image::RgbImage::from_fn(128, 128, |x, y| image::Rgb([90, x as u8, (y * 2) as u8])).save(&pic).is_ok() {
                             let _ = ev_tx.send(Event::MediaReady { chat: id, id: 29, path: pic }).await;
@@ -1435,7 +1455,7 @@ pub fn demo() -> Handle {
                                 let _ = ev_tx.send(Event::MediaReady { chat: id, id: 14, path }).await;
                             }
                         }
-                        let pinned = Msg { id: 5, chat_id: id, outgoing: false, sender: String::new(), text: "Закреплённое сообщение: правила чата".into(), date: now, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None };
+                        let pinned = Msg { id: 5, chat_id: id, outgoing: false, sender: String::new(), text: "Закреплённое сообщение: правила чата".into(), date: now, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None };
                         let _ = ev_tx.send(Event::Pinned { chat: id, msg: Some(pinned) }).await;
                         if std::env::var_os("CIEL_DEMO_MENU").is_none() {
                             let _ = ev_tx.send(Event::Typing { chat: id, on: true }).await;
@@ -1469,7 +1489,7 @@ pub fn demo() -> Handle {
                     }
                     Cmd::Send { chat, text, .. } => {
                         let _ = ev_tx
-                            .send(Event::New(Msg { id: 1000, chat_id: chat, outgoing: true, sender: String::new(), text, date: now, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None }))
+                            .send(Event::New(Msg { id: 1000, chat_id: chat, outgoing: true, sender: String::new(), text, date: now, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None }))
                             .await;
                     }
                     _ => {}

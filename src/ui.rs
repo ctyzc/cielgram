@@ -1,5 +1,7 @@
 //! Окно: вход, список чатов с поиском, лента, ответы, правка, удаление, поле ввода.
 
+mod album;
+
 use std::{cell::{Cell, RefCell}, collections::HashMap, ops::Range, path::PathBuf, rc::Rc};
 
 use gpui_kit::{
@@ -571,6 +573,11 @@ impl Cielgram {
                         if std::env::var_os("CIEL_DEMO_FAIL").is_some() {
                             self.error = Some("Не отправлено: нет соединения с Telegram".into());
                             self.compose.update(cx, |s, cx| s.set_value("Это сообщение не ушло", window, cx));
+                        }
+                        if std::env::var_os("CIEL_DEMO_ALBUM").is_some() {
+                            self.scroller.update(cx, |s, cx| {
+                                s.scroll_to_item(26, cx);
+                            });
                         }
                         if std::env::var_os("CIEL_DEMO_DOWNLOAD").is_some() {
                             self.media.borrow_mut().busy.insert((chat, 9));
@@ -1885,7 +1892,16 @@ impl Cielgram {
         let this = cx.entity().downgrade();
         let list = MessageScroller::new("history", self.scroller.clone(), move |ix, _, _| {
             let all = shown.borrow();
-            let Some(m) = all.get(ix).cloned() else { return div().into_any_element() };
+            let Some(mut m) = all.get(ix).cloned() else { return div().into_any_element() };
+            // Альбом рисуется целиком в строке своего последнего сообщения, остальные строки пустые.
+            let mut members = Vec::new();
+            if let Some(range) = album::group_of(&all, ix) {
+                if ix + 1 != range.end {
+                    return div().into_any_element();
+                }
+                members = all[range].to_vec();
+                m = album::representative(&members);
+            }
             let quote = m.reply_to.map(|rid| {
                 let text = all.iter().find(|x| x.id == rid).map(|x| short(&x.text, 60));
                 (rid, text.unwrap_or_else(|| "Ответ на сообщение".to_string()))
@@ -1894,7 +1910,11 @@ impl Cielgram {
             let id = m.id;
             let weak = this.clone();
             let (w_close, w_open) = (weak.clone(), weak.clone());
-            let extra = media_block(&m, &media_state.borrow(), &weak);
+            let extra = if members.is_empty() {
+                media_block(&m, &media_state.borrow(), &weak)
+            } else {
+                Some(album::grid(&members, &media_state.borrow(), &weak))
+            };
             let card = link_card(&m, &media_state.borrow());
             bubble(&m, quote, picked.get() == Some(id), extra, card, &weak)
                 .id(("msg", id as usize))
@@ -2269,13 +2289,9 @@ fn link_card(m: &Msg, st: &MediaState) -> Option<AnyElement> {
     )
 }
 
-/// Вложение внутри пузыря: картинка с нужными пропорциями или карточка файла.
-fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<AnyElement> {
-    let mi = m.media.as_ref()?;
-    let key = (m.chat_id, m.id);
-    let (chat, id) = key;
-    let w = weak.clone();
-    let click = move |ev: &MouseDownEvent, window: &mut Window, cx: &mut App| {
+/// Клик по вложению: открыть, скачать или отменить скачивание.
+fn media_press(chat: i64, id: i32, w: WeakEntity<Cielgram>) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+    move |ev: &MouseDownEvent, window: &mut Window, cx: &mut App| {
         // Иначе клик заберёт фокус себе, и Esc в окне видео не сработает.
         window.prevent_default();
         // Второй щелчок двойного клика не должен сразу отменять только что начатое.
@@ -2289,7 +2305,15 @@ fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<
             }
         })
         .ok();
-    };
+    }
+}
+
+/// Вложение внутри пузыря: картинка с нужными пропорциями или карточка файла.
+fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<AnyElement> {
+    let mi = m.media.as_ref()?;
+    let key = (m.chat_id, m.id);
+    let (chat, id) = key;
+    let click = media_press(chat, id, weak.clone());
     let tint = hsla(0., 0., 0.5, 0.15);
     let loading = st.progress.get(&key).map(|p| format!("загрузка {p}% · отменить"));
     Some(match mi.kind {
