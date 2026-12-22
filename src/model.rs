@@ -27,6 +27,15 @@ pub struct Chat {
     /// Чат закреплён вверху списка.
     #[serde(default)]
     pub pinned: bool,
+    /// Без звука: не уведомляем.
+    #[serde(default)]
+    pub muted: bool,
+    /// Лежит в архиве.
+    #[serde(default)]
+    pub archived: bool,
+    /// Помечен вручную как непрочитанный.
+    #[serde(default)]
+    pub unread_mark: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -173,6 +182,9 @@ pub enum Cmd {
     MarkRead { chat: i64 },
     /// Свои `api_id` и `api_hash` с my.telegram.org.
     Keys { id: String, hash: String },
+    Mute { chat: i64, on: bool },
+    Archive { chat: i64, on: bool },
+    MarkUnread { chat: i64, on: bool },
     Forward { from: i64, to: i64, id: i32 },
     Info { chat: i64 },
     /// Скачать вложение сообщения и открыть его.
@@ -214,6 +226,8 @@ pub enum Event {
     /// Собеседник прочитал свои до `max_id`.
     /// Сколько непрочитанных осталось (прочитано здесь или на другом устройстве).
     ReadInbox { chat: i64, unread: i32 },
+    /// Поменялись пометки чата; `None` — без изменений.
+    ChatFlags { chat: i64, muted: Option<bool>, archived: Option<bool>, unread_mark: Option<bool> },
     ReadOutbox { chat: i64, max_id: i32 },
     /// Превью фото или стикера скачано.
     MediaReady { chat: i64, id: i32, path: std::path::PathBuf },
@@ -394,7 +408,7 @@ mod tests {
 
     #[test]
     fn new_message_moves_chat_under_pinned() {
-        let chat = |id, pinned| Chat { id, name: String::new(), last_text: String::new(), last_date: 0, unread: 0, kind: ChatKind::Group, read_outbox: 0, username: String::new(), pinned };
+        let chat = |id, pinned| Chat { id, name: String::new(), last_text: String::new(), last_date: 0, unread: 0, kind: ChatKind::Group, read_outbox: 0, username: String::new(), pinned, muted: false, archived: false, unread_mark: false };
         let mut list = vec![chat(1, true), chat(2, false), chat(3, false)];
         assert!(bump_chat(&mut list, 3, "привет", 10, false, false));
         assert_eq!(list.iter().map(|c| c.id).collect::<Vec<_>>(), [1, 3, 2]);
@@ -446,7 +460,7 @@ mod tests {
 
     #[test]
     fn folder_rules() {
-        let chat = |id, kind, unread| Chat { id, name: String::new(), last_text: String::new(), last_date: 0, unread, kind, read_outbox: 0, username: String::new(), pinned: false };
+        let chat = |id, kind, unread| Chat { id, name: String::new(), last_text: String::new(), last_date: 0, unread, kind, read_outbox: 0, username: String::new(), pinned: false, muted: false, archived: false, unread_mark: false };
         let f = Folder { include: vec![7], groups: true, exclude: vec![9], exclude_read: true, ..Default::default() };
         assert!(f.contains(&chat(7, ChatKind::Contact, 0)), "явно включён");
         assert!(f.contains(&chat(1, ChatKind::Group, 2)), "по типу");

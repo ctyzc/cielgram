@@ -694,9 +694,16 @@ async fn send_dialogs(
             n.insert(id, name_of(d.peer()));
         }
         let pinned = matches!(&d.raw, grammers_client::tl::enums::Dialog::Dialog(x) if x.pinned);
+        let (muted, unread_mark) = match &d.raw {
+            grammers_client::tl::enums::Dialog::Dialog(x) => (is_muted(&x.notify_settings), x.unread_mark),
+            _ => (false, false),
+        };
         chats.push(Chat {
             id,
             pinned,
+            muted,
+            unread_mark,
+            archived: false,
             name: name_of(d.peer()),
             last_text: d.last_message.as_ref().map(|m| m.text().to_string()).unwrap_or_default(),
             last_date: d.last_message.as_ref().map(|m| m.date().as_second()).unwrap_or(0),
@@ -706,12 +713,112 @@ async fn send_dialogs(
             username: d.peer().username().unwrap_or_default().to_string(),
         });
     }
+    // Архив Telegram отдаёт отдельным запросом.
+    match archived_dialogs(client, refs, &chats).await {
+        Ok(more) => chats.extend(more),
+        Err(e) => {
+            let _ = tx.send(Event::Error(format!("Не удалось загрузить архив: {e}"))).await;
+        }
+    }
     if let Some(d) = DATA.get() {
         save_json(&d.join("chats.json"), &chats);
     }
     let _ = tx.send(Event::Chats(chats)).await;
     log_slow("Dialogs", started.elapsed());
     Ok(())
+}
+
+fn is_muted(s: &grammers_client::tl::enums::PeerNotifySettings) -> bool {
+    let grammers_client::tl::enums::PeerNotifySettings::Settings(s) = s;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    s.mute_until.is_some_and(|t| i64::from(t) > now)
+}
+
+/// Чаты из архива (папка 1), до ста самых свежих.
+async fn archived_dialogs(client: &Client, refs: &Refs, have: &[Chat]) -> anyhow::Result<Vec<Chat>> {
+    use grammers_client::tl;
+    use grammers_session::types::{PeerAuth, PeerId};
+    let request = tl::functions::messages::GetDialogs {
+        exclude_pinned: false,
+        folder_id: Some(1),
+        offset_date: 0,
+        offset_id: 0,
+        offset_peer: tl::enums::InputPeer::Empty,
+        limit: 100,
+        hash: 0,
+    };
+    let (dialogs, messages, users, groups) = match client.invoke(&request).await? {
+        tl::enums::messages::Dialogs::Dialogs(d) => (d.dialogs, d.messages, d.users, d.chats),
+        tl::enums::messages::Dialogs::Slice(d) => (d.dialogs, d.messages, d.users, d.chats),
+        tl::enums::messages::Dialogs::NotModified(_) => return Ok(Vec::new()),
+    };
+    let id_of = |p: &tl::enums::Peer| {
+        match p {
+            tl::enums::Peer::User(x) => PeerId::user_unchecked(x.user_id),
+            tl::enums::Peer::Chat(x) => PeerId::chat_unchecked(x.chat_id),
+            tl::enums::Peer::Channel(x) => PeerId::channel_unchecked(x.channel_id),
+        }
+    };
+    // Имя, вид, имя пользователя и ключ доступа каждого участника ответа.
+    let mut peers: HashMap<i64, (PeerId, String, ChatKind, String, i64)> = HashMap::new();
+    for u in users {
+        let tl::enums::User::User(u) = u else { continue };
+        let pid = PeerId::user_unchecked(u.id);
+        let name = [u.first_name.as_deref(), u.last_name.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" ");
+        let kind = if u.bot { ChatKind::Bot } else if u.contact { ChatKind::Contact } else { ChatKind::NonContact };
+        peers.insert(pid.bot_api_dialog_id_unchecked(), (pid, name, kind, u.username.unwrap_or_default(), u.access_hash.unwrap_or(0)));
+    }
+    for g in groups {
+        match g {
+            tl::enums::Chat::Chat(c) => {
+                let pid = PeerId::chat_unchecked(c.id);
+                peers.insert(pid.bot_api_dialog_id_unchecked(), (pid, c.title, ChatKind::Group, String::new(), 0));
+            }
+            tl::enums::Chat::Channel(c) => {
+                let pid = PeerId::channel_unchecked(c.id);
+                let kind = if c.broadcast { ChatKind::Channel } else { ChatKind::Group };
+                peers.insert(pid.bot_api_dialog_id_unchecked(), (pid, c.title, kind, c.username.unwrap_or_default(), c.access_hash.unwrap_or(0)));
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for d in dialogs {
+        let tl::enums::Dialog::Dialog(d) = d else { continue };
+        let id = id_of(&d.peer).bot_api_dialog_id_unchecked();
+        if have.iter().any(|c| c.id == id) {
+            continue;
+        }
+        let Some((pid, name, kind, username, hash)) = peers.get(&id).cloned() else { continue };
+        if let Ok(mut r) = refs.lock() {
+            r.insert(id, PeerRef { id: pid, auth: PeerAuth::from_hash(hash) });
+        }
+        if let Ok(mut n) = NAMES.lock() {
+            n.insert(id, name.clone());
+        }
+        let last = messages.iter().find_map(|m| match m {
+            tl::enums::Message::Message(m) if m.id == d.top_message && id_of(&m.peer_id) == pid => {
+                Some((m.message.clone(), i64::from(m.date)))
+            }
+            _ => None,
+        });
+        let (last_text, last_date) = last.unwrap_or_default();
+        out.push(Chat {
+            id,
+            name,
+            last_text,
+            last_date,
+            unread: d.unread_count,
+            kind,
+            read_outbox: d.read_outbox_max_id,
+            username,
+            pinned: false,
+            muted: is_muted(&d.notify_settings),
+            archived: true,
+            unread_mark: d.unread_mark,
+        });
+    }
+    Ok(out)
 }
 
 fn raw_event(u: &grammers_client::tl::enums::Update) -> Option<Event> {
@@ -730,6 +837,18 @@ fn raw_event(u: &grammers_client::tl::enums::Update) -> Option<Event> {
         e::Update::ChannelUserTyping(x) => Some(Event::Typing { chat: id(PeerId::channel_unchecked(x.channel_id)), on: typing(&x.action) }),
         e::Update::ReadHistoryInbox(x) => Some(Event::ReadInbox { chat: peer(&x.peer), unread: x.still_unread_count }),
         e::Update::ReadChannelInbox(x) => Some(Event::ReadInbox { chat: id(PeerId::channel_unchecked(x.channel_id)), unread: x.still_unread_count }),
+        e::Update::NotifySettings(x) => match &x.peer {
+            e::NotifyPeer::Peer(p) => Some(Event::ChatFlags { chat: peer(&p.peer), muted: Some(is_muted(&x.notify_settings)), archived: None, unread_mark: None }),
+            _ => None,
+        },
+        e::Update::DialogUnreadMark(x) => match &x.peer {
+            e::DialogPeer::Peer(p) => Some(Event::ChatFlags { chat: peer(&p.peer), muted: None, archived: None, unread_mark: Some(x.unread) }),
+            _ => None,
+        },
+        e::Update::FolderPeers(x) => x.folder_peers.first().map(|f| {
+            let e::FolderPeer::Peer(f) = f;
+            Event::ChatFlags { chat: peer(&f.peer), muted: None, archived: Some(f.folder_id == 1), unread_mark: None }
+        }),
         e::Update::ReadHistoryOutbox(x) => Some(Event::ReadOutbox { chat: peer(&x.peer), max_id: x.max_id }),
         e::Update::ReadChannelOutbox(x) => Some(Event::ReadOutbox { chat: id(PeerId::channel_unchecked(x.channel_id)), max_id: x.max_id }),
         _ => None,
@@ -790,6 +909,7 @@ async fn handle_cmd(
     refs: &mut HashMap<i64, PeerRef>,
     cmd: Cmd,
 ) -> anyhow::Result<()> {
+    use grammers_client::tl;
     match cmd {
         Cmd::OpenChat(id) => history(client, tx, refs, id, 0, false).await?,
         Cmd::LoadOlder { chat, before_id } => history(client, tx, refs, chat, before_id, true).await?,
@@ -1008,6 +1128,47 @@ async fn handle_cmd(
                 let _ = tx.send(Event::New(msg)).await;
             }
         }
+        Cmd::Mute { chat, on } => {
+            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!("чат не найден"))?;
+            client
+                .invoke(&tl::functions::account::UpdateNotifySettings {
+                    peer: tl::enums::InputNotifyPeer::Peer(tl::types::InputNotifyPeer { peer: peer.into() }),
+                    settings: tl::enums::InputPeerNotifySettings::Settings(tl::types::InputPeerNotifySettings {
+                        show_previews: None,
+                        silent: None,
+                        mute_until: Some(if on { i32::MAX } else { 0 }),
+                        sound: None,
+                        stories_muted: None,
+                        stories_hide_sender: None,
+                        stories_sound: None,
+                    }),
+                })
+                .await?;
+            let _ = tx.send(Event::ChatFlags { chat, muted: Some(on), archived: None, unread_mark: None }).await;
+        }
+        Cmd::Archive { chat, on } => {
+            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!("чат не найден"))?;
+            client
+                .invoke(&tl::functions::folders::EditPeerFolders {
+                    folder_peers: vec![tl::enums::InputFolderPeer::Peer(tl::types::InputFolderPeer {
+                        peer: peer.into(),
+                        folder_id: i32::from(on),
+                    })],
+                })
+                .await?;
+            let _ = tx.send(Event::ChatFlags { chat, muted: None, archived: Some(on), unread_mark: None }).await;
+        }
+        Cmd::MarkUnread { chat, on } => {
+            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!("чат не найден"))?;
+            client
+                .invoke(&tl::functions::messages::MarkDialogUnread {
+                    unread: on,
+                    parent_peer: None,
+                    peer: tl::enums::InputDialogPeer::Peer(tl::types::InputDialogPeer { peer: peer.into() }),
+                })
+                .await?;
+            let _ = tx.send(Event::ChatFlags { chat, muted: None, archived: None, unread_mark: Some(on) }).await;
+        }
         Cmd::MarkRead { chat } => {
             if let Some(peer) = refs.get(&chat).filter(|_| !crate::settings::ghost()) {
                 client.mark_as_read(*peer).await?;
@@ -1108,6 +1269,9 @@ pub fn demo() -> Handle {
                     kind: if i % 2 == 0 { ChatKind::Contact } else { ChatKind::Group },
                     read_outbox: 20,
                     pinned: i == 0,
+                    muted: i == 2,
+                    archived: i == 4,
+                    unread_mark: i == 3,
                     username: if i == 1 { "boris".into() } else { String::new() },
                 })
                 .collect();
@@ -1203,6 +1367,15 @@ pub fn demo() -> Handle {
                                 let _ = ev_tx.send(Event::Downloaded { chat, id, path }).await;
                             }
                         }
+                    }
+                    Cmd::Mute { chat, on } => {
+                        let _ = ev_tx.send(Event::ChatFlags { chat, muted: Some(on), archived: None, unread_mark: None }).await;
+                    }
+                    Cmd::Archive { chat, on } => {
+                        let _ = ev_tx.send(Event::ChatFlags { chat, muted: None, archived: Some(on), unread_mark: None }).await;
+                    }
+                    Cmd::MarkUnread { chat, on } => {
+                        let _ = ev_tx.send(Event::ChatFlags { chat, muted: None, archived: None, unread_mark: Some(on) }).await;
                     }
                     Cmd::Send { chat, text, .. } => {
                         let _ = ev_tx

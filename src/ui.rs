@@ -50,6 +50,8 @@ fn save_to_downloads(path: &std::path::Path) -> std::io::Result<()> {
 }
 
 pub struct Cielgram {
+    /// Меню чата в списке: чей и где открыто.
+    chat_menu: Option<(i64, Point<Pixels>)>,
     kept: crate::kept::Kept,
     /// Что удалили сами из этого окна: такое не сохраняется.
     own_deleted: std::collections::HashSet<(i64, i32)>,
@@ -127,6 +129,9 @@ fn short(s: &str, n: usize) -> String {
         one
     }
 }
+
+/// Номер вкладки «Архив» (обычные папки нумеруются с нуля).
+const ARCHIVE: usize = usize::MAX;
 
 fn window_focused() -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -240,6 +245,7 @@ impl Cielgram {
             msg_search,
             forward_search,
             forwarding: None,
+            chat_menu: None,
             kept: crate::kept::Kept::new(crate::settings::dir().filter(|_| std::env::var_os("CIEL_DEMO").is_none())),
             own_deleted: Default::default(),
             search_open: false,
@@ -416,7 +422,9 @@ impl Cielgram {
             }
             Event::Folders(f) => {
                 self.folders = f;
-                self.folder = self.folder.min(self.folders.len());
+                if self.folder != ARCHIVE {
+                    self.folder = self.folder.min(self.folders.len());
+                }
             }
             Event::Pinned { chat, msg } => match msg {
                 Some(m) => {
@@ -512,6 +520,9 @@ impl Cielgram {
                             }
                             self.refresh_list(true, true, cx);
                         }
+                        if std::env::var_os("CIEL_DEMO_CHATMENU").is_some() {
+                            self.chat_menu = Some((3, point(px(200.), px(250.))));
+                        }
                         if std::env::var_os("CIEL_DEMO_FORWARD").is_some() {
                             self.forwarding = Some((chat, 29));
                         }
@@ -534,6 +545,16 @@ impl Cielgram {
                     }
                 }
             }
+            Event::ChatFlags { chat, muted, archived, unread_mark } => {
+                if let Some(ch) = self.chats.iter_mut().find(|c| c.id == chat) {
+                    ch.muted = muted.unwrap_or(ch.muted);
+                    ch.archived = archived.unwrap_or(ch.archived);
+                    ch.unread_mark = unread_mark.unwrap_or(ch.unread_mark);
+                }
+                if self.folder == ARCHIVE && !self.chats.iter().any(|c| c.archived) {
+                    self.folder = 0;
+                }
+            }
             Event::ReadInbox { chat, unread } => {
                 if let Some(ch) = self.chats.iter_mut().find(|c| c.id == chat) {
                     ch.unread = unread;
@@ -547,8 +568,11 @@ impl Cielgram {
                     let seen = self.selected == Some(chat) && window_focused();
                     crate::model::bump_chat(&mut self.chats, chat, text, m.date, m.outgoing, seen);
                 }
+                let muted = self.chats.iter().any(|c| c.id == chat && c.muted);
                 if !m.outgoing {
-                    if !window_focused() {
+                    if muted && !window_focused() {
+                        // Чат без звука: ни мигания, ни уведомления.
+                    } else if !window_focused() {
                         if crate::settings::flash() {
                             flash_if_unfocused();
                         }
@@ -660,6 +684,10 @@ impl Cielgram {
         self.results = None;
         if let Some(ch) = self.chats.iter_mut().find(|c| c.id == id) {
             ch.unread = 0;
+            if ch.unread_mark {
+                ch.unread_mark = false;
+                let _ = self.tg.cmds.send(Cmd::MarkUnread { chat: id, on: false });
+            }
         }
         self.picked.set(None);
         self.pasted = None;
@@ -1019,6 +1047,74 @@ impl Cielgram {
         if let Some(list) = self.msgs.get_mut(&chat) {
             crate::model::merge_kept(list, self.kept.chat(chat), tail);
         }
+    }
+
+    fn chat_menu_view(&self, chat: i64, pos: Point<Pixels>, cx: &mut Context<Self>) -> AnyElement {
+        let Some(ch) = self.chats.iter().find(|c| c.id == chat) else { return div().into_any_element() };
+        let unread = ch.unread > 0 || ch.unread_mark;
+        let items = [
+            (if ch.muted { "Включить звук" } else { "Выключить звук" }, Cmd::Mute { chat, on: !ch.muted }),
+            (if ch.archived { "Вернуть из архива" } else { "В архив" }, Cmd::Archive { chat, on: !ch.archived }),
+            (
+                if unread { "Отметить прочитанным" } else { "Отметить непрочитанным" },
+                Cmd::MarkUnread { chat, on: !unread },
+            ),
+        ];
+        let rows: Vec<_> = items
+            .into_iter()
+            .enumerate()
+            .map(|(i, (label, cmd))| {
+                // Команда без `Clone`: кладём в ячейку и забираем по клику.
+                let cmd = std::cell::Cell::new(Some(cmd));
+                div()
+                    .id(("chat-item", i))
+                    .px_4()
+                    .py_2()
+                    .cursor_pointer()
+                    .text_color(c(theme::FG))
+                    .hover(|s| s.bg(c(theme::DIALOG_OVER)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(cmd) = cmd.take() {
+                            // «Прочитано» снимает и счётчик, и ручную пометку.
+                            if let Cmd::MarkUnread { chat, on: false } = cmd {
+                                let _ = this.tg.cmds.send(Cmd::MarkRead { chat });
+                                if let Some(ch) = this.chats.iter_mut().find(|c| c.id == chat) {
+                                    ch.unread = 0;
+                                }
+                            }
+                            let _ = this.tg.cmds.send(cmd);
+                        }
+                        this.chat_menu = None;
+                        cx.notify();
+                    }))
+                    .child(label)
+            })
+            .collect();
+        let panel = div()
+            .w(px(240.))
+            .py_1()
+            .rounded(px(theme::R_BOX))
+            .bg(c(theme::PANEL))
+            .border_1()
+            .border_color(c(0x2a2c33))
+            .overflow_hidden()
+            .children(rows);
+        let close = cx.listener(|this: &mut Self, _: &MouseDownEvent, _, cx| {
+            this.chat_menu = None;
+            cx.notify();
+        });
+        deferred(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .occlude()
+                .on_mouse_down(MouseButton::Left, close)
+                .child(div().absolute().left(pos.x).top(pos.y).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(panel)),
+        )
+        .with_priority(15)
+        .into_any_element()
     }
 
     fn check_top(&mut self, cx: &mut Context<Self>) {
@@ -1505,6 +1601,10 @@ impl Cielgram {
             .bg(if active { c(theme::DIALOG_ACTIVE) } else { c(theme::PANEL) })
             .hover(|s| s.bg(c(if active { theme::DIALOG_ACTIVE } else { theme::DIALOG_OVER })))
             .on_click(cx.listener(move |this, _, window, cx| this.open_chat(id, window, cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                this.chat_menu = Some((id, ev.position));
+                cx.notify();
+            }))
             .child(
                 div()
                     .size(px(44.))
@@ -1532,7 +1632,11 @@ impl Cielgram {
                         div()
                             .flex()
                             .justify_between()
-                            .child(div().truncate().text_color(c(theme::FG)).child(chat.name.clone()))
+                            .child(div().truncate().text_color(c(theme::FG)).child(if chat.muted {
+                                format!("{} 🔇", chat.name)
+                            } else {
+                                chat.name.clone()
+                            }))
                             .child(
                                 div()
                                     .text_xs()
@@ -1551,14 +1655,14 @@ impl Cielgram {
                                     .text_color(c(theme::DIALOG_TEXT))
                                     .child(if self.is_typing(chat.id) { "печатает…".to_string() } else { chat.last_text.replace('\n', " ") }),
                             )
-                            .children((chat.unread > 0).then(|| {
+                            .children((chat.unread > 0 || chat.unread_mark).then(|| {
                                 div()
                                     .px_2()
                                     .rounded_full()
-                                    .bg(c(theme::FG))
+                                    .bg(c(if chat.muted { theme::BADGE_MUTED } else { theme::FG }))
                                     .text_color(c(theme::OUT_FG))
                                     .text_xs()
-                                    .child(chat.unread.to_string())
+                                    .child(if chat.unread > 0 { chat.unread.to_string() } else { "•".to_string() })
                             })),
                     ),
             )
@@ -1585,9 +1689,15 @@ impl Cielgram {
         let chats: Vec<Chat> = self
             .chats
             .iter()
-            .filter(|ch| match self.folder.checked_sub(1).and_then(|i| self.folders.get(i)) {
-                Some(f) => f.contains(ch),
-                None => true,
+            .filter(|ch| {
+                if self.folder == ARCHIVE {
+                    return ch.archived;
+                }
+                !ch.archived
+                    && match self.folder.checked_sub(1).and_then(|i| self.folders.get(i)) {
+                        Some(f) => f.contains(ch),
+                        None => true,
+                    }
             })
             .filter(|ch| q.is_empty() || ch.name.to_lowercase().contains(&q))
             .cloned()
@@ -1615,11 +1725,15 @@ impl Cielgram {
                     .bg(c(0x1e1f22))
                     .child(Input::new(&self.search).appearance(false).bordered(false)),
             )
-            .children((!self.folders.is_empty()).then(|| {
+            .children((!self.folders.is_empty() || self.chats.iter().any(|c| c.archived)).then(|| {
                 let mut tabs = div().id("folders").px_3().pb_2().flex().gap_1().overflow_x_scroll();
                 let mut names = vec!["Все".to_string()];
                 names.extend(self.folders.iter().map(|f| f.title.clone()));
-                for (i, name) in names.into_iter().enumerate() {
+                let mut entries: Vec<(usize, String)> = names.into_iter().enumerate().collect();
+                if self.chats.iter().any(|c| c.archived) {
+                    entries.push((ARCHIVE, "Архив".to_string()));
+                }
+                for (i, name) in entries {
                     let active = self.folder == i;
                     tabs = tabs.child(
                         div()
@@ -1867,8 +1981,9 @@ impl Cielgram {
 
         let menu = self.menu.map(|(id, pos)| self.menu_view(id, pos, cx));
         let settings = self.settings_open.then(|| self.settings_view(cx));
+        let chat_menu = self.chat_menu.map(|(chat, pos)| self.chat_menu_view(chat, pos, cx));
         let forward = self.forwarding.map(|(from, id)| self.forward_view(from, id, cx));
-        div().size_full().relative().flex().gap_2().p_2().child(sidebar).child(pane).children(menu).children(settings).children(forward)
+        div().size_full().relative().flex().gap_2().p_2().child(sidebar).child(pane).children(menu).children(settings).children(forward).children(chat_menu)
     }
 }
 
