@@ -7,6 +7,7 @@ mod tg;
 mod tray;
 mod theme;
 mod ui;
+mod video;
 
 use gpui_kit::*;
 

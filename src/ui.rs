@@ -13,6 +13,7 @@ use gpui_kit::{
 
 use crate::{
     audio,
+    video,
     model::{
         Chat, ChatInfo, Cmd, Drafts, Event, Folder, MediaKind, Msg, Phase, Span, SpanKind, fit_box, fmt_date, fmt_duration,
         fmt_size, fmt_time,
@@ -34,6 +35,20 @@ fn open_path(path: &std::path::Path) {
     let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
 }
 
+/// Копирует файл из кэша в «Загрузки», не перезаписывая то, что там уже есть.
+fn save_to_downloads(path: &std::path::Path) -> std::io::Result<()> {
+    let dir = std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("Downloads")).unwrap_or_else(|| PathBuf::from("."));
+    std::fs::create_dir_all(&dir)?;
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("mp4");
+    let mut to = dir.join(format!("video.{ext}"));
+    let mut n = 1;
+    while to.exists() {
+        to = dir.join(format!("video ({n}).{ext}"));
+        n += 1;
+    }
+    std::fs::copy(path, to).map(|_| ())
+}
+
 pub struct Cielgram {
     kept: crate::kept::Kept,
     /// Что удалили сами из этого окна: такое не сохраняется.
@@ -52,6 +67,13 @@ pub struct Cielgram {
     audio: audio::Player,
     /// Идёт таймер, двигающий полосу проигрывания.
     audio_ticking: bool,
+    /// Окно просмотра видео.
+    video: Option<video::Viewer>,
+    video_focus: FocusHandle,
+    /// Видео, по которому кликнули последним и которое ещё скачивается.
+    video_wanted: Option<audio::Key>,
+    /// Растёт с каждым запуском декодеров: по нему отсеиваются устаревшие таймеры.
+    video_run: u64,
     /// Чаты, в которых уже пришла свежая история (можно подгружать старую).
     ready: std::collections::HashSet<i64>,
     exhausted: std::collections::HashSet<i64>,
@@ -207,6 +229,10 @@ impl Cielgram {
             media: Rc::new(RefCell::new(MediaState::default())),
             audio: Default::default(),
             audio_ticking: false,
+            video: None,
+            video_focus: cx.focus_handle(),
+            video_wanted: None,
+            video_run: 0,
             ready: Default::default(),
             exhausted: Default::default(),
             older_pending: None,
@@ -321,7 +347,9 @@ impl Cielgram {
                 // Голосовые и аудио не открываем внешним плеером: они играют в окне.
                 if self.audio.is_wanted((chat, id)) {
                     self.play_file((chat, id), path, cx);
-                } else if !self.is_audio((chat, id)) {
+                } else if self.video_wanted == Some((chat, id)) {
+                    self.open_video((chat, id), path, window, cx);
+                } else if !self.is_audio((chat, id)) && !self.is_video((chat, id)) {
                     open_path(&path);
                 }
                 if self.selected == Some(chat) {
@@ -1021,10 +1049,14 @@ impl Cielgram {
         cx.notify();
     }
 
-    fn media_click(&mut self, chat: i64, id: i32, cx: &mut Context<Self>) {
+    fn media_click(&mut self, chat: i64, id: i32, window: &mut Window, cx: &mut Context<Self>) {
         let key = (chat, id);
         if self.is_audio(key) {
             self.audio_click(key, cx);
+            return;
+        }
+        if self.is_video(key) {
+            self.video_click(key, window, cx);
             return;
         }
         let target = {
@@ -1056,6 +1088,124 @@ impl Cielgram {
 
     fn is_audio(&self, key: audio::Key) -> bool {
         self.media_info(key).is_some_and(|mi| matches!(mi.kind, MediaKind::Voice | MediaKind::Audio))
+    }
+
+    fn is_video(&self, key: audio::Key) -> bool {
+        self.media_info(key).is_some_and(|mi| mi.kind == MediaKind::Video)
+    }
+
+    /// Клик по видео: скачать (если нужно) и открыть окно просмотра.
+    fn video_click(&mut self, key: audio::Key, window: &mut Window, cx: &mut Context<Self>) {
+        let (busy, path) = {
+            let st = self.media.borrow();
+            (st.busy.contains(&key), st.done.get(&key).filter(|p| p.exists()).cloned())
+        };
+        self.video_wanted = Some(key);
+        match path {
+            _ if busy => {}
+            Some(p) => self.open_video(key, p, window, cx),
+            None => {
+                self.media.borrow_mut().busy.insert(key);
+                let _ = self.tg.cmds.send(Cmd::Download { chat: key.0, id: key.1 });
+                self.refresh_list(false, false, cx);
+            }
+        }
+    }
+
+    fn open_video(&mut self, key: audio::Key, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_video(cx);
+        self.audio.stop();
+        self.sync_audio(cx);
+        let total = self.media_info(key).map_or(0, |mi| mi.duration.max(0) as u64);
+        self.video = Some(video::Viewer::new(path, std::time::Duration::from_secs(total)));
+        window.focus(&self.video_focus, cx);
+        self.play_video(std::time::Duration::ZERO, cx);
+    }
+
+    fn close_video(&mut self, cx: &mut Context<Self>) {
+        self.video_wanted = None;
+        if let Some(image) = self.video.take().and_then(|mut v| v.take_image()) {
+            cx.drop_image(image, None);
+        }
+        cx.notify();
+    }
+
+    /// Запускает декодеры с позиции `from` и таймер кадров.
+    fn play_video(&mut self, from: std::time::Duration, cx: &mut Context<Self>) {
+        let Some(v) = &mut self.video else { return };
+        self.video_run += 1;
+        let run = self.video_run;
+        v.rewind(from);
+        v.generation = run;
+        let path = v.path.clone();
+        cx.spawn(async move |this, cx| {
+            let file = path.clone();
+            let session = cx.background_executor().spawn(async move { video::open(&file, from) }).await;
+            let started = this.update(cx, |this, cx| {
+                let Some(v) = this.video.as_mut().filter(|v| v.generation == run) else { return false };
+                match session {
+                    Ok(s) => {
+                        v.start(s);
+                        true
+                    }
+                    // Не смогли декодировать сами (редкий кодек): отдаём системному плееру.
+                    Err(_) => {
+                        this.close_video(cx);
+                        open_path(&path);
+                        false
+                    }
+                }
+            });
+            if !started.unwrap_or(false) {
+                return;
+            }
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(10)).await;
+                let more = this.update(cx, |this, cx| {
+                    let Some(v) = this.video.as_mut().filter(|v| v.generation == run) else { return false };
+                    if let Some(old) = v.tick() {
+                        cx.drop_image(old, None);
+                        cx.notify();
+                    }
+                    if v.finished() {
+                        cx.notify();
+                    }
+                    !v.finished()
+                });
+                if !more.unwrap_or(false) {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn video_action(&mut self, action: video::Action, cx: &mut Context<Self>) {
+        let Some(v) = &mut self.video else { return };
+        match action {
+            video::Action::Close => self.close_video(cx),
+            video::Action::Toggle if v.finished() => self.play_video(std::time::Duration::ZERO, cx),
+            video::Action::Toggle => v.toggle(),
+            video::Action::Seek(part) => {
+                let to = v.total.mul_f32(part);
+                self.play_video(to, cx);
+            }
+            video::Action::Save => {
+                if !v.saved {
+                    match save_to_downloads(&v.path) {
+                        Ok(()) => v.saved = true,
+                        Err(e) => self.error = Some(format!("Не удалось сохранить: {e}")),
+                    }
+                }
+            }
+            video::Action::External => {
+                let path = v.path.clone();
+                self.close_video(cx);
+                open_path(&path);
+            }
+        }
+        cx.notify();
     }
 
     /// Клик по голосовому: пауза или продолжение, иначе скачать (если нужно) и включить.
@@ -1833,8 +1983,10 @@ fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<
     let key = (m.chat_id, m.id);
     let (chat, id) = key;
     let w = weak.clone();
-    let click = move |_: &MouseDownEvent, _: &mut Window, cx: &mut App| {
-        w.update(cx, |this, cx| this.media_click(chat, id, cx)).ok();
+    let click = move |_: &MouseDownEvent, window: &mut Window, cx: &mut App| {
+        // Иначе клик заберёт фокус себе, и Esc в окне видео не сработает.
+        window.prevent_default();
+        w.update(cx, |this, cx| this.media_click(chat, id, window, cx)).ok();
     };
     let tint = hsla(0., 0., 0.5, 0.15);
     Some(match mi.kind {
@@ -1889,11 +2041,17 @@ fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<
             };
             audio::card(id, title, note, state, click)
         }
-        kind => {
-            let (icon, title) = match kind {
-                MediaKind::Video => ("🎬", "Видео".to_string()),
-                _ => ("📄", if mi.label.is_empty() { "Файл".into() } else { mi.label.clone() }),
-            };
+        MediaKind::Video => {
+            let mut note = if mi.duration > 0 { fmt_duration(mi.duration) } else { "Видео".to_string() };
+            if st.busy.contains(&key) {
+                note.push_str(" · загрузка…");
+            } else if !st.done.contains_key(&key) && mi.size > 0 {
+                note = format!("{note} · {}", fmt_size(mi.size));
+            }
+            video::thumb(id, fit_box(mi.w, mi.h), st.previews.get(&key).cloned(), note, click)
+        }
+        MediaKind::File => {
+            let (icon, title) = ("📄", if mi.label.is_empty() { "Файл".into() } else { mi.label.clone() });
             let mut sub = Vec::new();
             if mi.duration > 0 {
                 sub.push(fmt_duration(mi.duration));
@@ -2064,10 +2222,17 @@ impl Render for Cielgram {
             }
             Phase::Ready { .. } => self.main_view(cx),
         };
-        div().size_full().bg(c(theme::BACKDROP)).text_color(c(theme::FG)).child(body.with_animation(
+        let viewer = self.video.as_ref().map(|v| {
+            let this = cx.entity().downgrade();
+            video::overlay(v, &self.video_focus, move |action, _, cx| {
+                this.update(cx, |this, cx| this.video_action(action, cx)).ok();
+            })
+        });
+        div().relative().size_full().bg(c(theme::BACKDROP)).text_color(c(theme::FG)).child(body.with_animation(
             ("screen", self.screen_gen),
             Animation::new(theme::SLIDE).with_easing(theme::ease_out_cubic),
             |el, t| el.opacity(t),
         ))
+        .children(viewer)
     }
 }

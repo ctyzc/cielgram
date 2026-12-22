@@ -187,6 +187,12 @@ impl Previews {
     fn want(&self, client: &Client, tx: &Tx, chat: i64, m: &grammers_client::message::Message) {
         use grammers_client::media::Media;
         let Some(media) = m.media() else { return };
+        if let Media::Document(d) = &media {
+            if media_info(m).is_some_and(|i| i.kind == MediaKind::Video) {
+                self.want_thumb(client, tx, chat, m.id(), d);
+            }
+            return;
+        }
         let ext = match &media {
             Media::Photo(p) if p.size().unwrap_or(0) < 12 * 1024 * 1024 => "jpg",
             Media::Sticker(s) if s.document.mime_type() == Some("image/webp") => "webp",
@@ -209,6 +215,41 @@ impl Previews {
             let Ok(_permit) = gate.acquire().await else { return };
             let part = path.with_extension("part");
             if client.download_media(&media, &part).await.is_ok() && std::fs::rename(&part, &path).is_ok() {
+                let _ = tx.send(Event::MediaReady { chat, id, path }).await;
+            }
+        });
+    }
+}
+
+impl Previews {
+    /// Миниатюра видео: самая крупная из тех, что Telegram прислал вместе с файлом.
+    fn want_thumb(&self, client: &Client, tx: &Tx, chat: i64, id: i32, d: &grammers_client::media::Document) {
+        use grammers_client::media::PhotoSize as S;
+        let Some(size) = d
+            .thumbs()
+            .into_iter()
+            .filter(|s| matches!(s, S::Size(_) | S::Progressive(_) | S::Cached(_)))
+            .max_by_key(|s| s.size())
+        else {
+            return;
+        };
+        // Своё имя, чтобы не столкнуться с самим видео и его недокачанным файлом.
+        let path = self.dir.join(format!("{chat}_{id}_thumb.jpg"));
+        if path.exists() {
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let _ = tx.send(Event::MediaReady { chat, id, path }).await;
+            });
+            return;
+        }
+        if !self.asked.lock().map(|mut a| a.insert((chat, id))).unwrap_or(false) {
+            return;
+        }
+        let (client, tx, gate) = (client.clone(), tx.clone(), Arc::clone(&self.gate));
+        tokio::spawn(async move {
+            let Ok(_permit) = gate.acquire().await else { return };
+            let part = path.with_extension("part");
+            if client.download_media(&size, &part).await.is_ok() && std::fs::rename(&part, &path).is_ok() {
                 let _ = tx.send(Event::MediaReady { chat, id, path }).await;
             }
         });
@@ -807,6 +848,27 @@ async fn handle_cmd(
                 Some((_, l)) if !l.is_empty() => format!("{}.{ext}", safe_name(&l)),
                 _ => format!("file_{id}.{ext}"),
             };
+            // Видео тоже играет в окне. Качаем отдельной задачей: большой файл не должен задерживать остальное.
+            if let (Some(MediaKind::Video), Some(cache)) = (info.as_ref().map(|i| i.kind), previews()) {
+                let label = info.as_ref().map(|i| i.label.as_str()).unwrap_or("");
+                let path = cache.dir.join(format!("{chat}_{id}.{}", crate::video::cache_ext(label, &mime)));
+                let (client, tx) = (client.clone(), tx.clone());
+                tokio::spawn(async move {
+                    if !path.exists() {
+                        let part = path.with_extension("part");
+                        let done = match client.download_media(&media, &part).await {
+                            Ok(()) => std::fs::rename(&part, &path).map_err(anyhow::Error::from),
+                            Err(e) => Err(anyhow::Error::from(e)),
+                        };
+                        if let Err(e) = done {
+                            let _ = tx.send(Event::Error(format!("{e}"))).await;
+                            return;
+                        }
+                    }
+                    let _ = tx.send(Event::Downloaded { chat, id, path }).await;
+                });
+                return Ok(());
+            }
             // Голосовые играют в окне и в «Загрузках» не нужны: кладём во временный кэш превью.
             if let (Some(MediaKind::Voice), Some(cache)) = (info.as_ref().map(|i| i.kind), previews()) {
                 let path = cache.dir.join(format!("{chat}_{id}.{ext}"));
@@ -1012,10 +1074,17 @@ fn demo_media(i: i32) -> Option<MediaInfo> {
         10 => mk(MediaKind::Voice, "", 48_000, 0, 0, 12, false),
         11 => mk(MediaKind::Photo, "", 240_000, 1280, 960, 0, false),
         13 => mk(MediaKind::Sticker, "😂", 0, 0, 0, 0, true),
-        14 => mk(MediaKind::Video, "", 5_400_000, 1280, 720, 34, false),
+        14 => mk(MediaKind::Video, "", 48_000, 320, 240, 4, false),
         16 => mk(MediaKind::Audio, "Демо — тон 440 Гц", 96_000, 0, 0, 8, false),
         _ => None,
     }
+}
+
+/// Маленький ролик для демо-режима, вшитый в программу.
+fn demo_video() -> Option<PathBuf> {
+    let path = std::env::temp_dir().join("ciel-demo-video.mp4");
+    std::fs::write(&path, include_bytes!("../../assets/demo.mp4")).ok()?;
+    Some(path)
 }
 
 /// Демо без аккаунта: фальшивые чаты, чтобы проверить окно (CIEL_DEMO=1).
@@ -1109,6 +1178,12 @@ pub fn demo() -> Handle {
                             last.reply_to = Some(5);
                         }
                         let _ = ev_tx.send(Event::History { chat: id, msgs, older: false }).await;
+                        if let Some(video) = demo_video() {
+                            let path = video.with_extension("png");
+                            if crate::video::poster(&video, &path).is_ok() {
+                                let _ = ev_tx.send(Event::MediaReady { chat: id, id: 14, path }).await;
+                            }
+                        }
                         let pinned = Msg { id: 5, chat_id: id, outgoing: false, sender: String::new(), text: "Закреплённое сообщение: правила чата".into(), date: now, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new() };
                         let _ = ev_tx.send(Event::Pinned { chat: id, msg: Some(pinned) }).await;
                         if std::env::var_os("CIEL_DEMO_MENU").is_none() {
@@ -1116,6 +1191,11 @@ pub fn demo() -> Handle {
                         }
                     }
                     Cmd::Download { chat, id } => {
+                        if demo_media(id).is_some_and(|m| m.kind == MediaKind::Video) {
+                            if let Some(path) = demo_video() {
+                                let _ = ev_tx.send(Event::Downloaded { chat, id, path }).await;
+                            }
+                        }
                         // Голосовое и аудио в демо — настоящий Ogg/Opus, чтобы проверить плеер.
                         if let Some(mi) = demo_media(id).filter(|m| matches!(m.kind, MediaKind::Voice | MediaKind::Audio)) {
                             let path = std::env::temp_dir().join(format!("ciel-demo-{id}.ogg"));

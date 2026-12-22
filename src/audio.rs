@@ -75,6 +75,12 @@ impl Player {
         Ok(())
     }
 
+    /// Замолкает совсем (например, открыли видео).
+    pub fn stop(&mut self) {
+        self.current = None;
+        self.wanted = None;
+    }
+
     /// Останавливает проигрывание этого сообщения (например, его удалили).
     pub fn forget(&mut self, key: Key) {
         if self.wanted == Some(key) {
