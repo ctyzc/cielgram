@@ -85,6 +85,7 @@ pub struct Cielgram {
     info_open: bool,
     info: HashMap<i64, ChatInfo>,
     settings_open: bool,
+    updates: Entity<crate::update_view::Updates>,
     media: Rc<RefCell<MediaState>>,
     audio: audio::Player,
     /// Идёт таймер, двигающий полосу проигрывания.
@@ -269,6 +270,7 @@ impl Cielgram {
             info_open: false,
             info: HashMap::new(),
             settings_open: std::env::var_os("CIEL_DEMO_SETTINGS").is_some(),
+            updates: cx.new(crate::update_view::Updates::new),
             media: Rc::new(RefCell::new(MediaState::default())),
             audio: Default::default(),
             audio_ticking: false,
@@ -1197,6 +1199,11 @@ impl Cielgram {
                 )
                 .children(self.proxy_note.clone().map(|n| div().text_xs().text_color(c(theme::SUB)).child(n))),
         );
+        let card = card
+            .child(toggle(self, "set-updates", "Проверять обновления", "Раз в сутки спрашивает GitHub о новой версии, ставит только после нажатия", crate::settings::check_updates(), cx, crate::settings::set_check_updates))
+            .child(div().flex().px_3().pt_2().child(self.pill("check-updates", &format!("Проверить сейчас (версия {})", crate::update::CURRENT), cx, |this, _, cx| {
+                this.updates.update(cx, |u, cx| u.check(true, cx));
+            })));
         deferred(
             div()
                 .absolute()
@@ -1212,7 +1219,7 @@ impl Cielgram {
                     this.settings_open = false;
                     cx.notify();
                 }))
-                .child(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(card)),
+                .child(div().max_h_full().min_h_0().flex().flex_col().py_2().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(card.id("settings-card").min_h_0().overflow_y_scroll())),
         )
         .with_priority(20)
         .into_any_element()
@@ -2910,5 +2917,6 @@ impl Render for Cielgram {
         .children(viewer)
         .children(proxy_button)
         .children(settings)
+        .child(self.updates.clone())
     }
 }

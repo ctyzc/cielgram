@@ -43,8 +43,10 @@
 
 ## Install
 
-1. Download the latest zip from **[Releases](https://github.com/ctyzc/cielgram/releases/latest)** and unpack it anywhere.
-2. Run `cielgram.exe` and sign in with your phone number.
+1. From **[Releases](https://github.com/ctyzc/cielgram/releases/latest)**, download `cielgram-setup-vX.Y.Z.exe` and run it (no administrator rights needed), or take the zip and unpack it anywhere.
+2. Start cielgram and sign in with your phone number.
+
+The installed copy offers new versions from inside the app. The installer is not code-signed, so Windows SmartScreen may warn about it.
 
 If your copy has no built-in keys (for example, a build from source), the first screen asks for your own `api_id` and `api_hash`: get them at <https://my.telegram.org> (API development tools) and paste them in. They are saved on your computer only, in `%APPDATA%\cielgram-rs\config.txt`:
 
@@ -91,7 +93,7 @@ Pick a task from [docs/TASKS.md](docs/TASKS.md): each one says what to do, where
 
 **Что уже есть:** вход по номеру, коду и облачному паролю; список чатов с папками и поиском; подгрузка истории при прокрутке; отправка, ответ, правка, удаление; реакции; закреплённые; «печатает»; отметки о прочтении; форматирование текста и ссылки; фото, альбомы, стикеры и файлы; голосовые, аудио и видео играют в окне; прогресс скачивания с отменой; карточки ссылок; @упоминания и #хэштеги; пересылка, черновики, без звука, архив, непрочитанное; режим призрака и сохранение удалённых и изменённых (выключены по умолчанию); панель эмодзи; отправка файлов кнопкой 📎, перетаскиванием и Ctrl+V; поиск по чату; профили и участники; значок в трее, уведомления, настройки; кэш для мгновенного старта.
 
-**Установка:** скачайте zip на странице [Releases](https://github.com/ctyzc/cielgram/releases/latest), распакуйте и запустите `cielgram.exe`. Если в вашей сборке нет вшитых ключей (например, при сборке из исходников), первый экран попросит ваши `api_id` и `api_hash`: получите их на <https://my.telegram.org> (API development tools) и вставьте. Они сохранятся только на вашем компьютере, в `%APPDATA%\cielgram-rs\config.txt`. Не публикуйте эти значения.
+**Установка:** скачайте на странице [Releases](https://github.com/ctyzc/cielgram/releases/latest) установщик `cielgram-setup-vX.Y.Z.exe` (права администратора не нужны; установленная копия сама предлагает обновления) или zip, который можно распаковать куда угодно. Если в вашей сборке нет вшитых ключей (например, при сборке из исходников), первый экран попросит ваши `api_id` и `api_hash`: получите их на <https://my.telegram.org> (API development tools) и вставьте. Они сохранятся только на вашем компьютере, в `%APPDATA%\cielgram-rs\config.txt`. Не публикуйте эти значения.
 
 **Сборка:** `cargo run --release` (нужны Rust и Visual Studio Build Tools). Демо без аккаунта: переменная `CIEL_DEMO=1`.
 

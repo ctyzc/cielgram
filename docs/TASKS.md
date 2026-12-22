@@ -28,7 +28,7 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) first: it explains the `Cmd` / `Event` r
 | 18 | Download progress and cancel ✅ | M | yes |
 | 19 | AyuGram-style features: keep deleted and edited messages ✅ | M | yes |
 | 20 | Ghost mode (no read marks, no typing) ✅ | S | yes |
-| 21 | Windows installer and auto-update | L | no |
+| 21 | Windows installer and auto-update ✅ | L | no |
 | 22 | Tests for `tg` helpers (entities, media info) | S | no |
 
 ---

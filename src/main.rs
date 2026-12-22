@@ -13,6 +13,8 @@ mod tg;
 mod tray;
 mod theme;
 mod ui;
+mod update;
+mod update_view;
 mod video;
 mod vp9;
 

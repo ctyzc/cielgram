@@ -10,6 +10,7 @@ static CLOSE_TO_TRAY: AtomicBool = AtomicBool::new(false);
 static GHOST: AtomicBool = AtomicBool::new(false);
 static KEEP_DELETED: AtomicBool = AtomicBool::new(false);
 static PROXY: Mutex<String> = Mutex::new(String::new());
+static CHECK_UPDATES: AtomicBool = AtomicBool::new(true);
 static FILE: OnceLock<PathBuf> = OnceLock::new();
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -26,6 +27,8 @@ struct Stored {
     keep_deleted: bool,
     #[serde(default)]
     proxy: String,
+    #[serde(default = "yes")]
+    check_updates: bool,
 }
 
 fn yes() -> bool {
@@ -41,13 +44,14 @@ pub fn load(dir: &Path) {
         GHOST.store(s.ghost, Ordering::Relaxed);
         KEEP_DELETED.store(s.keep_deleted, Ordering::Relaxed);
         set_proxy(s.proxy);
+        CHECK_UPDATES.store(s.check_updates, Ordering::Relaxed);
     }
     let _ = FILE.set(file);
 }
 
 pub fn save() {
     let Some(file) = FILE.get() else { return };
-    let s = Stored { notify: notify(), flash: flash(), close_to_tray: close_to_tray(), ghost: ghost(), keep_deleted: keep_deleted(), proxy: proxy() };
+    let s = Stored { notify: notify(), flash: flash(), close_to_tray: close_to_tray(), ghost: ghost(), keep_deleted: keep_deleted(), proxy: proxy(), check_updates: check_updates() };
     if let Ok(bytes) = serde_json::to_vec_pretty(&s) {
         if let Some(parent) = file.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -118,6 +122,12 @@ pub fn keep_deleted() -> bool {
 }
 pub fn set_keep_deleted(v: bool) {
     KEEP_DELETED.store(v, Ordering::Relaxed);
+}
+pub fn check_updates() -> bool {
+    CHECK_UPDATES.load(Ordering::Relaxed)
+}
+pub fn set_check_updates(v: bool) {
+    CHECK_UPDATES.store(v, Ordering::Relaxed);
 }
 pub fn notify() -> bool {
     NOTIFY.load(Ordering::Relaxed)

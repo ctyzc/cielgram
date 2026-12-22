@@ -3,6 +3,7 @@ target-*/
 *.session*
 /data/
 config.txt
+/installer/out/
 .env
 *.part
 shot_*.png

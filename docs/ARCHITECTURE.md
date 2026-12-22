@@ -9,6 +9,8 @@ src/
   tray.rs       hidden Win32 window: tray icon, balloon notifications, tray menu
   audio.rs      voice and audio player: decoding (Ogg/Opus and rodio formats), playback state, the bubble card
   emoji.rs      emoji panel
+  update.rs     new release check, verified installer download (installer/cielgram.iss builds it)
+  update_view.rs  the update card
   kept.rs       deleted and edited messages saved on disk
   video.rs      video thumbnails and in-window playback (Windows Media Foundation)
   tg/download.rs  attachment download with progress and cancel

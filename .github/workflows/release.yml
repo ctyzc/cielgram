@@ -9,6 +9,13 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      # The app compares its own version with the release tag, so they must match.
+      - name: Check the version
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(\d+\.\d+\.\d+)"').Matches[0].Groups[1].Value
+          if ("v$v" -ne $env:GITHUB_REF_NAME) { throw "tag $env:GITHUB_REF_NAME does not match version $v in Cargo.toml" }
+          "VERSION=$v" >> $env:GITHUB_ENV
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build
@@ -23,8 +30,22 @@ jobs:
           Copy-Item target/release/cielgram.exe dist/
           Copy-Item README.md, LICENSE dist/
           Compress-Archive -Path dist/* -DestinationPath "cielgram-${{ github.ref_name }}-windows-x64.zip"
+      - name: Installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y }
+          & $iscc "/DVersion=$env:VERSION" installer\cielgram.iss
+          if ($LASTEXITCODE) { throw "ISCC failed" }
+          $name = "cielgram-setup-v$env:VERSION.exe"
+          $hash = (Get-FileHash "installer\out\$name" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name" | Set-Content "installer\out\$name.sha256" -Encoding ascii
       - name: Publish
         uses: softprops/action-gh-release@v2
         with:
-          files: cielgram-*.zip
+          files: |
+            cielgram-*.zip
+            installer/out/cielgram-setup-*.exe
+            installer/out/cielgram-setup-*.exe.sha256
+          fail_on_unmatched_files: true
           generate_release_notes: true

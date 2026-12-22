@@ -1,8 +1,8 @@
 # Releasing / Выпуск релизов
 
-Releases are built by GitHub Actions ([`release.yml`](../.github/workflows/release.yml)) when a version tag is pushed. Users download the zip from the **Releases** page and run `cielgram.exe`.
+Releases are built by GitHub Actions ([`release.yml`](../.github/workflows/release.yml)) when a version tag is pushed. Users download `cielgram-setup-vX.Y.Z.exe` (installer) or the zip (portable) from the **Releases** page.
 
-Релизы собирает GitHub Actions по метке версии. Пользователь скачивает zip на странице **Releases**, запускает `cielgram.exe`.
+Релизы собирает GitHub Actions по метке версии. Пользователь скачивает со страницы **Releases** установщик или zip.
 
 ## One-time setup / Один раз
 
@@ -20,7 +20,15 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-The workflow builds on `windows-latest`, creates `cielgram-v0.1.0-windows-x64.zip` and attaches it to a new release with generated notes. Check that the zip starts, then edit the notes if you like.
+The tag must match the version in `Cargo.toml`. The workflow builds on `windows-latest` and attaches three files to a new release: `cielgram-v0.1.0-windows-x64.zip`, `cielgram-setup-v0.1.0.exe` and `cielgram-setup-v0.1.0.exe.sha256`. Check that the zip and the installer start, then edit the notes if you like.
+
+## In-app update / Обновление из программы
+
+An installed copy asks GitHub for the latest release once a day (it can be turned off in Settings). If it is newer and has both the installer and its `.sha256`, the app offers it, and after a click downloads it, checks the SHA-256 and runs it. A portable copy only gets a link to the release page. Drafts and pre-releases are not offered.
+
+The checksum catches a broken or swapped download. It does not protect against someone who can publish releases in this repository; the files are not code-signed, so Windows SmartScreen may warn about a manually downloaded installer.
+
+Testing without GitHub (debug builds only): `CIEL_UPDATE_URL=http://127.0.0.1:8000`, serving `/latest` (the API JSON) and `/download/vX.Y.Z/<file>`.
 
 ## Local build with keys / Локальная сборка с ключами
 
