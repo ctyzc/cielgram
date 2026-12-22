@@ -394,9 +394,9 @@ async fn run(
         .send(Event::Phase(Phase::Ready { me: me.full_name() }))
         .await;
 
-    let mut refs: HashMap<i64, PeerRef> = HashMap::new();
+    let refs: Refs = Default::default();
     let mut avatars = Avatars::new(&dir);
-    send_dialogs(&client, &tx, &mut refs, &mut avatars).await?;
+    send_dialogs(&client, &tx, &refs, &mut avatars).await?;
     if let Ok(f) = load_folders(&client).await {
         let _ = tx.send(Event::Folders(f)).await;
     }
@@ -406,17 +406,43 @@ async fn run(
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
+    // Полное перечитывание списка чатов дорогое (и Telegram за частые запросы заставляет ждать),
+    // поэтому оно идёт в отдельной задаче и только когда без него не обойтись.
+    let stale = Arc::new(tokio::sync::Notify::new());
+    {
+        let (client, tx, refs, stale) = (client.clone(), tx.clone(), refs.clone(), stale.clone());
+        tokio::spawn(async move {
+            loop {
+                stale.notified().await;
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                if let Err(e) = send_dialogs(&client, &tx, &refs, &mut avatars).await {
+                    let _ = tx.send(Event::Error(format!("{e}"))).await;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+            }
+        });
+    }
+    // Команды не должны ждать друг друга: долгая загрузка не задерживает отправку.
+    // Тексты и файлы идут своими очередями, чтобы сохранять порядок отправки.
+    let texts = lane(&client, &tx, &refs);
+    let files = lane(&client, &tx, &refs);
+
     loop {
         tokio::select! {
             upd = stream.next() => {
                 match upd {
                     Ok(Update::NewMessage(m)) => {
-                        if let (Some(p), Some(peer)) = (previews(), m.peer_ref().await.ok().flatten()) {
-                            p.want(&client, &tx, peer.id.bot_api_dialog_id_unchecked(), &m);
+                        if let Some(peer) = m.peer_ref().await.ok().flatten() {
+                            let id = peer.id.bot_api_dialog_id_unchecked();
+                            if let Some(p) = previews() {
+                                p.want(&client, &tx, id, &m);
+                            }
+                            // Чата ещё нет в списке: перечитаем список.
+                            if refs.lock().map(|mut r| r.insert(id, peer).is_none()).unwrap_or(false) {
+                                stale.notify_one();
+                            }
                         }
                         let _ = tx.send(Event::New(to_msg(&m))).await;
-                        // Порядок и счётчики в списке чатов проще перечитать целиком.
-                        send_dialogs(&client, &tx, &mut refs, &mut avatars).await?;
                     }
                     Ok(Update::MessageEdited(m)) => {
                         let _ = tx.send(Event::Edited(to_msg(&m))).await;
@@ -438,11 +464,55 @@ async fn run(
             }
             cmd = cmds.recv() => {
                 let Some(cmd) = cmd else { return Ok(()) };
-                if let Err(e) = handle_cmd(&client, &tx, &mut refs, cmd).await {
-                    let _ = tx.send(Event::Error(format!("{e}"))).await;
+                match cmd {
+                    Cmd::Send { .. } => { let _ = texts.send(cmd); }
+                    Cmd::SendFile { .. } => { let _ = files.send(cmd); }
+                    cmd => {
+                        let (client, tx, refs) = (client.clone(), tx.clone(), refs.clone());
+                        tokio::spawn(async move { run_cmd(&client, &tx, &refs, cmd).await });
+                    }
                 }
             }
         }
+    }
+}
+
+/// Адреса чатов, общие для всех задач.
+type Refs = Arc<std::sync::Mutex<HashMap<i64, PeerRef>>>;
+
+/// Очередь команд, выполняемых строго по порядку.
+fn lane(client: &Client, tx: &Tx, refs: &Refs) -> mpsc::UnboundedSender<Cmd> {
+    let (send, mut recv) = mpsc::unbounded_channel::<Cmd>();
+    let (client, tx, refs) = (client.clone(), tx.clone(), refs.clone());
+    tokio::spawn(async move {
+        while let Some(cmd) = recv.recv().await {
+            run_cmd(&client, &tx, &refs, cmd).await;
+        }
+    });
+    send
+}
+
+async fn run_cmd(client: &Client, tx: &Tx, refs: &Refs, cmd: Cmd) {
+    let mut known = refs.lock().map(|r| r.clone()).unwrap_or_default();
+    let name = format!("{cmd:?}");
+    let name = name.split([' ', '(', '{']).next().unwrap_or_default().to_string();
+    let started = std::time::Instant::now();
+    if let Err(e) = handle_cmd(client, tx, &mut known, cmd).await {
+        let _ = tx.send(Event::Error(format!("{e}"))).await;
+    }
+    log_slow(&name, started.elapsed());
+}
+
+/// Долгие запросы пишутся в `slow.log`: только название команды и время, без содержимого.
+fn log_slow(what: &str, took: std::time::Duration) {
+    use std::io::Write as _;
+    if took.as_secs() < 2 {
+        return;
+    }
+    let Some(dir) = DATA.get() else { return };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("slow.log")) {
+        let _ = writeln!(f, "{now} {what} {:.1}s", took.as_secs_f32());
     }
 }
 
@@ -534,14 +604,17 @@ impl Avatars {
 async fn send_dialogs(
     client: &Client,
     tx: &Tx,
-    refs: &mut HashMap<i64, PeerRef>,
+    refs: &Refs,
     avatars: &mut Avatars,
 ) -> anyhow::Result<()> {
+    let started = std::time::Instant::now();
     let mut it = client.iter_dialogs().limit(100);
     let mut chats = Vec::new();
     while let Some(d) = it.next().await? {
         let id = d.peer_id().bot_api_dialog_id_unchecked();
-        refs.insert(id, d.peer_ref());
+        if let Ok(mut r) = refs.lock() {
+            r.insert(id, d.peer_ref());
+        }
         avatars.want(client, tx, id, d.peer());
         let (unread, read_outbox) = match &d.raw {
             grammers_client::tl::enums::Dialog::Dialog(x) => (x.unread_count, x.read_outbox_max_id),
@@ -554,8 +627,10 @@ async fn send_dialogs(
             grammers_client::peer::Peer::Channel(_) => ChatKind::Channel,
             _ => ChatKind::Group,
         };
+        let pinned = matches!(&d.raw, grammers_client::tl::enums::Dialog::Dialog(x) if x.pinned);
         chats.push(Chat {
             id,
+            pinned,
             name: name_of(d.peer()),
             last_text: d.last_message.as_ref().map(|m| m.text().to_string()).unwrap_or_default(),
             last_date: d.last_message.as_ref().map(|m| m.date().as_second()).unwrap_or(0),
@@ -569,6 +644,7 @@ async fn send_dialogs(
         save_json(&d.join("chats.json"), &chats);
     }
     let _ = tx.send(Event::Chats(chats)).await;
+    log_slow("Dialogs", started.elapsed());
     Ok(())
 }
 
@@ -586,6 +662,8 @@ fn raw_event(u: &grammers_client::tl::enums::Update) -> Option<Event> {
         e::Update::UserTyping(x) => Some(Event::Typing { chat: id(PeerId::user_unchecked(x.user_id)), on: typing(&x.action) }),
         e::Update::ChatUserTyping(x) => Some(Event::Typing { chat: id(PeerId::chat_unchecked(x.chat_id)), on: typing(&x.action) }),
         e::Update::ChannelUserTyping(x) => Some(Event::Typing { chat: id(PeerId::channel_unchecked(x.channel_id)), on: typing(&x.action) }),
+        e::Update::ReadHistoryInbox(x) => Some(Event::ReadInbox { chat: peer(&x.peer), unread: x.still_unread_count }),
+        e::Update::ReadChannelInbox(x) => Some(Event::ReadInbox { chat: id(PeerId::channel_unchecked(x.channel_id)), unread: x.still_unread_count }),
         e::Update::ReadHistoryOutbox(x) => Some(Event::ReadOutbox { chat: peer(&x.peer), max_id: x.max_id }),
         e::Update::ReadChannelOutbox(x) => Some(Event::ReadOutbox { chat: id(PeerId::channel_unchecked(x.channel_id)), max_id: x.max_id }),
         _ => None,
@@ -909,6 +987,7 @@ pub fn demo() -> Handle {
                     unread: if i == 1 { 3 } else { 0 },
                     kind: if i % 2 == 0 { ChatKind::Contact } else { ChatKind::Group },
                     read_outbox: 20,
+                    pinned: i == 0,
                     username: if i == 1 { "boris".into() } else { String::new() },
                 })
                 .collect();

@@ -444,8 +444,19 @@ impl Cielgram {
                     }
                 }
             }
+            Event::ReadInbox { chat, unread } => {
+                if let Some(ch) = self.chats.iter_mut().find(|c| c.id == chat) {
+                    ch.unread = unread;
+                }
+            }
             Event::New(m) => {
                 let chat = m.chat_id;
+                // Один и тот же ответ может прийти дважды: счётчик растёт только на новом.
+                if !self.msgs.get(&chat).is_some_and(|l| l.iter().any(|x| x.id == m.id)) {
+                    let text = if m.text.is_empty() { "Вложение" } else { m.text.as_str() };
+                    let seen = self.selected == Some(chat) && window_focused();
+                    crate::model::bump_chat(&mut self.chats, chat, text, m.date, m.outgoing, seen);
+                }
                 if !m.outgoing {
                     if !window_focused() {
                         if crate::settings::flash() {

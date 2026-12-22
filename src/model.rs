@@ -24,6 +24,9 @@ pub struct Chat {
     /// Имя пользователя без `@`, если есть: по нему открывается чат из упоминания.
     #[serde(default)]
     pub username: String,
+    /// Чат закреплён вверху списка.
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -199,6 +202,8 @@ pub enum Event {
     /// Кто-то печатает (`on`) или перестал.
     Typing { chat: i64, on: bool },
     /// Собеседник прочитал свои до `max_id`.
+    /// Сколько непрочитанных осталось (прочитано здесь или на другом устройстве).
+    ReadInbox { chat: i64, unread: i32 },
     ReadOutbox { chat: i64, max_id: i32 },
     /// Превью фото или стикера скачано.
     MediaReady { chat: i64, id: i32, path: std::path::PathBuf },
@@ -287,6 +292,20 @@ pub fn fmt_time(unix: i64) -> String {
     fmt_time_with(unix, *OFFSET.get_or_init(local_offset_secs))
 }
 
+/// Отражает новое сообщение в списке чатов без запроса к серверу: текст, время, счётчик и порядок.
+/// `seen` значит, что чат открыт и на него смотрят. Возвращает `false`, если чата в списке нет.
+pub fn bump_chat(chats: &mut Vec<Chat>, chat: i64, text: &str, date: i64, outgoing: bool, seen: bool) -> bool {
+    let Some(at) = chats.iter().position(|c| c.id == chat) else { return false };
+    let mut c = chats.remove(at);
+    c.last_text = text.to_string();
+    c.last_date = c.last_date.max(date);
+    c.unread = if outgoing || seen { 0 } else { c.unread + 1 };
+    // Закреплённые остаются на своих местах, остальные поднимаются сразу под них.
+    let to = if c.pinned { at } else { chats.iter().take_while(|x| x.pinned).count() };
+    chats.insert(to, c);
+    true
+}
+
 /// Telegram считает позиции в единицах UTF-16, а Rust режет строки по байтам.
 pub fn utf16_range(text: &str, offset: i32, len: i32) -> std::ops::Range<usize> {
     let byte_at = |units: i32| {
@@ -307,6 +326,16 @@ pub fn utf16_range(text: &str, offset: i32, len: i32) -> std::ops::Range<usize> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_message_moves_chat_under_pinned() {
+        let chat = |id, pinned| Chat { id, name: String::new(), last_text: String::new(), last_date: 0, unread: 0, kind: ChatKind::Group, read_outbox: 0, username: String::new(), pinned };
+        let mut list = vec![chat(1, true), chat(2, false), chat(3, false)];
+        assert!(bump_chat(&mut list, 3, "привет", 10, false, false));
+        assert_eq!(list.iter().map(|c| c.id).collect::<Vec<_>>(), [1, 3, 2]);
+        assert_eq!((list[1].unread, list[1].last_text.as_str()), (1, "привет"));
+        assert!(!bump_chat(&mut list, 9, "", 0, false, false));
+    }
 
     #[test]
     fn utf16_offsets() {
@@ -352,7 +381,7 @@ mod tests {
 
     #[test]
     fn folder_rules() {
-        let chat = |id, kind, unread| Chat { id, name: String::new(), last_text: String::new(), last_date: 0, unread, kind, read_outbox: 0, username: String::new() };
+        let chat = |id, kind, unread| Chat { id, name: String::new(), last_text: String::new(), last_date: 0, unread, kind, read_outbox: 0, username: String::new(), pinned: false };
         let f = Folder { include: vec![7], groups: true, exclude: vec![9], exclude_read: true, ..Default::default() };
         assert!(f.contains(&chat(7, ChatKind::Contact, 0)), "явно включён");
         assert!(f.contains(&chat(1, ChatKind::Group, 2)), "по типу");
