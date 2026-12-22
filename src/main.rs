@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 mod audio;
 mod emoji;
+mod groups;
 mod kept;
 mod model;
 mod outgoing;

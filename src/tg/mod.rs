@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 
 mod download;
 mod emoji;
+mod groups;
 mod qr;
 mod stickers;
 
@@ -651,6 +652,14 @@ async fn run(
                 match cmd {
                     Cmd::Send { .. } | Cmd::Forward { .. } | Cmd::SendSticker { .. } => { let _ = texts.send(cmd); }
                     Cmd::SendFiles { .. } => { let _ = files.send(cmd); }
+                    Cmd::Group(request) => {
+                        let (client, tx, refs, stale) = (client.clone(), tx.clone(), refs.clone(), stale.clone());
+                        tokio::spawn(async move {
+                            if groups::run(client, tx, refs, request).await {
+                                stale.notify_one();
+                            }
+                        });
+                    }
                     cmd => {
                         let (client, tx, refs) = (client.clone(), tx.clone(), refs.clone());
                         tokio::spawn(async move { run_cmd(&client, &tx, &refs, cmd).await });
@@ -1527,6 +1536,7 @@ pub fn demo() -> Handle {
                 std::future::pending::<()>().await;
             }
             let _ = ev_tx.send(Event::Phase(Phase::Ready { me: "demo".into() })).await;
+            let mut demo_groups = groups::Demo::new(&chats);
             let _ = ev_tx.send(Event::Chats(chats)).await;
             let folders = vec![
                 Folder { id: 1, title: "Личные".into(), contacts: true, ..Default::default() },
@@ -1546,6 +1556,9 @@ pub fn demo() -> Handle {
                             list: vec!["Анна".into(), "Вы".into(), "Борис".into()],
                         };
                         let _ = ev_tx.send(Event::Info { chat, info }).await;
+                    }
+                    Cmd::Group(request) => {
+                        let _ = ev_tx.send(Event::Group(demo_groups.handle(request))).await;
                     }
                     Cmd::Search { chat, query } => {
                         let q = query.to_lowercase();

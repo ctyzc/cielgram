@@ -3,6 +3,7 @@
 mod album;
 mod emoji_text;
 mod gifs;
+mod groups;
 mod qr;
 mod sticker_tab;
 
@@ -84,6 +85,7 @@ pub struct Cielgram {
     proxy_input: Entity<InputState>,
     proxy_note: Option<String>,
     info_open: bool,
+    groups: groups::Groups,
     info: HashMap<i64, ChatInfo>,
     settings_open: bool,
     updates: Entity<crate::update_view::Updates>,
@@ -269,6 +271,7 @@ impl Cielgram {
             proxy_input,
             proxy_note: None,
             info_open: false,
+            groups: groups::Groups::new(window, cx),
             info: HashMap::new(),
             settings_open: std::env::var_os("CIEL_DEMO_SETTINGS").is_some(),
             updates: cx.new(crate::update_view::Updates::new),
@@ -415,6 +418,7 @@ impl Cielgram {
                 self.searching = false;
                 self.error = Some(e);
             }
+            Event::Group(reply) => self.group_event(reply, window, cx),
             Event::Info { chat, info } => {
                 self.info.insert(chat, info);
                 cx.notify();
@@ -1040,7 +1044,8 @@ impl Cielgram {
         col.children(rows).into_any_element()
     }
 
-    fn info_panel(&self, chat: i64, title: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn info_panel(&mut self, chat: i64, title: &str, cx: &mut Context<Self>) -> AnyElement {
+        let members = self.members_section(chat, cx);
         let ch = self.chats.iter().find(|c| c.id == chat);
         let kind = match ch.map(|c| c.kind) {
             Some(crate::model::ChatKind::Bot) => "бот",
@@ -1102,15 +1107,16 @@ impl Cielgram {
                 if !i.about.is_empty() {
                     col = col.child(row("О себе", i.about.clone()));
                 }
-                if i.members > 0 {
+                if i.members > 0 && !self.groups.lists(chat) {
                     col = col.child(row("Участников", i.members.to_string()));
                 }
-                if !i.list.is_empty() {
+                if !i.list.is_empty() && members.is_none() {
                     col = col.child(div().text_xs().text_color(c(theme::SUB)).pt_2().child("Участники"));
                     col = col.children(i.list.iter().map(|n| div().py_1().text_color(c(theme::FG)).child(n.clone())));
                 }
             }
         }
+        col = col.children(members);
         deferred(col).with_priority(5).into_any_element()
     }
 
@@ -2165,10 +2171,11 @@ impl Cielgram {
                 tabs
             }))
             .child(div().id("chats").flex_1().overflow_y_scroll().children(rows))
-            .child(div().px_3().py_2().child(self.pill("open-settings", "⚙ Настройки", cx, |this, _, cx| {
+            .child(div().px_3().py_2().flex().gap_2().child(self.pill("open-settings", "⚙ Настройки", cx, |this, _, cx| {
                 this.settings_open = true;
                 cx.notify();
-            })));
+            }))
+            .child(self.pill("open-new-chat", "✚ Создать", cx, |this, window, cx| this.open_new_chat(window, cx))));
 
         // Строка ленты: пузырь с ответом, пометкой «изменено» и подсветкой выбранного.
         let shown = self.shown.clone();
@@ -2405,10 +2412,15 @@ impl Cielgram {
         );
 
         let menu = self.menu.map(|(id, pos)| self.menu_view(id, pos, cx));
+        if !self.info_open {
+            self.groups.panel_closed();
+        }
+        let new_chat = self.group_form(cx);
+        let confirm = self.group_confirm(cx);
         let settings = self.settings_open.then(|| self.settings_view(cx));
         let chat_menu = self.chat_menu.map(|(chat, pos)| self.chat_menu_view(chat, pos, cx));
         let forward = self.forwarding.map(|(from, id)| self.forward_view(from, id, cx));
-        div().size_full().relative().flex().gap_2().p_2().child(sidebar).child(pane).children(menu).children(settings).children(forward).children(chat_menu)
+        div().size_full().relative().flex().gap_2().p_2().child(sidebar).child(pane).children(menu).children(settings).children(forward).children(chat_menu).children(new_chat).children(confirm)
     }
 }
 

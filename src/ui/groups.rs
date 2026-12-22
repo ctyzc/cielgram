@@ -1,0 +1,484 @@
+//! Окно «Новая группа или канал», участники в профиле и подтверждение опасных действий.
+
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
+
+use gpui_kit::{
+    component::input::{Input, InputEvent, InputState},
+    prelude::FluentBuilder as _,
+    *,
+};
+
+use super::Cielgram;
+use crate::{
+    groups::{Kind, Members, Person, Rank, Reply, Request},
+    model::{ChatKind, Cmd},
+    theme::{self, c},
+};
+
+enum Mode {
+    New { channel: bool },
+    Add { chat: i64 },
+}
+
+struct Form {
+    mode: Mode,
+    photo: Option<PathBuf>,
+    picked: HashSet<i64>,
+    busy: bool,
+    error: Option<String>,
+}
+
+struct Confirm {
+    text: String,
+    button: &'static str,
+    request: Request,
+}
+
+pub(super) struct Groups {
+    name: Entity<InputState>,
+    find: Entity<InputState>,
+    form: Option<Form>,
+    contacts: Option<Vec<Person>>,
+    members: HashMap<i64, Members>,
+    /// Участников чего уже запросили, пока открыта панель профиля.
+    asked: HashSet<i64>,
+    /// Что не получилось с участниками; показывается в панели.
+    notes: HashMap<i64, String>,
+    confirm: Option<Confirm>,
+}
+
+impl Groups {
+    pub fn new(window: &mut Window, cx: &mut Context<Cielgram>) -> Self {
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Название"));
+        let find = cx.new(|cx| InputState::new(window, cx).placeholder("Поиск по контактам"));
+        for input in [&name, &find] {
+            cx.subscribe_in(input, window, |_, _, _: &InputEvent, _, cx| cx.notify()).detach();
+        }
+        Self {
+            name,
+            find,
+            form: None,
+            contacts: None,
+            members: HashMap::new(),
+            asked: HashSet::new(),
+            notes: HashMap::new(),
+            confirm: None,
+        }
+    }
+
+    /// Есть свой список участников: тогда и счётчик в профиле берётся из него.
+    pub fn lists(&self, chat: i64) -> bool {
+        self.members.get(&chat).is_some_and(|m| !m.list.is_empty())
+    }
+
+    /// Панель профиля закрыта: в следующий раз участники запрашиваются заново.
+    pub fn panel_closed(&mut self) {
+        self.asked.clear();
+        self.notes.clear();
+    }
+}
+
+/// Карточка по центру поверх затемнения.
+fn modal(card: Div) -> AnyElement {
+    deferred(
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(hsla(0., 0., 0., 0.55))
+            .child(
+                card.p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .rounded(px(theme::R_PANEL))
+                    .bg(c(theme::PANEL))
+                    .border_1()
+                    .border_color(c(0x2a2c33)),
+            ),
+    )
+    .with_priority(8)
+    .into_any_element()
+}
+
+fn field(input: &Entity<InputState>) -> Div {
+    div().px_3().py_1().rounded(px(theme::R_BUTTON)).bg(c(theme::COMPOSE)).child(Input::new(input).appearance(false).bordered(false))
+}
+
+/// Маленькая кнопка в строке участника.
+fn action(id: (&'static str, usize), label: &str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .px_2()
+        .rounded(px(8.))
+        .text_xs()
+        .text_color(c(theme::SUB))
+        .cursor_pointer()
+        .hover(|s| s.bg(c(theme::DIALOG_ACTIVE)).text_color(c(theme::FG)))
+        .child(label.to_string())
+}
+
+impl Cielgram {
+    fn group_request(&self, request: Request) {
+        let _ = self.tg.cmds.send(Cmd::Group(request));
+    }
+
+    pub(super) fn open_new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_form(Mode::New { channel: false }, window, cx);
+    }
+
+    fn open_form(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        for input in [&self.groups.name, &self.groups.find] {
+            input.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        self.groups.form = Some(Form { mode, photo: None, picked: HashSet::new(), busy: false, error: None });
+        self.group_request(Request::Contacts);
+        cx.notify();
+    }
+
+    pub(super) fn group_event(&mut self, reply: Reply, window: &mut Window, cx: &mut Context<Self>) {
+        match reply {
+            Reply::Contacts(list) => self.groups.contacts = Some(list),
+            Reply::Created { chat, note } => {
+                self.groups.form = None;
+                let id = chat.id;
+                if !self.chats.iter().any(|c| c.id == id) {
+                    self.chats.insert(0, chat);
+                }
+                self.open_chat(id, window, cx);
+                if note.is_some() {
+                    self.error = note;
+                }
+            }
+            Reply::Members { chat, members, note } => {
+                if matches!(self.groups.form, Some(Form { mode: Mode::Add { chat: c }, .. }) if c == chat) {
+                    self.groups.form = None;
+                }
+                self.groups.members.insert(chat, members);
+                match note {
+                    Some(note) => self.groups.notes.insert(chat, note),
+                    None => self.groups.notes.remove(&chat),
+                };
+            }
+            Reply::Left { chat } => {
+                self.chats.retain(|c| c.id != chat);
+                self.groups.members.remove(&chat);
+                if self.selected == Some(chat) {
+                    self.selected = None;
+                    self.info_open = false;
+                }
+            }
+            Reply::Failed { chat, error } => match (&mut self.groups.form, chat) {
+                // Окно открыто: ошибка показывается в нём, выбранное не теряется.
+                (Some(form), _) => (form.busy, form.error) = (false, Some(error)),
+                (None, Some(chat)) => {
+                    self.groups.notes.insert(chat, error);
+                }
+                (None, None) => self.error = Some(error),
+            },
+        }
+        cx.notify();
+    }
+
+    fn pick_photo(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Выбрать фото".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(mut paths))) = paths.await else { return };
+            this.update(cx, |this, cx| {
+                if let Some(form) = &mut this.groups.form {
+                    form.photo = paths.pop();
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn submit_form(&mut self, cx: &mut Context<Self>) {
+        let title = self.groups.name.read(cx).value().trim().to_string();
+        let Some(form) = &mut self.groups.form else { return };
+        if form.busy {
+            return;
+        }
+        let members: Vec<i64> = form.picked.iter().copied().collect();
+        let problem = match form.mode {
+            Mode::New { .. } if title.is_empty() => Some("Введите название"),
+            Mode::New { channel: false } if members.is_empty() => Some("Выберите хотя бы одного участника"),
+            Mode::Add { .. } if members.is_empty() => Some("Выберите, кого добавить"),
+            _ => None,
+        };
+        if let Some(problem) = problem {
+            form.error = Some(problem.into());
+            cx.notify();
+            return;
+        }
+        (form.busy, form.error) = (true, None);
+        let request = match form.mode {
+            Mode::New { channel } => Request::Create { channel, title, photo: form.photo.clone(), members },
+            Mode::Add { chat } => Request::Add { chat, users: members },
+        };
+        self.group_request(request);
+        cx.notify();
+    }
+
+    pub(super) fn group_form(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let find = self.groups.find.read(cx).value().to_lowercase();
+        let form = self.groups.form.as_ref()?;
+        let (title, button) = match form.mode {
+            Mode::New { channel: false } => ("Новая группа", "Создать группу"),
+            Mode::New { channel: true } => ("Новый канал", "Создать канал"),
+            Mode::Add { .. } => ("Добавить участников", "Добавить"),
+        };
+        let already: HashSet<i64> = match form.mode {
+            Mode::Add { chat } => self.groups.members.get(&chat).map(|m| m.list.iter().map(|x| x.person.id).collect()).unwrap_or_default(),
+            _ => HashSet::new(),
+        };
+        let people: Vec<Person> = self
+            .groups
+            .contacts
+            .iter()
+            .flatten()
+            .filter(|p| !already.contains(&p.id) && p.name.to_lowercase().contains(&find))
+            .cloned()
+            .collect();
+        let empty = match (&self.groups.contacts, people.is_empty()) {
+            (None, _) => Some("Загрузка контактов…"),
+            (_, true) => Some("Никого не нашлось"),
+            _ => None,
+        };
+        let rows: Vec<_> = people
+            .into_iter()
+            .map(|p| {
+                let (id, on) = (p.id, form.picked.contains(&p.id));
+                div()
+                    .id(("pick", id as usize))
+                    .flex()
+                    .justify_between()
+                    .px_3()
+                    .py_1()
+                    .rounded(px(theme::R_BUTTON))
+                    .cursor_pointer()
+                    .text_color(c(theme::FG))
+                    .hover(|s| s.bg(c(theme::DIALOG_OVER)))
+                    .when(on, |d| d.bg(c(theme::DIALOG_ACTIVE)))
+                    .child(p.name)
+                    .children(on.then_some("✓"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(form) = &mut this.groups.form {
+                            if !form.picked.remove(&id) {
+                                form.picked.insert(id);
+                            }
+                            cx.notify();
+                        }
+                    }))
+            })
+            .collect();
+        let (mode_new, channel) = match form.mode {
+            Mode::New { channel } => (true, channel),
+            Mode::Add { .. } => (false, false),
+        };
+        let (busy, error, picked) = (form.busy, form.error.clone(), form.picked.len());
+        let photo = form.photo.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().chars().take(28).collect::<String>());
+        let mut card = div().w(px(380.)).child(
+            div()
+                .flex()
+                .justify_between()
+                .items_center()
+                .child(div().text_lg().text_color(c(theme::FG)).child(title))
+                .child(self.pill("form-close", "✕", cx, |this, _, cx| {
+                    this.groups.form = None;
+                    cx.notify();
+                })),
+        );
+        if mode_new {
+            let kind = |id: &'static str, label: &str, value: bool, cx: &mut Context<Self>| {
+                div()
+                    .id(id)
+                    .px_3()
+                    .py_1()
+                    .rounded(px(theme::R_BUTTON))
+                    .text_sm()
+                    .cursor_pointer()
+                    .when(value == channel, |d| d.bg(c(theme::DIALOG_ACTIVE)))
+                    .child(label.to_string())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(Form { mode: Mode::New { channel }, .. }) = &mut this.groups.form {
+                            *channel = value;
+                            cx.notify();
+                        }
+                    }))
+            };
+            card = card
+                .child(div().flex().gap_2().child(kind("new-group", "Группа", false, cx)).child(kind("new-channel", "Канал", true, cx)))
+                .child(field(&self.groups.name))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .child(self.pill("form-photo", "🖼 Фото", cx, |this, _, cx| this.pick_photo(cx)))
+                        .child(div().text_sm().text_color(c(theme::SUB)).truncate().child(photo.unwrap_or_else(|| "без фото".into()))),
+                );
+        }
+        let count = if picked == 0 { String::new() } else { format!("Выбрано: {picked}") };
+        card = card
+            .child(field(&self.groups.find))
+            .child(
+                div()
+                    .id("contact-list")
+                    .h(px(220.))
+                    .overflow_y_scroll()
+                    .children(empty.map(|t| div().p_2().text_sm().text_color(c(theme::SUB)).child(t)))
+                    .children(rows),
+            )
+            .children(error.map(|e| div().text_sm().text_color(c(theme::RED)).child(e)))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(div().text_sm().text_color(c(theme::SUB)).child(count))
+                    .child(self.pill("form-submit", if busy { "Подождите…" } else { button }, cx, |this, _, cx| this.submit_form(cx))),
+            );
+        Some(modal(card))
+    }
+
+    /// Участники и действия в панели профиля группы или канала.
+    pub(super) fn members_section(&mut self, chat: i64, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let ch = self.chats.iter().find(|c| c.id == chat)?;
+        if !matches!(ch.kind, ChatKind::Group | ChatKind::Channel) {
+            return None;
+        }
+        let name = ch.name.clone();
+        if self.groups.asked.insert(chat) {
+            self.group_request(Request::Members { chat });
+        }
+        let note = self.groups.notes.get(&chat).cloned();
+        let note = note.map(|n| div().py_1().text_sm().text_color(c(theme::RED)).child(n));
+        let Some(members) = self.groups.members.get(&chat).cloned() else {
+            return Some(div().children(note).into_any_element());
+        };
+        let channel = members.kind == Kind::Channel;
+        let mut col = div().flex().flex_col().gap_1().pt_2().children(note);
+        if members.can_add {
+            col = col.child(div().flex().child(self.pill("members-add", "➕ Добавить участников", cx, move |this, window, cx| {
+                this.open_form(Mode::Add { chat }, window, cx);
+            })));
+        }
+        if !members.list.is_empty() {
+            let shown = members.list.len() as i32;
+            let head = if members.total > shown {
+                format!("Участников: {}, показаны первые {shown}", members.total)
+            } else {
+                format!("Участников: {shown}")
+            };
+            col = col.child(div().text_xs().text_color(c(theme::SUB)).child(head));
+        }
+        for (i, m) in members.list.iter().enumerate() {
+            let user = m.person.id;
+            let who = m.person.name.clone();
+            let rank = match m.rank {
+                Rank::Owner => "владелец",
+                Rank::Admin => "админ",
+                Rank::Member => "",
+            };
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .py_1()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().truncate().text_color(c(theme::FG)).child(if m.is_me { format!("{who} (вы)") } else { who.clone() }))
+                        .children((!rank.is_empty()).then(|| div().text_xs().text_color(c(theme::SUB)).child(rank))),
+                );
+            if m.can_change_admin {
+                let on = m.rank != Rank::Admin;
+                let text = if on {
+                    format!("«{name}»: назначить администратором участника {who}?")
+                } else {
+                    format!("«{name}»: снять администратора {who}?")
+                };
+                let button = if on { "Назначить" } else { "Снять" };
+                row = row.child(action(("member-admin", i), if on { "★ Назначить" } else { "☆ Снять" }).on_click(cx.listener(move |this, _, _, cx| {
+                    let request = Request::Admin { chat, user, on };
+                    this.groups.confirm = Some(Confirm { text: text.clone(), button, request });
+                    cx.notify();
+                })));
+            }
+            if m.can_remove {
+                let text = format!("«{name}»: удалить участника {}?", m.person.name);
+                row = row.child(action(("member-remove", i), "Удалить").on_click(cx.listener(move |this, _, _, cx| {
+                    let request = Request::Remove { chat, user };
+                    this.groups.confirm = Some(Confirm { text: text.clone(), button: "Удалить", request });
+                    cx.notify();
+                })));
+            }
+            col = col.child(row);
+        }
+        if members.can_leave {
+            let mut text = format!("Выйти из {} «{name}»?", if channel { "канала" } else { "группы" });
+            if members.owner {
+                text.push_str(" Вы его владелец: после выхода полноценно управлять им будет некому.");
+            }
+            let label = if channel { "Покинуть канал" } else { "Покинуть группу" };
+            col = col.child(div().flex().pt_2().child(
+                div()
+                    .id("members-leave")
+                    .px_3()
+                    .py_1()
+                    .rounded(px(theme::R_BUTTON))
+                    .bg(c(theme::DIALOG_ACTIVE))
+                    .text_sm()
+                    .text_color(c(theme::RED))
+                    .cursor_pointer()
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let request = Request::Leave { chat };
+                        this.groups.confirm = Some(Confirm { text: text.clone(), button: "Выйти", request });
+                        cx.notify();
+                    })),
+            ));
+        }
+        Some(col.into_any_element())
+    }
+
+    pub(super) fn group_confirm(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let confirm = self.groups.confirm.as_ref()?;
+        let (text, button) = (confirm.text.clone(), confirm.button);
+        let card = div().w(px(360.)).child(div().text_color(c(theme::FG)).child(text)).child(
+            div()
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(self.pill("confirm-no", "Отмена", cx, |this, _, cx| {
+                    this.groups.confirm = None;
+                    cx.notify();
+                }))
+                .child(self.pill("confirm-yes", button, cx, |this, _, cx| {
+                    if let Some(confirm) = this.groups.confirm.take() {
+                        this.group_request(confirm.request);
+                    }
+                    cx.notify();
+                })),
+        );
+        Some(modal(card))
+    }
+}

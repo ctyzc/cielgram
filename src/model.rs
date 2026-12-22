@@ -240,6 +240,8 @@ pub enum Cmd {
     /// Картинки стикеров для сетки.
     StickerThumbs { ids: Vec<i64> },
     SendSticker { chat: i64, id: i64, reply_to: Option<i32> },
+    /// Группы и каналы: создание и участники.
+    Group(crate::groups::Request),
 }
 
 /// Стикер в панели: номер его файла у Telegram и эмодзи, которому он соответствует.
@@ -297,6 +299,7 @@ pub enum Event {
     StickerLists { recent: Vec<Sticker>, sets: Vec<(i64, String)> },
     StickerSet { set: i64, stickers: Vec<Sticker> },
     StickerThumb { id: i64, path: std::path::PathBuf },
+    Group(crate::groups::Reply),
     /// Вложение скачано в папку «Загрузки».
     Downloaded { chat: i64, id: i32, path: std::path::PathBuf },
     SearchResults { chat: i64, query: String, msgs: Vec<Msg> },
