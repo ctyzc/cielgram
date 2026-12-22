@@ -7,7 +7,7 @@ Status of each stage. The concrete tasks live in [TASKS.md](TASKS.md). / Кон�
 | 1. MVP | Login (phone, code, 2FA), chat list, history, sending text, new messages, ciel theme, animations | ✅ done |
 | 2. Daily chatting | Formatting and links, reply, edit, delete, reactions, avatars, chat search, folders, pinned, read marks, typing, local cache, notifications, tray | ✅ done |
 | 3. Media | Photos, files, voice, audio, video, stickers, search in chat, older history, sending files | ✅ done; in-app players, albums and emoji panel added; GIF is missing |
-| 4. Groups, profiles, settings | Profile panel, member list, settings, tray menu | 🔶 partly: multi-account, creating groups/channels, forum topics, MTProxy are missing |
+| 4. Groups, profiles, settings | Profile panel, member list, settings, tray menu | 🔶 partly: multi-account, creating groups/channels, MTProxy are missing |
 | 5. Extra features | Ghost mode, keep deleted/edited messages, message filters, streamer mode, translator | 🔶 partly: ghost mode and kept messages done; filters, streamer mode, translator are missing |
 | 6. Heavy things | Calls, stories, bots and mini apps, payments, Premium, installer and auto-update | ⬜ not started |
 

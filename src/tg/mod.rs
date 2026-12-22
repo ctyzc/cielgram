@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 
 mod download;
 mod emoji;
+mod forum;
 mod groups;
 mod qr;
 mod stickers;
@@ -54,14 +55,16 @@ fn name_of(p: &grammers_client::peer::Peer) -> String {
 }
 
 fn to_msg(m: &grammers_client::message::Message) -> Msg {
+    let (topic, reply_to) = forum::place(&m.raw);
     Msg {
+        topic,
         id: m.id(),
         chat_id: m.peer_id().bot_api_dialog_id_unchecked(),
         outgoing: m.outgoing(),
         sender: m.sender().map(name_of).unwrap_or_default(),
         text: m.text().to_string(),
         date: m.date().as_second(),
-        reply_to: m.reply_to_message_id(),
+        reply_to,
         edited: m.edit_date().is_some() && !m.edit_hide(),
         spans: spans(m.text(), m.fmt_entities()),
         reactions: reactions(m),
@@ -932,6 +935,8 @@ async fn send_dialogs(
             muted,
             unread_mark,
             archived: false,
+            forum: matches!(d.peer(), grammers_client::peer::Peer::Group(g)
+                if matches!(&g.raw, grammers_client::tl::enums::Chat::Channel(c) if c.forum)),
             name: name_of(d.peer()),
             last_text: d.last_message.as_ref().map(|m| m.text().to_string()).unwrap_or_default(),
             last_date: d.last_message.as_ref().map(|m| m.date().as_second()).unwrap_or(0),
@@ -996,6 +1001,7 @@ async fn archived_dialogs(client: &Client, refs: &Refs, have: &[Chat]) -> anyhow
         let kind = if u.bot { ChatKind::Bot } else if u.contact { ChatKind::Contact } else { ChatKind::NonContact };
         peers.insert(pid.bot_api_dialog_id_unchecked(), (pid, name, kind, u.username.unwrap_or_default(), u.access_hash.unwrap_or(0)));
     }
+    let mut forums = HashSet::new();
     for g in groups {
         match g {
             tl::enums::Chat::Chat(c) => {
@@ -1004,6 +1010,9 @@ async fn archived_dialogs(client: &Client, refs: &Refs, have: &[Chat]) -> anyhow
             }
             tl::enums::Chat::Channel(c) => {
                 let pid = PeerId::channel_unchecked(c.id);
+                if c.forum {
+                    forums.insert(pid.bot_api_dialog_id_unchecked());
+                }
                 let kind = if c.broadcast { ChatKind::Channel } else { ChatKind::Group };
                 peers.insert(pid.bot_api_dialog_id_unchecked(), (pid, c.title, kind, c.username.unwrap_or_default(), c.access_hash.unwrap_or(0)));
             }
@@ -1043,6 +1052,7 @@ async fn archived_dialogs(client: &Client, refs: &Refs, have: &[Chat]) -> anyhow
             pinned: false,
             muted: is_muted(&d.notify_settings),
             archived: true,
+            forum: forums.contains(&id),
             unread_mark: d.unread_mark,
         });
     }
@@ -1435,6 +1445,9 @@ async fn handle_cmd(
         cmd @ (Cmd::Stickers | Cmd::StickerSet { .. } | Cmd::StickerThumbs { .. } | Cmd::SendSticker { .. }) => {
             stickers::run(client, tx, refs, cmd).await?
         }
+        cmd @ (Cmd::Topics { .. } | Cmd::OpenTopic { .. } | Cmd::TopicOlder { .. } | Cmd::ReadTopic { .. }) => {
+            forum::run(client, tx, refs, cmd).await?
+        }
         _ => {}
     }
     Ok(())
@@ -1528,6 +1541,7 @@ pub fn demo() -> Handle {
                     muted: i == 2,
                     archived: i == 4,
                     unread_mark: i == 3,
+                    forum: i == 1 && std::env::var_os("CIEL_DEMO_FORUM").is_some(),
                     username: if i == 1 { "boris".into() } else { String::new() },
                 })
                 .collect();
@@ -1545,7 +1559,11 @@ pub fn demo() -> Handle {
             let _ = ev_tx.send(Event::Folders(folders)).await;
             // Сколько стикеров отправлено в демо: для номеров сообщений.
             let mut sent = 0;
+            let mut forum_sent = 0;
             while let Some(cmd) = cmd_rx.recv().await {
+                if std::env::var_os("CIEL_DEMO_FORUM").is_some() && forum::demo(&cmd, &ev_tx, &mut forum_sent).await {
+                    continue;
+                }
                 match cmd {
                     Cmd::Info { chat } => {
                         let info = ChatInfo {
@@ -1565,7 +1583,7 @@ pub fn demo() -> Handle {
                         let msgs: Vec<Msg> = (1..=30)
                             .filter(|i| format!("привет сообщение {i}").contains(&q))
                             .take(8)
-                            .map(|i| Msg { id: i, chat_id: chat, outgoing: false, sender: "Анна".into(), text: format!("Привет! Сообщение {i}"), date: now - 60 * (31 - i as i64), reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None })
+                            .map(|i| Msg { id: i, chat_id: chat, outgoing: false, sender: "Анна".into(), text: format!("Привет! Сообщение {i}"), date: now - 60 * (31 - i as i64), reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0 })
                             .collect();
                         let _ = ev_tx.send(Event::SearchResults { chat, query, msgs }).await;
                     }
@@ -1597,6 +1615,7 @@ pub fn demo() -> Handle {
                                     photo: true,
                                 }),
                                 group: None,
+                                topic: 0,
                                 service: if i == 12 { Some("Анна закрепила сообщение".to_string()) } else { None },
                                 reactions: if i % 4 == 0 { vec![Reaction { emoji: "👍".into(), count: 2, mine: true }, Reaction { emoji: "🔥".into(), count: 1, mine: false }] } else { Vec::new() },
                                 spans: if i % 3 != 0 { vec![Span { range: 0..13, kind: SpanKind::Bold }, Span { range: 14..28, kind: SpanKind::Italic }, Span { range: 24..32, kind: SpanKind::Link("https://example.com".into()) }] } else { Vec::new() },
@@ -1661,7 +1680,7 @@ pub fn demo() -> Handle {
                         for (sticker, path) in crate::sticker::demo() {
                             let _ = ev_tx.send(Event::MediaReady { chat: id, id: sticker, path }).await;
                         }
-                        let pinned = Msg { id: 5, chat_id: id, outgoing: false, sender: String::new(), text: "Закреплённое сообщение: правила чата".into(), date: now, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None };
+                        let pinned = Msg { id: 5, chat_id: id, outgoing: false, sender: String::new(), text: "Закреплённое сообщение: правила чата".into(), date: now, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0 };
                         let _ = ev_tx.send(Event::Pinned { chat: id, msg: Some(pinned) }).await;
                         if std::env::var_os("CIEL_DEMO_MENU").is_none() {
                             let _ = ev_tx.send(Event::Typing { chat: id, on: true }).await;
@@ -1719,7 +1738,7 @@ pub fn demo() -> Handle {
                         // Отправленным становится один из трёх вшитых стикеров: по остатку от номера.
                         let n = (id % 3) as usize;
                         let Some((from, path)) = crate::sticker::demo().into_iter().nth(n) else { continue };
-                        let msg = Msg { id: 1001 + sent, chat_id: chat, outgoing: true, sender: String::new(), text: String::new(), date: now, reply_to, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: demo_media(from), forwarded: None, deleted: false, history: Vec::new(), link: None, group: None };
+                        let msg = Msg { id: 1001 + sent, chat_id: chat, outgoing: true, sender: String::new(), text: String::new(), date: now, reply_to, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: demo_media(from), forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0 };
                         sent += 1;
                         let ready = Event::MediaReady { chat, id: msg.id, path };
                         let _ = ev_tx.send(Event::New(msg)).await;
@@ -1727,7 +1746,7 @@ pub fn demo() -> Handle {
                     }
                     Cmd::Send { chat, text, .. } => {
                         let _ = ev_tx
-                            .send(Event::New(Msg { id: 1000, chat_id: chat, outgoing: true, sender: String::new(), text, date: now, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None }))
+                            .send(Event::New(Msg { id: 1000, chat_id: chat, outgoing: true, sender: String::new(), text, date: now, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0 }))
                             .await;
                     }
                     _ => {}

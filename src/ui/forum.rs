@@ -1,0 +1,251 @@
+//! Группы с темами: список тем вместо общей ленты и открытая тема внутри чата.
+
+use std::collections::HashMap;
+
+use gpui_kit::*;
+
+use super::{Cielgram, short};
+use crate::model::{Cmd, Msg, Topic, in_topic};
+use crate::theme::{self, c};
+
+#[derive(Default)]
+pub(super) struct Forum {
+    /// Открытая тема: чат и номер темы.
+    open: Option<(i64, i32)>,
+    topics: HashMap<i64, Vec<Topic>>,
+    /// Недописанный текст по темам.
+    drafts: HashMap<(i64, i32), String>,
+}
+
+impl Cielgram {
+    pub(super) fn is_forum(&self, chat: i64) -> bool {
+        self.chats.iter().any(|c| c.id == chat && c.forum)
+    }
+
+    pub(super) fn open_topic(&self, chat: i64) -> Option<i32> {
+        self.forum.open.filter(|(c, _)| *c == chat).map(|(_, t)| t)
+    }
+
+    /// Вместо ленты показывается список тем.
+    pub(super) fn shows_topics(&self, chat: i64) -> bool {
+        self.is_forum(chat) && self.open_topic(chat).is_none()
+    }
+
+    /// Виден ли сейчас чату этот пришедший или найденный текст: в форуме — только своя тема.
+    pub(super) fn topic_shows(&self, m: &Msg) -> bool {
+        !self.is_forum(m.chat_id) || self.open_topic(m.chat_id).is_some_and(|t| in_topic(m.topic, t))
+    }
+
+    /// Первое сообщение открытой темы: ответ на него и кладёт сообщение в тему.
+    pub(super) fn topic_root(&self) -> Option<i32> {
+        let chat = self.selected.filter(|c| self.is_forum(*c))?;
+        // Общая тема — это сам чат, отвечать там не на что.
+        self.open_topic(chat).filter(|t| *t > 1)
+    }
+
+    /// На что отвечает отправляемое сообщение.
+    pub(super) fn take_reply(&mut self) -> Option<i32> {
+        self.reply.take().or_else(|| self.topic_root())
+    }
+
+    /// Заново запрашивает то, что сейчас открыто в чате.
+    pub(super) fn reload(&self, chat: i64) {
+        let cmd = match self.open_topic(chat) {
+            Some(topic) if self.is_forum(chat) => Cmd::OpenTopic { chat, topic },
+            _ if self.is_forum(chat) => Cmd::Topics { chat },
+            _ => Cmd::OpenChat(chat),
+        };
+        let _ = self.tg.cmds.send(cmd);
+    }
+
+    /// Запоминает недописанное перед уходом из чата или темы.
+    pub(super) fn keep_draft(&mut self, cx: &mut Context<Self>) {
+        let Some(chat) = self.selected else { return };
+        let text = if self.editing.is_some() { String::new() } else { self.compose.read(cx).value().to_string() };
+        match self.open_topic(chat) {
+            Some(topic) if text.trim().is_empty() => {
+                self.forum.drafts.remove(&(chat, topic));
+            }
+            Some(topic) => {
+                self.forum.drafts.insert((chat, topic), text);
+            }
+            // В списке тем поля ввода нет, сохранять нечего.
+            None if self.is_forum(chat) => {}
+            None => self.drafts.save(chat, &text),
+        }
+    }
+
+    /// Чат открыт заново: тема не выбрана.
+    pub(super) fn leave_topic(&mut self) {
+        self.forum.open = None;
+    }
+
+    fn clear_pane(&mut self, chat: i64, cx: &mut Context<Self>) {
+        self.msgs.remove(&chat);
+        self.ready.remove(&chat);
+        self.detached.remove(&chat);
+        self.exhausted.remove(&chat);
+        self.older_pending = None;
+        self.search_open = false;
+        self.results = None;
+        self.picked.set(None);
+        self.reply = None;
+        self.editing = None;
+        self.cancel_staged(cx);
+        self.screen_gen += 1;
+        self.refresh_list(true, true, cx);
+    }
+
+    fn enter_topic(&mut self, chat: i64, topic: i32, window: &mut Window, cx: &mut Context<Self>) {
+        self.forum.open = Some((chat, topic));
+        self.clear_pane(chat, cx);
+        let draft = self.forum.drafts.get(&(chat, topic)).cloned().unwrap_or_default();
+        self.compose.update(cx, |s, cx| s.set_value(draft, window, cx));
+        if let Some(t) = self.forum.topics.get(&chat).and_then(|l| l.iter().find(|t| t.id == topic)) {
+            self.read_out.insert(chat, t.read_outbox);
+        }
+        self.count_read(chat, topic);
+        self.reload(chat);
+        cx.notify();
+    }
+
+    fn back_to_topics(&mut self, chat: i64, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_draft(cx);
+        self.forum.open = None;
+        self.clear_pane(chat, cx);
+        self.compose.update(cx, |s, cx| s.set_value("", window, cx));
+        // Список перечитывается: счётчики и последние сообщения могли измениться.
+        self.reload(chat);
+        cx.notify();
+    }
+
+    /// Снимает счётчик темы и вычитает его из счётчика чата. Возвращает, было ли что снимать.
+    fn count_read(&mut self, chat: i64, topic: i32) -> bool {
+        let Some(t) = self.forum.topics.get_mut(&chat).and_then(|l| l.iter_mut().find(|t| t.id == topic)) else {
+            return false;
+        };
+        let n = std::mem::take(&mut t.unread);
+        if let Some(ch) = self.chats.iter_mut().find(|c| c.id == chat) {
+            ch.unread = (ch.unread - n).max(0);
+        }
+        n > 0
+    }
+
+    /// Открытую тему увидели.
+    pub(super) fn read_topic(&mut self, chat: i64) {
+        let Some(topic) = self.open_topic(chat) else { return };
+        self.count_read(chat, topic);
+        if let Some(max_id) = self.msgs.get(&chat).and_then(|l| l.last()).map(|m| m.id) {
+            let _ = self.tg.cmds.send(Cmd::ReadTopic { chat, topic, max_id });
+        }
+    }
+
+    /// Пришло новое сообщение в форуме, а его тема не открыта.
+    pub(super) fn count_new(&mut self, m: &Msg) {
+        let topic = m.topic.max(1);
+        if let Some(t) = self.forum.topics.get_mut(&m.chat_id).and_then(|l| l.iter_mut().find(|t| in_topic(topic, t.id))) {
+            t.last_text = m.text.clone();
+            t.unread += i32::from(!m.outgoing);
+        }
+    }
+
+    pub(super) fn set_topics(&mut self, chat: i64, list: Vec<Topic>) {
+        self.forum.topics.insert(chat, list);
+    }
+
+    /// Кнопка «назад к темам» в шапке открытой темы.
+    pub(super) fn topic_back(&self, chat: i64, cx: &mut Context<Self>) -> Option<AnyElement> {
+        (self.is_forum(chat) && self.open_topic(chat).is_some()).then(|| {
+            self.pill("to-topics", "← Темы", cx, move |this, window, cx| this.back_to_topics(chat, window, cx))
+                .into_any_element()
+        })
+    }
+
+    /// Заголовок чата, в открытой теме — вместе с её названием.
+    pub(super) fn topic_title(&self, chat: i64, name: &str) -> String {
+        let topic = self
+            .open_topic(chat)
+            .and_then(|id| self.forum.topics.get(&chat)?.iter().find(|t| t.id == id));
+        match topic {
+            Some(t) => format!("{name} › {}", t.title),
+            None => name.to_string(),
+        }
+    }
+
+    pub(super) fn topics_pane(&mut self, chat: i64, cx: &mut Context<Self>) -> Div {
+        let name = self.chats.iter().find(|c| c.id == chat).map(|c| c.name.clone()).unwrap_or_default();
+        let title = name.clone();
+        let header = div().px_4().py_3().text_color(c(theme::FG)).child(
+            div()
+                .id("chat-title")
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.info_open = !this.info_open;
+                    if this.info_open && !this.info.contains_key(&chat) {
+                        let _ = this.tg.cmds.send(Cmd::Info { chat });
+                    }
+                    cx.notify();
+                }))
+                .child(title),
+        );
+        let hint = |t: &str| div().p_4().text_color(c(theme::SUB)).child(t.to_string()).into_any_element();
+        let rows: Vec<AnyElement> = match self.forum.topics.get(&chat) {
+            None => vec![hint("Загружаю темы…")],
+            Some(list) if list.is_empty() => vec![hint("Тем пока нет")],
+            Some(list) => list.iter().map(|t| self.topic_row(chat, t, cx)).collect(),
+        };
+        div()
+            .flex_1()
+            .min_w_0()
+            .relative()
+            .flex()
+            .flex_col()
+            .children(self.info_open.then(|| self.info_panel(chat, &name, cx)))
+            .child(header)
+            .child(div().id("topics").flex_1().min_h_0().overflow_y_scroll().children(rows))
+            .children(self.error.clone().map(|e| div().px_4().py_2().text_sm().text_color(c(theme::RED)).child(e)))
+    }
+
+    fn topic_row(&self, chat: i64, t: &Topic, cx: &mut Context<Self>) -> AnyElement {
+        let id = t.id;
+        let mut title = t.title.clone();
+        if t.pinned {
+            title.push_str("  📌");
+        }
+        if t.closed {
+            title.push_str("  🔒");
+        }
+        div()
+            .id(("topic", id as usize))
+            .mx_3()
+            .mb_1()
+            .px_3()
+            .py_2()
+            .flex()
+            .items_center()
+            .gap_3()
+            .rounded(px(theme::R_BOX))
+            .cursor_pointer()
+            .hover(|s| s.bg(c(theme::DIALOG_OVER)))
+            .on_click(cx.listener(move |this, _, window, cx| this.enter_topic(chat, id, window, cx)))
+            .child(div().size(px(12.)).flex_none().rounded_full().bg(c(t.color)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().truncate().text_color(c(theme::FG)).child(title))
+                    .child(div().truncate().text_sm().text_color(c(theme::DIALOG_TEXT)).child(short(&t.last_text, 90))),
+            )
+            .children((t.unread > 0).then(|| {
+                div()
+                    .flex_none()
+                    .px_2()
+                    .rounded_full()
+                    .bg(c(theme::OUT_BG))
+                    .text_color(c(theme::OUT_FG))
+                    .text_xs()
+                    .child(t.unread.to_string())
+            }))
+            .into_any_element()
+    }
+}

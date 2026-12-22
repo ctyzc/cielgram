@@ -36,6 +36,9 @@ pub struct Chat {
     /// Помечен вручную как непрочитанный.
     #[serde(default)]
     pub unread_mark: bool,
+    /// Группа с темами.
+    #[serde(default)]
+    pub forum: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -160,6 +163,9 @@ pub struct Msg {
     /// Номер альбома: сообщения с одним номером показываются вместе.
     #[serde(default)]
     pub group: Option<i64>,
+    /// Тема форума по номеру её первого сообщения; 0 — общая тема или обычный чат.
+    #[serde(default)]
+    pub topic: i32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -199,6 +205,26 @@ pub enum Phase {
     Ready { me: String },
 }
 
+/// Тема в группе с темами.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Topic {
+    /// Номер первого сообщения темы; у общей темы 1.
+    pub id: i32,
+    pub title: String,
+    pub last_text: String,
+    pub unread: i32,
+    pub read_outbox: i32,
+    /// Цвет значка, 0xRRGGBB.
+    pub color: u32,
+    pub pinned: bool,
+    pub closed: bool,
+}
+
+/// Лежит ли сообщение с такой темой в открытой теме. У общей темы номер 1, а её сообщения помечены нулём.
+pub fn in_topic(msg_topic: i32, open: i32) -> bool {
+    msg_topic.max(1) == open
+}
+
 /// Что окно просит у Telegram-части.
 #[derive(Debug)]
 pub enum Cmd {
@@ -210,6 +236,11 @@ pub enum Cmd {
     /// Вернуться ко входу по номеру.
     QrCancel,
     OpenChat(i64),
+    /// Список тем группы.
+    Topics { chat: i64 },
+    OpenTopic { chat: i64, topic: i32 },
+    TopicOlder { chat: i64, topic: i32, before_id: i32 },
+    ReadTopic { chat: i64, topic: i32, max_id: i32 },
     /// Подгрузить сообщения старше `before_id`.
     LoadOlder { chat: i64, before_id: i32 },
     Send { chat: i64, text: String, reply_to: Option<i32> },
@@ -269,6 +300,9 @@ pub enum Event {
     /// Ошибка, которую стоит показать (неверный код и т. п.).
     Error(String),
     Chats(Vec<Chat>),
+    Topics { chat: i64, list: Vec<Topic> },
+    /// Сообщения открытой темы; как `History`.
+    TopicHistory { chat: i64, topic: i32, msgs: Vec<Msg>, older: bool },
     /// Сообщения чата от старых к новым. `older` — это подгрузка вверх.
     History { chat: i64, msgs: Vec<Msg>, older: bool },
     New(Msg),
@@ -461,8 +495,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn general_topic_takes_unmarked_messages() {
+        assert!(in_topic(0, 1) && in_topic(1, 1) && in_topic(100, 100));
+        assert!(!in_topic(0, 100) && !in_topic(100, 1));
+    }
+
+    #[test]
     fn kept_messages_come_back() {
-        let msg = |id: i32| Msg { id, chat_id: 1, outgoing: false, sender: String::new(), text: format!("{id}"), date: 0, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None };
+        let msg = |id: i32| Msg { id, chat_id: 1, outgoing: false, sender: String::new(), text: format!("{id}"), date: 0, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0 };
         let mut kept = std::collections::BTreeMap::new();
         kept.insert(2, Msg { deleted: true, ..msg(2) });
         kept.insert(3, Msg { history: vec!["было".into()], ..msg(3) });
@@ -477,7 +517,7 @@ mod tests {
 
     #[test]
     fn new_message_moves_chat_under_pinned() {
-        let chat = |id, pinned| Chat { id, name: String::new(), last_text: String::new(), last_date: 0, unread: 0, kind: ChatKind::Group, read_outbox: 0, username: String::new(), pinned, muted: false, archived: false, unread_mark: false };
+        let chat = |id, pinned| Chat { id, name: String::new(), last_text: String::new(), last_date: 0, unread: 0, kind: ChatKind::Group, read_outbox: 0, username: String::new(), pinned, muted: false, archived: false, unread_mark: false, forum: false };
         let mut list = vec![chat(1, true), chat(2, false), chat(3, false)];
         assert!(bump_chat(&mut list, 3, "привет", 10, false, false));
         assert_eq!(list.iter().map(|c| c.id).collect::<Vec<_>>(), [1, 3, 2]);
@@ -520,8 +560,7 @@ mod tests {
             reply_to: Some(3), edited: true,
             spans: vec![Span { range: 0..4, kind: SpanKind::Link("https://x.y".into()) }],
             reactions: vec![Reaction { emoji: "👍".into(), count: 2, mine: true }],
-            service: None, read: true, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None,
-        };
+            service: None, read: true, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0 };
         let json = serde_json::to_string(&vec![m.clone()]).unwrap();
         let back: Vec<Msg> = serde_json::from_str(&json).unwrap();
         assert_eq!(back, vec![m]);
@@ -529,7 +568,7 @@ mod tests {
 
     #[test]
     fn folder_rules() {
-        let chat = |id, kind, unread| Chat { id, name: String::new(), last_text: String::new(), last_date: 0, unread, kind, read_outbox: 0, username: String::new(), pinned: false, muted: false, archived: false, unread_mark: false };
+        let chat = |id, kind, unread| Chat { id, name: String::new(), last_text: String::new(), last_date: 0, unread, kind, read_outbox: 0, username: String::new(), pinned: false, muted: false, archived: false, unread_mark: false, forum: false };
         let f = Folder { include: vec![7], groups: true, exclude: vec![9], exclude_read: true, ..Default::default() };
         assert!(f.contains(&chat(7, ChatKind::Contact, 0)), "явно включён");
         assert!(f.contains(&chat(1, ChatKind::Group, 2)), "по типу");

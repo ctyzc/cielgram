@@ -21,6 +21,7 @@ src/
   sticker_lottie.rs  Lottie frames: velato reads the file, vello_cpu draws it on the CPU
   vp9.rs        the VP9 decoder that ships with Windows (Media Foundation), one frame at a time, for WebM stickers
   tg/qr.rs      sign-in by QR code: token, its refresh, data centre move, cloud password
+  tg/forum.rs   groups with topics: the topic list, one topic's messages, read marks
   tg/mod.rs     the network thread: tokio + grammers; handles Cmd, produces Event; caches on disk; demo mode
   tg/emoji.rs   finds and downloads the files behind custom emoji
   tg/stickers.rs  recent stickers and installed sets for the panel, their thumbnails, sending
@@ -28,6 +29,7 @@ src/
   ui/emoji_text.rs  custom emoji inside message text: a gap in the line with the picture drawn over it
   ui/sticker_tab.rs  the sticker tab of the emoji panel; asks only for the set and the rows on screen
   ui/qr.rs      the QR code screen
+  ui/forum.rs   the topic list and the open topic
   ui/gifs.rs   small GIFs playing by themselves in the chat: a few at once, only while seen
   ui/groups.rs  the New group or channel window, members in the profile panel, confirmations
   groups.rs     requests and replies for groups and channels, and who may do what
@@ -56,7 +58,7 @@ GPUI window (ui.rs)  --Cmd-->  network thread (tg/mod.rs)  --Telegram-->  server
 
 ## Demo mode / Демо-режим
 
-`CIEL_DEMO=1` starts with fake chats and messages. Extra switches used for screenshots: `CIEL_DEMO_OPEN=1` (open the first chat), `CIEL_DEMO_MENU=1`, `CIEL_DEMO_INFO=1`, `CIEL_DEMO_SETTINGS=1`, `CIEL_DEMO_SEARCH=1`, `CIEL_DEMO_MEDIA=1`, `CIEL_DEMO_DRAFT=1` (type text, switch chat and back), `CIEL_DEMO_AUDIO=1` (play the demo voice message), `CIEL_DEMO_PASTE=1`, `CIEL_DEMO_JUMP=1`, `CIEL_DEMO_FORWARD=1`, `CIEL_DEMO_KEPT=1`, `CIEL_DEMO_CHATMENU=1`, `CIEL_DEMO_EMOJI=1`, `CIEL_DEMO_DOWNLOAD=1`, `CIEL_DEMO_ALBUM=1`, `CIEL_DEMO_FAIL=1`, `CIEL_DEMO_KEYS=1`, `CIEL_DEMO_QR=1` (the sign-in screens with a fake QR code).
+`CIEL_DEMO=1` starts with fake chats and messages. Extra switches used for screenshots: `CIEL_DEMO_OPEN=1` (open the first chat), `CIEL_DEMO_MENU=1`, `CIEL_DEMO_INFO=1`, `CIEL_DEMO_SETTINGS=1`, `CIEL_DEMO_SEARCH=1`, `CIEL_DEMO_MEDIA=1`, `CIEL_DEMO_DRAFT=1` (type text, switch chat and back), `CIEL_DEMO_AUDIO=1` (play the demo voice message), `CIEL_DEMO_PASTE=1`, `CIEL_DEMO_JUMP=1`, `CIEL_DEMO_FORWARD=1`, `CIEL_DEMO_KEPT=1`, `CIEL_DEMO_CHATMENU=1`, `CIEL_DEMO_EMOJI=1`, `CIEL_DEMO_DOWNLOAD=1`, `CIEL_DEMO_ALBUM=1`, `CIEL_DEMO_FAIL=1`, `CIEL_DEMO_KEYS=1`, `CIEL_DEMO_QR=1` (the sign-in screens with a fake QR code), `CIEL_DEMO_FORUM=1` (the second chat is a group with topics).
 
 ## Data on disk / Данные на диске
 
