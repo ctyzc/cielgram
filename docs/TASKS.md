@@ -16,7 +16,7 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) first: it explains the `Cmd` / `Event` r
 | 6 | Video: thumbnail and in-window preview ✅ | L | yes |
 | 7 | Albums (grouped photos) ✅ | M | yes |
 | 8 | Emoji panel and custom emoji ✅ | L | yes |
-| 9 | GIF and animated stickers | L | yes |
+| 9 | GIF and animated stickers (stickers done, GIF not yet) | L | yes |
 | 10 | Mute, archive, mark unread ✅ | M | yes |
 | 11 | Drafts per chat ✅ | S | no |
 | 12 | Scroll to a pinned or replied message ✅ | S | partly |

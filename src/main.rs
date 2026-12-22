@@ -4,11 +4,14 @@ mod emoji;
 mod kept;
 mod model;
 mod settings;
+mod sticker;
+mod sticker_check;
 mod tg;
 mod tray;
 mod theme;
 mod ui;
 mod video;
+mod vp9;
 
 use gpui_kit::*;
 

@@ -678,6 +678,10 @@ mod tests {
 
     #[test]
     fn demo_video_decodes_and_seeks() {
+        if !crate::vp9::has_mp4() {
+            eprintln!("пропущено: в Windows нет декодеров H.264 и AAC");
+            return;
+        }
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/demo.mp4");
         let s = open(&path, Duration::ZERO).unwrap();
         assert!((s.total.as_secs_f32() - 4.0).abs() < 0.3, "{:?}", s.total);

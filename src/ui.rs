@@ -15,6 +15,7 @@ use gpui_kit::{
 
 use crate::{
     audio,
+    sticker,
     video,
     model::{
         Chat, ChatInfo, Cmd, Drafts, Event, Folder, MediaKind, Msg, Phase, Span, SpanKind, fit_box, fmt_date, fmt_duration,
@@ -33,6 +34,7 @@ struct MediaState {
     /// Идущие скачивания: проценты. Пока запись есть, клик по вложению отменяет.
     progress: HashMap<(i64, i32), u8>,
     playback: Option<audio::Playback>,
+    stickers: sticker::Stickers,
 }
 
 fn open_path(path: &std::path::Path) {
@@ -231,6 +233,7 @@ impl Cielgram {
             }
         })
         .detach();
+        sticker_timer(cx);
 
         Self {
             pasted: None,
@@ -2308,6 +2311,29 @@ fn media_press(chat: i64, id: i32, w: WeakEntity<Cielgram>) -> impl Fn(&MouseDow
     }
 }
 
+/// Меняет кадры анимированных стикеров, пока они на экране.
+fn sticker_timer(cx: &mut Context<Cielgram>) {
+    cx.spawn(async move |this, cx| {
+        let mut wait = std::time::Duration::ZERO;
+        loop {
+            cx.background_executor().timer(wait).await;
+            let next = this.update(cx, |this, cx| {
+                let (old, changed, next) = this.media.borrow().stickers.tick();
+                for image in old {
+                    cx.drop_image(image, None);
+                }
+                if changed {
+                    cx.notify();
+                }
+                next
+            });
+            let Ok(next) = next else { break };
+            wait = next;
+        }
+    })
+    .detach();
+}
+
 /// Вложение внутри пузыря: картинка с нужными пропорциями или карточка файла.
 fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<AnyElement> {
     let mi = m.media.as_ref()?;
@@ -2336,13 +2362,21 @@ fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<
                 None => holder.flex().items_center().justify_center().child("🖼").into_any_element(),
             }
         }
-        MediaKind::Sticker => match (st.previews.get(&key), mi.animated) {
-            (Some(p), false) => div()
-                .id(("media", id as usize))
-                .size(px(160.))
-                .child(img(p.clone()).size(px(160.)).object_fit(ObjectFit::Contain))
-                .into_any_element(),
-            _ => div().text_size(px(64.)).child(mi.label.clone()).into_any_element(),
+        MediaKind::Sticker => match st.previews.get(&key) {
+            Some(p) => {
+                let holder = div().id(("media", id as usize)).size(px(160.));
+                let picture = if mi.animated {
+                    st.stickers.show(p).map(ImageSource::from)
+                } else {
+                    st.stickers.still(p).then(|| ImageSource::from(p.clone()))
+                };
+                match picture {
+                    Some(picture) => holder.child(img(picture).size(px(160.)).object_fit(ObjectFit::Contain)).into_any_element(),
+                    // Первый кадр ещё не готов или файл не разобрался: эмодзи в той же рамке.
+                    None => holder.text_size(px(64.)).child(mi.label.clone()).into_any_element(),
+                }
+            }
+            None => div().text_size(px(64.)).child(mi.label.clone()).into_any_element(),
         },
         MediaKind::Other => div().mb_1().child(mi.label.clone()).into_any_element(),
         MediaKind::Voice | MediaKind::Audio => {

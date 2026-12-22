@@ -211,7 +211,7 @@ fn media_info(m: &grammers_client::message::Message) -> Option<MediaInfo> {
     })
 }
 
-/// Фоновая загрузка превью фото и статичных стикеров в кэш.
+/// Фоновая загрузка превью фото и стикеров в кэш.
 #[derive(Clone)]
 struct Previews {
     dir: PathBuf,
@@ -244,7 +244,13 @@ impl Previews {
         };
         let ext = match &media {
             Media::Photo(p) if p.size().unwrap_or(0) < 12 * 1024 * 1024 => "jpg",
-            Media::Sticker(s) if s.document.mime_type() == Some("image/webp") => "webp",
+            // Стикеры маленькие (до 256 КБ у видео); всё, что заметно больше, не качаем.
+            Media::Sticker(s) if s.document.size().unwrap_or(0) < 1024 * 1024 => match s.document.mime_type() {
+                Some("image/webp") => "webp",
+                Some("application/x-tgsticker") => "tgs",
+                Some("video/webm") => "webm",
+                _ => return,
+            },
             _ => return,
         };
         let id = m.id();
@@ -1311,7 +1317,9 @@ fn demo_media(i: i32) -> Option<MediaInfo> {
         9 => mk(MediaKind::File, "отчёт-за-квартал.pdf", 1_300_000, 0, 0, 0, false),
         10 => mk(MediaKind::Voice, "", 48_000, 0, 0, 12, false),
         11 => mk(MediaKind::Photo, "", 240_000, 1280, 960, 0, false),
-        13 => mk(MediaKind::Sticker, "😂", 0, 0, 0, 0, true),
+        27 => mk(MediaKind::Sticker, "🔵", 0, 0, 0, 0, false),
+        28 => mk(MediaKind::Sticker, "🙂", 0, 0, 0, 0, true),
+        29 => mk(MediaKind::Sticker, "🌀", 0, 0, 0, 0, true),
         14 => mk(MediaKind::Video, "", 48_000, 320, 240, 4, false),
         16 => mk(MediaKind::Audio, "Демо — тон 440 Гц", 96_000, 0, 0, 8, false),
         _ => None,
@@ -1454,6 +1462,9 @@ pub fn demo() -> Handle {
                             if crate::video::poster(&video, &path).is_ok() {
                                 let _ = ev_tx.send(Event::MediaReady { chat: id, id: 14, path }).await;
                             }
+                        }
+                        for (sticker, path) in crate::sticker::demo() {
+                            let _ = ev_tx.send(Event::MediaReady { chat: id, id: sticker, path }).await;
                         }
                         let pinned = Msg { id: 5, chat_id: id, outgoing: false, sender: String::new(), text: "Закреплённое сообщение: правила чата".into(), date: now, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None };
                         let _ = ev_tx.send(Event::Pinned { chat: id, msg: Some(pinned) }).await;

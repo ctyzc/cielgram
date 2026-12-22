@@ -13,6 +13,9 @@ src/
   video.rs      video thumbnails and in-window playback (Windows Media Foundation)
   tg/download.rs  attachment download with progress and cancel
   ui/album.rs   albums drawn as one grid
+  sticker.rs    animated stickers: TGS (Lottie) and WebM (VP9 with alpha) frames, drawn only while on screen
+  sticker_check.rs  limits for sticker files from strangers, checked before any parsing library sees them
+  vp9.rs        the VP9 decoder that ships with Windows (Media Foundation), one frame at a time, for WebM stickers
   tg/mod.rs     the network thread: tokio + grammers; handles Cmd, produces Event; caches on disk; demo mode
   ui.rs         the GPUI window: login, chat list, message list, menus, panels
 ```
@@ -48,6 +51,8 @@ GPUI window (ui.rs)  --Cmd-->  network thread (tg/mod.rs)  --Telegram-->  server
 | Session, chat cache, avatars, settings | `%APPDATA%\cielgram-rs` |
 | Photo previews (auto-cleaned after 2 days) | `%TEMP%\cielgram-rs\media` |
 | Voice messages (played in the window) | `%TEMP%\cielgram-rs\media`, cleaned with the previews |
+| Videos (played in the window; "Save" copies to Downloads) | `%TEMP%\cielgram-rs\media`, cleaned with the previews |
+| Stickers (shown in the window) | `%TEMP%\cielgram-rs\media`, cleaned with the previews |
 | Downloaded files | the user's `Downloads` folder |
 
 API keys come from `TG_ID` / `TG_HASH` (environment or `config.txt`), or are baked into official release builds. **They must never appear in the source or in a commit.**

@@ -977,12 +977,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "flate2",
  "gpui-kit",
  "grammers-client",
  "grammers-mtsender",
  "grammers-session",
  "image",
  "opus-pure",
+ "rasterlottie",
  "rodio",
  "serde",
  "serde_json",
@@ -5966,6 +5968,19 @@ name = "rangemap"
 version = "1.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29c02dfcabcb2d496f41c9cdf9d5a33e115455225c68012e1a98f589e04dbffd"
+
+[[package]]
+name = "rasterlottie"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dec0be5cbb669d6a8685a7175f7c45b0beb9d704c6ac9b0c2322ea5cc64c28da"
+dependencies = [
+ "rustc-hash 2.1.5",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tiny-skia",
+]
 
 [[package]]
 name = "rav1e"
