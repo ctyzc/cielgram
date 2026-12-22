@@ -20,8 +20,10 @@ src/
   vp9.rs        the VP9 decoder that ships with Windows (Media Foundation), one frame at a time, for WebM stickers
   tg/mod.rs     the network thread: tokio + grammers; handles Cmd, produces Event; caches on disk; demo mode
   tg/emoji.rs   finds and downloads the files behind custom emoji
+  tg/stickers.rs  recent stickers and installed sets for the panel, their thumbnails, sending
   ui.rs         the GPUI window: login, chat list, message list, menus, panels
   ui/emoji_text.rs  custom emoji inside message text: a gap in the line with the picture drawn over it
+  ui/sticker_tab.rs  the sticker tab of the emoji panel; asks only for the set and the rows on screen
 ```
 
 ## How data flows / Как идут данные

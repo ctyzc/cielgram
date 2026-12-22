@@ -214,6 +214,20 @@ pub enum Cmd {
     /// Загрузить историю вокруг сообщения (переход из поиска).
     Jump { chat: i64, id: i32 },
     Pin { chat: i64, id: i32, pin: bool },
+    /// Недавние стикеры и список установленных наборов.
+    Stickers,
+    /// Стикеры одного набора.
+    StickerSet { set: i64 },
+    /// Картинки стикеров для сетки.
+    StickerThumbs { ids: Vec<i64> },
+    SendSticker { chat: i64, id: i64, reply_to: Option<i32> },
+}
+
+/// Стикер в панели: номер его файла у Telegram и эмодзи, которому он соответствует.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sticker {
+    pub id: i64,
+    pub emoji: String,
 }
 
 /// Сведения о чате для панели профиля.
@@ -259,6 +273,9 @@ pub enum Event {
     MediaReady { chat: i64, id: i32, path: std::path::PathBuf },
     /// Файл кастомного эмодзи скачан.
     EmojiReady { id: i64, path: std::path::PathBuf },
+    StickerLists { recent: Vec<Sticker>, sets: Vec<(i64, String)> },
+    StickerSet { set: i64, stickers: Vec<Sticker> },
+    StickerThumb { id: i64, path: std::path::PathBuf },
     /// Вложение скачано в папку «Загрузки».
     Downloaded { chat: i64, id: i32, path: std::path::PathBuf },
     SearchResults { chat: i64, query: String, msgs: Vec<Msg> },

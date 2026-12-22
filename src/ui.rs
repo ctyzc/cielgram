@@ -2,6 +2,7 @@
 
 mod album;
 mod emoji_text;
+mod sticker_tab;
 
 use crate::outgoing;
 use std::{cell::{Cell, RefCell}, collections::HashMap, ops::Range, path::PathBuf, rc::Rc};
@@ -63,6 +64,7 @@ pub struct Cielgram {
     chat_menu: Option<(i64, Point<Pixels>)>,
     emoji_open: bool,
     emoji_tab: usize,
+    sticker_tab: Rc<RefCell<sticker_tab::Stickers>>,
     kept: crate::kept::Kept,
     /// Что удалили сами из этого окна: такое не сохраняется.
     own_deleted: std::collections::HashSet<(i64, i32)>,
@@ -282,6 +284,7 @@ impl Cielgram {
             chat_menu: None,
             emoji_open: false,
             emoji_tab: 0,
+            sticker_tab: Default::default(),
             kept: crate::kept::Kept::new(crate::settings::dir().filter(|_| std::env::var_os("CIEL_DEMO").is_none())),
             own_deleted: Default::default(),
             live: Default::default(),
@@ -420,6 +423,19 @@ impl Cielgram {
                 if self.media.borrow_mut().emoji.files.insert(id, path.clone()) != Some(path) {
                     self.refresh_list(false, false, cx);
                 }
+            }
+            Event::StickerLists { recent, sets } => {
+                let mut st = self.sticker_tab.borrow_mut();
+                (st.recent, st.sets) = (recent, sets);
+                cx.notify();
+            }
+            Event::StickerSet { set, stickers } => {
+                self.sticker_tab.borrow_mut().loaded.insert(set, stickers);
+                cx.notify();
+            }
+            Event::StickerThumb { id, path } => {
+                self.sticker_tab.borrow_mut().thumbs.insert(id, path);
+                cx.notify();
             }
             Event::Progress { chat, id, percent } => {
                 {
@@ -2000,10 +2016,15 @@ impl Cielgram {
 
     fn emoji_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let (tabs, picks) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let (sends, redraws) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let (state, cmds) = (self.sticker_tab.clone(), self.tg.cmds.clone());
         crate::emoji::panel(
             self.emoji_tab,
             std::rc::Rc::new(move |tab, cx: &mut App| {
                 tabs.update(cx, |this, cx| {
+                    if tab == crate::emoji::STICKERS {
+                        this.sticker_tab.borrow_mut().reopen();
+                    }
                     this.emoji_tab = tab;
                     cx.notify();
                 })
@@ -2020,7 +2041,26 @@ impl Cielgram {
                     })
                     .ok();
             }),
+            move || {
+                sticker_tab::view(
+                    &state,
+                    &cmds,
+                    std::rc::Rc::new(move |id, cx: &mut App| {
+                        sends.update(cx, |this, cx| this.send_sticker(id, cx)).ok();
+                    }),
+                    std::rc::Rc::new(move |cx: &mut App| {
+                        redraws.update(cx, |_, cx| cx.notify()).ok();
+                    }),
+                )
+            },
         )
+    }
+
+    fn send_sticker(&mut self, id: i64, cx: &mut Context<Self>) {
+        let Some(chat) = self.selected else { return };
+        let reply_to = self.reply.take();
+        let _ = self.tg.cmds.send(Cmd::SendSticker { chat, id, reply_to });
+        cx.notify();
     }
 
     fn main_view(&mut self, cx: &mut Context<Self>) -> Div {

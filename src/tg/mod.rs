@@ -13,9 +13,10 @@ use tokio::sync::mpsc;
 
 mod download;
 mod emoji;
+mod stickers;
 
 use crate::outgoing;
-use crate::model::{ChatInfo, MediaInfo, MediaKind, Chat, ChatKind, Cmd, Event, Folder, LinkPreview, Msg, Phase, Reaction, Span, SpanKind};
+use crate::model::{ChatInfo, MediaInfo, MediaKind, Chat, ChatKind, Cmd, Event, Folder, LinkPreview, Msg, Phase, Reaction, Span, SpanKind, Sticker};
 
 pub struct Handle {
     pub cmds: mpsc::UnboundedSender<Cmd>,
@@ -600,7 +601,7 @@ async fn run(
             cmd = cmds.recv() => {
                 let Some(cmd) = cmd else { return Ok(()) };
                 match cmd {
-                    Cmd::Send { .. } | Cmd::Forward { .. } => { let _ = texts.send(cmd); }
+                    Cmd::Send { .. } | Cmd::Forward { .. } | Cmd::SendSticker { .. } => { let _ = texts.send(cmd); }
                     Cmd::SendFiles { .. } => { let _ = files.send(cmd); }
                     cmd => {
                         let (client, tx, refs) = (client.clone(), tx.clone(), refs.clone());
@@ -1372,6 +1373,9 @@ async fn handle_cmd(
             client.delete_messages(peer, &[id]).await?;
             let _ = tx.send(Event::Deleted { chat: Some(chat), ids: vec![id] }).await;
         }
+        cmd @ (Cmd::Stickers | Cmd::StickerSet { .. } | Cmd::StickerThumbs { .. } | Cmd::SendSticker { .. }) => {
+            stickers::run(client, tx, refs, cmd).await?
+        }
         _ => {}
     }
     Ok(())
@@ -1475,6 +1479,8 @@ pub fn demo() -> Handle {
                 Folder { id: 2, title: "Группы".into(), groups: true, ..Default::default() },
             ];
             let _ = ev_tx.send(Event::Folders(folders)).await;
+            // Сколько стикеров отправлено в демо: для номеров сообщений.
+            let mut sent = 0;
             while let Some(cmd) = cmd_rx.recv().await {
                 match cmd {
                     Cmd::Info { chat } => {
@@ -1615,6 +1621,38 @@ pub fn demo() -> Handle {
                     }
                     Cmd::MarkUnread { chat, on } => {
                         let _ = ev_tx.send(Event::ChatFlags { chat, muted: None, archived: None, unread_mark: Some(on) }).await;
+                    }
+                    Cmd::Stickers => {
+                        let stickers = |from: i64, n: i64| (from..from + n).map(|id| Sticker { id, emoji: ["🔵", "🙂", "🌀"][(id % 3) as usize].into() }).collect::<Vec<_>>();
+                        let sets = vec![(1, "Круги".to_string()), (2, "Набор с длинным названием".to_string())];
+                        let _ = ev_tx.send(Event::StickerLists { recent: stickers(0, 5), sets }).await;
+                    }
+                    Cmd::StickerSet { set } => {
+                        let stickers = (set * 100..set * 100 + 60).map(|id| Sticker { id, emoji: "🙂".into() }).collect();
+                        let _ = ev_tx.send(Event::StickerSet { set, stickers }).await;
+                    }
+                    Cmd::StickerThumbs { ids } => {
+                        for id in ids {
+                            let path = std::env::temp_dir().join(format!("cielgram-rs-demo-thumb-{}.png", id % 7));
+                            let k = (id % 7) as u8 * 36;
+                            let pic = image::RgbaImage::from_fn(96, 96, |x, y| {
+                                let inside = (x as i32 - 48).pow(2) + (y as i32 - 48).pow(2) < 46 * 46;
+                                image::Rgba([k, 255 - k, 180, if inside { 255 } else { 0 }])
+                            });
+                            if pic.save(&path).is_ok() {
+                                let _ = ev_tx.send(Event::StickerThumb { id, path }).await;
+                            }
+                        }
+                    }
+                    Cmd::SendSticker { chat, id, reply_to } => {
+                        // Отправленным становится один из трёх вшитых стикеров: по остатку от номера.
+                        let n = (id % 3) as usize;
+                        let Some((from, path)) = crate::sticker::demo().into_iter().nth(n) else { continue };
+                        let msg = Msg { id: 1001 + sent, chat_id: chat, outgoing: true, sender: String::new(), text: String::new(), date: now, reply_to, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: demo_media(from), forwarded: None, deleted: false, history: Vec::new(), link: None, group: None };
+                        sent += 1;
+                        let ready = Event::MediaReady { chat, id: msg.id, path };
+                        let _ = ev_tx.send(Event::New(msg)).await;
+                        let _ = ev_tx.send(ready).await;
                     }
                     Cmd::Send { chat, text, .. } => {
                         let _ = ev_tx
