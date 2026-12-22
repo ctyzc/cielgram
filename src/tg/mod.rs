@@ -17,6 +17,7 @@ mod forum;
 mod groups;
 mod qr;
 mod stickers;
+mod translate;
 
 use crate::outgoing;
 use crate::model::{ChatInfo, MediaInfo, MediaKind, Chat, ChatKind, Cmd, Event, Folder, LinkPreview, Msg, Phase, Reaction, Span, SpanKind, Sticker};
@@ -1448,6 +1449,10 @@ async fn handle_cmd(
         cmd @ (Cmd::Topics { .. } | Cmd::OpenTopic { .. } | Cmd::TopicOlder { .. } | Cmd::ReadTopic { .. }) => {
             forum::run(client, tx, refs, cmd).await?
         }
+        Cmd::Translate { chat, id, lang } => {
+            let result = translate::run(client, refs, chat, id, lang.into()).await;
+            let _ = tx.send(Event::Translated { chat, id, result }).await;
+        }
         _ => {}
     }
     Ok(())
@@ -1574,6 +1579,15 @@ pub fn demo() -> Handle {
                             list: vec!["Анна".into(), "Вы".into(), "Борис".into()],
                         };
                         let _ = ev_tx.send(Event::Info { chat, info }).await;
+                    }
+                    Cmd::Translate { chat, id, lang } => {
+                        // Немецкий в демо изображает отказ.
+                        let result = if lang == "de" {
+                            Err(crate::translate::explain("PREMIUM_ACCOUNT_REQUIRED"))
+                        } else {
+                            Ok(format!("[{lang}] Демо-перевод сообщения {id}: так он выглядит под оригиналом."))
+                        };
+                        let _ = ev_tx.send(Event::Translated { chat, id, result }).await;
                     }
                     Cmd::Group(request) => {
                         let _ = ev_tx.send(Event::Group(demo_groups.handle(request))).await;

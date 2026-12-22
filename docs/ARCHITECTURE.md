@@ -33,6 +33,7 @@ src/
   ui/gifs.rs   small GIFs playing by themselves in the chat: a few at once, only while seen
   ui/groups.rs  the New group or channel window, members in the profile panel, confirmations
   groups.rs     requests and replies for groups and channels, and who may do what
+  translate.rs  message translation by Telegram: languages, refusals, what was translated; tg/ and ui/ have its request and view
   privacy.rs    streamer mode: what is masked on screen, and keeping the window out of capture
   filters.rs    the user's message filters; ui/filters.rs is their window and the placeholder
   tg/groups.rs  creating groups and channels, adding, removing and promoting members

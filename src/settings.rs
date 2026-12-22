@@ -12,6 +12,7 @@ static KEEP_DELETED: AtomicBool = AtomicBool::new(false);
 static PROXY: Mutex<String> = Mutex::new(String::new());
 static CHECK_UPDATES: AtomicBool = AtomicBool::new(true);
 static STREAMER: AtomicBool = AtomicBool::new(false);
+static LANGUAGE: Mutex<String> = Mutex::new(String::new());
 static FILE: OnceLock<PathBuf> = OnceLock::new();
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -32,6 +33,8 @@ struct Stored {
     check_updates: bool,
     #[serde(default)]
     streamer: bool,
+    #[serde(default)]
+    language: String,
 }
 
 fn yes() -> bool {
@@ -49,13 +52,14 @@ pub fn load(dir: &Path) {
         set_proxy(s.proxy);
         CHECK_UPDATES.store(s.check_updates, Ordering::Relaxed);
         STREAMER.store(s.streamer, Ordering::Relaxed);
+        set_language(&s.language);
     }
     let _ = FILE.set(file);
 }
 
 pub fn save() {
     let Some(file) = FILE.get() else { return };
-    let s = Stored { notify: notify(), flash: flash(), close_to_tray: close_to_tray(), ghost: ghost(), keep_deleted: keep_deleted(), proxy: proxy(), check_updates: check_updates(), streamer: streamer() };
+    let s = Stored { notify: notify(), flash: flash(), close_to_tray: close_to_tray(), ghost: ghost(), keep_deleted: keep_deleted(), proxy: proxy(), check_updates: check_updates(), streamer: streamer(), language: language().into() };
     if let Ok(bytes) = serde_json::to_vec_pretty(&s) {
         if let Some(parent) = file.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -132,6 +136,15 @@ pub fn check_updates() -> bool {
 }
 pub fn set_check_updates(v: bool) {
     CHECK_UPDATES.store(v, Ordering::Relaxed);
+}
+/// Язык перевода сообщений.
+pub fn language() -> &'static str {
+    LANGUAGE.lock().map_or("ru", |l| crate::translate::known(&l))
+}
+pub fn set_language(v: &str) {
+    if let Ok(mut l) = LANGUAGE.lock() {
+        *l = v.to_string();
+    }
 }
 /// Режим стримера, см. `privacy`.
 pub fn streamer() -> bool {

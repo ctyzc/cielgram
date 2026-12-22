@@ -8,6 +8,7 @@ mod gifs;
 mod groups;
 mod qr;
 mod sticker_tab;
+mod translate;
 
 use crate::outgoing;
 use crate::privacy;
@@ -90,6 +91,7 @@ pub struct Cielgram {
     info_open: bool,
     groups: groups::Groups,
     filters: filters::FilterUi,
+    translations: Rc<RefCell<crate::translate::Translations>>,
     info: HashMap<i64, ChatInfo>,
     settings_open: bool,
     updates: Entity<crate::update_view::Updates>,
@@ -278,6 +280,7 @@ impl Cielgram {
             info_open: false,
             groups: groups::Groups::new(window, cx),
             filters: filters::FilterUi::new(window, cx),
+            translations: Default::default(),
             info: HashMap::new(),
             settings_open: std::env::var_os("CIEL_DEMO_SETTINGS").is_some(),
             updates: cx.new(crate::update_view::Updates::new),
@@ -426,6 +429,7 @@ impl Cielgram {
                 self.error = Some(e);
             }
             Event::Group(reply) => self.group_event(reply, window, cx),
+            Event::Translated { chat, id, result } => self.translated(chat, id, result, cx),
             Event::Info { chat, info } => {
                 self.info.insert(chat, info);
                 cx.notify();
@@ -1239,6 +1243,7 @@ impl Cielgram {
             .child(toggle(self, "set-keep", "Сохранять удалённые и изменённые", "Удалённые собеседником остаются у вас, у изменённых виден прежний текст", crate::settings::keep_deleted(), cx, crate::settings::set_keep_deleted))
             .child(toggle(self, "set-streamer", "Режим стримера", "Прячет имена, номера, аватарки и превью и убирает окно из захвата экрана", privacy::on(), cx, crate::settings::set_streamer))
             .children((!privacy::apply_capture()).then(|| div().px_3().text_xs().text_color(c(theme::RED)).child("Windows не дала убрать окно из захвата экрана")))
+            .child(self.language_setting(cx))
             .child(div().px_3().py_1().flex().child(self.pill("open-filters", "Фильтры сообщений…", cx, |this, _, cx| this.open_filters(cx))));
         let card = card.child(
             div()
@@ -1922,6 +1927,14 @@ impl Cielgram {
         })));
         if !m.text.is_empty() {
             let text = m.text.clone();
+            list = list.child(item("m-translate", self.translate_label(&m), false, cx, Box::new(move |this, _, cx| {
+                if let Some(chat) = this.selected {
+                    this.translate_click(chat, id, &text, cx);
+                }
+            })));
+        }
+        if !m.text.is_empty() {
+            let text = m.text.clone();
             list = list.child(item("m-copy", "Копировать текст", false, cx, Box::new(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
             })));
@@ -2254,6 +2267,7 @@ impl Cielgram {
         let picked = self.picked.clone();
         let media_state = self.media.clone();
         let filter_list = self.filters.list.clone();
+        let translations = self.translations.clone();
         let this = cx.entity().downgrade();
         let list = MessageScroller::new("history", self.scroller.clone(), move |ix, _, _| {
             let all = shown.borrow();
@@ -2296,6 +2310,7 @@ impl Cielgram {
                 Some(album::grid(&members, &media_state.borrow(), &weak))
             };
             let card = link_card(&m, &media_state.borrow());
+            let card = translate::under(&translations.borrow(), &m, card);
             let text = (!m.text.is_empty()).then(|| message_text(&m, &media_state.borrow(), &weak));
             bubble(&m, quote, picked.get() == Some(id), extra, card, &weak, text)
                 .id(("msg", id as usize))

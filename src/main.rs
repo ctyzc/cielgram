@@ -4,6 +4,7 @@ mod emoji;
 mod groups;
 mod filters;
 mod privacy;
+mod translate;
 mod kept;
 mod model;
 mod outgoing;

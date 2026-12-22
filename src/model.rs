@@ -273,6 +273,7 @@ pub enum Cmd {
     SendSticker { chat: i64, id: i64, reply_to: Option<i32> },
     /// Группы и каналы: создание и участники.
     Group(crate::groups::Request),
+    Translate { chat: i64, id: i32, lang: &'static str },
 }
 
 /// Стикер в панели: номер его файла у Telegram и эмодзи, которому он соответствует.
@@ -334,6 +335,7 @@ pub enum Event {
     StickerSet { set: i64, stickers: Vec<Sticker> },
     StickerThumb { id: i64, path: std::path::PathBuf },
     Group(crate::groups::Reply),
+    Translated { chat: i64, id: i32, result: Result<String, String> },
     /// Вложение скачано в папку «Загрузки».
     Downloaded { chat: i64, id: i32, path: std::path::PathBuf },
     SearchResults { chat: i64, query: String, msgs: Vec<Msg> },
