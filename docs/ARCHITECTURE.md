@@ -7,6 +7,7 @@ src/
   theme.rs      ciel colours, radii, animation durations and easing
   settings.rs   settings.json (notifications, flash, close to tray)
   tray.rs       hidden Win32 window: tray icon, balloon notifications, tray menu
+  audio.rs      voice and audio player: decoding (Ogg/Opus and rodio formats), playback state, the bubble card
   tg/mod.rs     the network thread: tokio + grammers; handles Cmd, produces Event; caches on disk; demo mode
   ui.rs         the GPUI window: login, chat list, message list, menus, panels
 ```
@@ -33,7 +34,7 @@ GPUI window (ui.rs)  --Cmd-->  network thread (tg/mod.rs)  --Telegram-->  server
 
 ## Demo mode / Демо-режим
 
-`CIEL_DEMO=1` starts with fake chats and messages. Extra switches used for screenshots: `CIEL_DEMO_OPEN=1` (open the first chat), `CIEL_DEMO_MENU=1`, `CIEL_DEMO_INFO=1`, `CIEL_DEMO_SETTINGS=1`, `CIEL_DEMO_SEARCH=1`, `CIEL_DEMO_MEDIA=1`.
+`CIEL_DEMO=1` starts with fake chats and messages. Extra switches used for screenshots: `CIEL_DEMO_OPEN=1` (open the first chat), `CIEL_DEMO_MENU=1`, `CIEL_DEMO_INFO=1`, `CIEL_DEMO_SETTINGS=1`, `CIEL_DEMO_SEARCH=1`, `CIEL_DEMO_MEDIA=1`, `CIEL_DEMO_AUDIO=1` (play the demo voice message).
 
 ## Data on disk / Данные на диске
 
@@ -41,6 +42,7 @@ GPUI window (ui.rs)  --Cmd-->  network thread (tg/mod.rs)  --Telegram-->  server
 |---|---|
 | Session, chat cache, avatars, settings | `%APPDATA%\cielgram-rs` |
 | Photo previews (auto-cleaned after 2 days) | `%TEMP%\cielgram-rs\media` |
+| Voice messages (played in the window) | `%TEMP%\cielgram-rs\media`, cleaned with the previews |
 | Downloaded files | the user's `Downloads` folder |
 
 API keys come from `TG_ID` / `TG_HASH` (environment or `config.txt`), or are baked into official release builds. **They must never appear in the source or in a commit.**
