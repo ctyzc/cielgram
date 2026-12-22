@@ -276,7 +276,7 @@ impl Cielgram {
                     .text_color(c(theme::FG))
                     .hover(|s| s.bg(c(theme::DIALOG_OVER)))
                     .when(on, |d| d.bg(c(theme::DIALOG_ACTIVE)))
-                    .child(p.name)
+                    .child(crate::privacy::person(crate::privacy::on(), p.id, &p.name))
                     .children(on.then_some("✓"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(form) = &mut this.groups.form {
@@ -364,7 +364,7 @@ impl Cielgram {
         if !matches!(ch.kind, ChatKind::Group | ChatKind::Channel) {
             return None;
         }
-        let name = ch.name.clone();
+        let name = crate::privacy::chat_name(crate::privacy::on(), ch);
         if self.groups.asked.insert(chat) {
             self.group_request(Request::Members { chat });
         }
@@ -391,7 +391,7 @@ impl Cielgram {
         }
         for (i, m) in members.list.iter().enumerate() {
             let user = m.person.id;
-            let who = m.person.name.clone();
+            let who = crate::privacy::person(crate::privacy::on(), user, &m.person.name);
             let rank = match m.rank {
                 Rank::Owner => "владелец",
                 Rank::Admin => "админ",
@@ -424,7 +424,7 @@ impl Cielgram {
                 })));
             }
             if m.can_remove {
-                let text = format!("«{name}»: удалить участника {}?", m.person.name);
+                let text = format!("«{name}»: удалить участника {who}?");
                 row = row.child(action(("member-remove", i), "Удалить").on_click(cx.listener(move |this, _, _, cx| {
                     let request = Request::Remove { chat, user };
                     this.groups.confirm = Some(Confirm { text: text.clone(), button: "Удалить", request });

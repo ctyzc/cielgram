@@ -20,23 +20,34 @@ fn main_window() -> HWND {
     unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) }
 }
 
-/// Видно ли главное окно: не спрятано в трей и не свёрнуто.
-pub fn main_visible() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId, IsIconic, IsWindowVisible};
+/// Главное окно именно этого процесса: рядом может работать вторая копия.
+fn own_window() -> Option<HWND> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId};
     let title = wide("ciel");
     let mut w = std::ptr::null_mut();
     loop {
         w = unsafe { FindWindowExW(std::ptr::null_mut(), w, std::ptr::null(), title.as_ptr()) };
         if w.is_null() {
-            return true;
+            return None;
         }
-        // Только своё окно: рядом может работать вторая копия.
         let mut process = 0;
         unsafe { GetWindowThreadProcessId(w, &mut process) };
         if process == std::process::id() {
-            return unsafe { IsWindowVisible(w) != 0 && IsIconic(w) == 0 };
+            return Some(w);
         }
     }
+}
+
+/// Видно ли главное окно: не спрятано в трей и не свёрнуто.
+pub fn main_visible() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+    own_window().is_none_or(|w| unsafe { IsWindowVisible(w) != 0 && IsIconic(w) == 0 })
+}
+
+/// Убирает главное окно из захвата экрана (снимки, запись, трансляции) или возвращает.
+pub fn set_capture_hidden(hide: bool) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE};
+    own_window().is_some_and(|w| unsafe { SetWindowDisplayAffinity(w, if hide { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) != 0 })
 }
 
 /// Прячет главное окно (значок в трее остаётся).

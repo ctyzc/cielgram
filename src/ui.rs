@@ -2,6 +2,7 @@
 
 mod album;
 mod emoji_text;
+mod filters;
 mod forum;
 mod gifs;
 mod groups;
@@ -9,6 +10,7 @@ mod qr;
 mod sticker_tab;
 
 use crate::outgoing;
+use crate::privacy;
 use std::{cell::{Cell, RefCell}, collections::HashMap, ops::Range, path::PathBuf, rc::Rc};
 
 use gpui_kit::{
@@ -87,6 +89,7 @@ pub struct Cielgram {
     proxy_note: Option<String>,
     info_open: bool,
     groups: groups::Groups,
+    filters: filters::FilterUi,
     info: HashMap<i64, ChatInfo>,
     settings_open: bool,
     updates: Entity<crate::update_view::Updates>,
@@ -274,6 +277,7 @@ impl Cielgram {
             proxy_note: None,
             info_open: false,
             groups: groups::Groups::new(window, cx),
+            filters: filters::FilterUi::new(window, cx),
             info: HashMap::new(),
             settings_open: std::env::var_os("CIEL_DEMO_SETTINGS").is_some(),
             updates: cx.new(crate::update_view::Updates::new),
@@ -776,8 +780,10 @@ impl Cielgram {
                     crate::model::bump_chat(&mut self.chats, chat, text, m.date, m.outgoing, seen);
                 }
                 let muted = self.chats.iter().any(|c| c.id == chat && c.muted);
+                // Скрытое фильтром не должно напоминать о себе.
+                let filtered = !m.outgoing && self.filters.list.borrow().matches(chat, &m.text);
                 if !m.outgoing {
-                    if muted && !window_focused() {
+                    if (muted || filtered) && !window_focused() {
                         // Чат без звука: ни мигания, ни уведомления.
                     } else if !window_focused() {
                         if crate::settings::flash() {
@@ -786,6 +792,7 @@ impl Cielgram {
                         let name = self.chats.iter().find(|c| c.id == chat).map(|c| c.name.clone()).unwrap_or_default();
                         let body = if m.text.is_empty() { "Вложение".to_string() } else { short(&m.text, 120) };
                         if crate::settings::notify() {
+                            let (name, body) = privacy::notification(privacy::on(), name, body);
                             crate::tray::notify(&name, &body);
                         }
                     } else if self.selected == Some(chat) && !self.is_forum(chat) {
@@ -1061,7 +1068,7 @@ impl Cielgram {
             .iter()
             .map(|m| {
                 let id = m.id;
-                let who = if m.outgoing { "Вы".to_string() } else if m.sender.is_empty() { String::new() } else { m.sender.clone() };
+                let who = if m.outgoing { "Вы".to_string() } else if privacy::on() { String::new() } else { m.sender.clone() };
                 div()
                     .id(("res", id as usize))
                     .px_3()
@@ -1079,7 +1086,11 @@ impl Cielgram {
                             .text_color(c(theme::SUB))
                             .child(format!("{} {}  {}", fmt_date(m.date), fmt_time(m.date), who)),
                     )
-                    .child(div().text_color(c(theme::FG)).child(short(&m.text, 140)))
+                    .child(div().text_color(c(theme::FG)).child(if self.filters.list.borrow().hides(chat, id, m.outgoing, &m.text) {
+                        "Скрыто фильтром".to_string()
+                    } else {
+                        short(&m.text, 140)
+                    }))
             })
             .collect();
         col.children(rows).into_any_element()
@@ -1123,7 +1134,7 @@ impl Cielgram {
                     })),
             );
         let avatar = div().size(px(96.)).flex().items_center().justify_center().rounded_full().overflow_hidden().bg(c(theme::DIALOG_ACTIVE));
-        col = col.child(div().flex().justify_center().py_2().child(match self.avatars.get(&chat) {
+        col = col.child(div().flex().justify_center().py_2().child(match self.avatars.get(&chat).filter(|_| !privacy::on()) {
             Some(p) => avatar.child(img(p.clone()).size(px(96.)).object_fit(ObjectFit::Cover)),
             None => avatar.text_size(px(36.)).child(title.chars().next().map(|c| c.to_string()).unwrap_or_default()),
         }));
@@ -1136,7 +1147,7 @@ impl Cielgram {
                 .child(div().text_xs().text_color(c(theme::SUB)).child(label.to_string()))
                 .child(div().text_color(c(theme::FG)).child(value))
         };
-        match self.info.get(&chat) {
+        match self.info.get(&chat).map(|i| privacy::info(privacy::on(), i)) {
             None => col = col.child(div().text_color(c(theme::SUB)).child("Загрузка…")),
             Some(i) => {
                 if !i.username.is_empty() {
@@ -1225,7 +1236,10 @@ impl Cielgram {
             .child(toggle(self, "set-flash", "Мигание на панели задач", "Кнопка окна мигает при новом сообщении", crate::settings::flash(), cx, crate::settings::set_flash))
             .child(toggle(self, "set-tray", "Сворачивать в трей", "Крестик прячет окно в трей, выйти можно из меню значка", crate::settings::close_to_tray(), cx, crate::settings::set_close_to_tray))
             .child(toggle(self, "set-ghost", "Режим призрака", "Собеседник не видит, что вы прочитали", crate::settings::ghost(), cx, crate::settings::set_ghost))
-            .child(toggle(self, "set-keep", "Сохранять удалённые и изменённые", "Удалённые собеседником остаются у вас, у изменённых виден прежний текст", crate::settings::keep_deleted(), cx, crate::settings::set_keep_deleted));
+            .child(toggle(self, "set-keep", "Сохранять удалённые и изменённые", "Удалённые собеседником остаются у вас, у изменённых виден прежний текст", crate::settings::keep_deleted(), cx, crate::settings::set_keep_deleted))
+            .child(toggle(self, "set-streamer", "Режим стримера", "Прячет имена, номера, аватарки и превью и убирает окно из захвата экрана", privacy::on(), cx, crate::settings::set_streamer))
+            .children((!privacy::apply_capture()).then(|| div().px_3().text_xs().text_color(c(theme::RED)).child("Windows не дала убрать окно из захвата экрана")))
+            .child(div().px_3().py_1().flex().child(self.pill("open-filters", "Фильтры сообщений…", cx, |this, _, cx| this.open_filters(cx))));
         let card = card.child(
             div()
                 .px_3()
@@ -1281,7 +1295,7 @@ impl Cielgram {
             .chats
             .iter()
             .filter(|ch| q.is_empty() || ch.name.to_lowercase().contains(&q))
-            .map(|ch| (ch.id, ch.name.clone()))
+            .map(|ch| (ch.id, privacy::chat_name(privacy::on(), ch)))
             .collect();
         let rows: Vec<_> = found
             .into_iter()
@@ -1988,7 +2002,7 @@ impl Cielgram {
         let active = self.selected == Some(id);
         let initial =
             chat.name.chars().next().map(|ch| ch.to_uppercase().to_string()).unwrap_or_default();
-        let avatar = self.avatars.get(&id).cloned();
+        let avatar = self.avatars.get(&id).filter(|_| !privacy::on()).cloned();
         div()
             .id(("chat", id as usize))
             .flex()
@@ -2166,7 +2180,13 @@ impl Cielgram {
                     }
             })
             .filter(|ch| q.is_empty() || ch.name.to_lowercase().contains(&q))
-            .cloned()
+            .map(|ch| {
+                let mut ch = privacy::chat(privacy::on(), ch);
+                if !privacy::on() && self.filters.list.borrow().matches(ch.id, &ch.last_text) {
+                    ch.last_text = "Скрыто фильтром".into();
+                }
+                ch
+            })
             .collect();
         let rows: Vec<AnyElement> =
             chats.iter().map(|ch| self.chat_row(ch, cx).into_any_element()).collect();
@@ -2233,6 +2253,7 @@ impl Cielgram {
         let shown = self.shown.clone();
         let picked = self.picked.clone();
         let media_state = self.media.clone();
+        let filter_list = self.filters.list.clone();
         let this = cx.entity().downgrade();
         let list = MessageScroller::new("history", self.scroller.clone(), move |ix, _, _| {
             let all = shown.borrow();
@@ -2246,8 +2267,23 @@ impl Cielgram {
                 members = all[range].to_vec();
                 m = album::representative(&members);
             }
+            {
+                // Альбом прячется целиком, если подходит подпись любого из его сообщений.
+                let filters = filter_list.borrow();
+                let hidden = |x: &&Msg| filters.hides(x.chat_id, x.id, x.outgoing, &x.text);
+                if let Some(x) = members.iter().chain([&m]).find(hidden) {
+                    return filters::placeholder(x.chat_id, x.id, &this).into_any_element();
+                }
+            }
+            privacy::message(privacy::on(), &mut m);
             let quote = m.reply_to.map(|rid| {
-                let text = all.iter().find(|x| x.id == rid).map(|x| short(&x.text, 60));
+                let text = all.iter().find(|x| x.id == rid).map(|x| {
+                    if filter_list.borrow().hides(x.chat_id, x.id, x.outgoing, &x.text) {
+                        "Скрыто фильтром".to_string()
+                    } else {
+                        privacy::preview(privacy::on(), short(&x.text, 60))
+                    }
+                });
                 (rid, text.unwrap_or_else(|| "Ответ на сообщение".to_string()))
             });
             drop(all);
@@ -2279,7 +2315,7 @@ impl Cielgram {
         let mut context = None;
         if let Some(rid) = self.reply {
             let t = self.shown.borrow().iter().find(|x| x.id == rid).map(|x| short(&x.text, 80));
-            context = Some(format!("Ответ: {}", t.unwrap_or_default()));
+            context = Some(format!("Ответ: {}", privacy::preview(privacy::on(), t.unwrap_or_default())));
         } else if self.editing.is_some() {
             context = Some("Изменение сообщения".to_string());
         }
@@ -2310,7 +2346,7 @@ impl Cielgram {
                     .chats
                     .iter()
                     .find(|ch| ch.id == id)
-                    .map(|ch| ch.name.clone())
+                    .map(|ch| privacy::chat_name(privacy::on(), ch))
                     .unwrap_or_default();
                 div()
                     .flex_1()
@@ -2393,7 +2429,11 @@ impl Cielgram {
                             .text_sm()
                             .text_color(c(theme::DIALOG_TEXT))
                             .truncate()
-                            .child(format!("📌 {}", short(&p.text, 100)))
+                            .child(format!("📌 {}", if self.filters.list.borrow().hides(id, p.id, p.outgoing, &p.text) {
+                                "Скрыто фильтром".to_string()
+                            } else {
+                                privacy::preview(privacy::on(), short(&p.text, 100))
+                            }))
                     }))
                     .child(div().flex_1().min_h_0().child(if self.search_open {
                         self.results_view(id, cx)
@@ -2471,10 +2511,11 @@ impl Cielgram {
         }
         let new_chat = self.group_form(cx);
         let confirm = self.group_confirm(cx);
+        let filters = self.filters_view(cx);
         let settings = self.settings_open.then(|| self.settings_view(cx));
         let chat_menu = self.chat_menu.map(|(chat, pos)| self.chat_menu_view(chat, pos, cx));
         let forward = self.forwarding.map(|(from, id)| self.forward_view(from, id, cx));
-        div().size_full().relative().flex().gap_2().p_2().child(sidebar).child(pane).children(menu).children(settings).children(forward).children(chat_menu).children(new_chat).children(confirm)
+        div().size_full().relative().flex().gap_2().p_2().child(sidebar).child(pane).children(menu).children(settings).children(forward).children(chat_menu).children(new_chat).children(confirm).children(filters)
     }
 }
 
@@ -2919,6 +2960,7 @@ fn bubble(
 
 impl Render for Cielgram {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        privacy::apply_capture();
         let body = match self.phase.clone() {
             Phase::Connecting => div()
                 .size_full()

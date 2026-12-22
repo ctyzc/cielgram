@@ -1013,6 +1013,7 @@ dependencies = [
  "image",
  "opus-pure",
  "qrcode",
+ "regex",
  "rodio",
  "serde",
  "serde_json",

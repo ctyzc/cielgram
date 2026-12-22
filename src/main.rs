@@ -2,6 +2,8 @@
 mod audio;
 mod emoji;
 mod groups;
+mod filters;
+mod privacy;
 mod kept;
 mod model;
 mod outgoing;
