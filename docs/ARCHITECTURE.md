@@ -15,6 +15,8 @@ src/
   ui/album.rs   albums drawn as one grid
   sticker.rs    animated stickers: TGS (Lottie) and WebM (VP9 with alpha) frames, drawn only while on screen
   sticker_check.rs  limits for sticker files from strangers, checked before any parsing library sees them
+  sticker_fix.rs  rewrites what the Lottie library does not take: rounded corners, values Telegram leaves out
+  sticker_lottie.rs  Lottie frames: velato reads the file, vello_cpu draws it on the CPU
   vp9.rs        the VP9 decoder that ships with Windows (Media Foundation), one frame at a time, for WebM stickers
   tg/mod.rs     the network thread: tokio + grammers; handles Cmd, produces Event; caches on disk; demo mode
   ui.rs         the GPUI window: login, chat list, message list, menus, panels

@@ -15,7 +15,8 @@ serde_json = "1"
 anyhow = "1"
 rodio = { version = "0.23", default-features = false, features = ["playback", "mp3", "mp4", "flac", "vorbis", "wav"] }
 opus-pure = "0.2"
-rasterlottie = { version = "0.3", default-features = false }
+velato = { version = "0.13", default-features = false }
+vello_cpu = { version = "0.5", default-features = false, features = ["std", "u8_pipeline"] }
 flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg"] }
 

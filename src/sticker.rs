@@ -21,6 +21,7 @@ use gpui_kit::*;
 
 use crate::{
     sticker_check::{self as check, MAX_FILE, MAX_FRAMES, MAX_JSON},
+    sticker_lottie::Lottie,
     vp9::{Decoder, Picture, Runtime},
 };
 
@@ -207,23 +208,20 @@ fn play(path: &Path, tx: &mpsc::SyncSender<Frame>) -> anyhow::Result<()> {
 
 /// TGS: кадры рисуются по одному, не чаще тридцати в секунду.
 fn tgs(file: &[u8], mut send: impl FnMut(Frame) -> bool) -> anyhow::Result<()> {
-    use rasterlottie::{Animation, RenderConfig, Renderer, Rgba8};
     let mut json = String::new();
     flate2::read::GzDecoder::new(file).take(MAX_JSON as u64 + 1).read_to_string(&mut json)?;
     anyhow::ensure!(json.len() <= MAX_JSON, "слишком большой файл");
-    check::lottie(&json)?;
-    let a = Animation::from_json_str(&json)?;
-    let prepared = Renderer::default().prepare(&a)?;
-    let config = RenderConfig::new(Rgba8::new(0, 0, 0, 0), SIDE as f32 / a.width.max(a.height) as f32);
-    let step = (a.frame_rate / 30.0).round().max(1.0);
-    let len = Duration::from_secs_f32(step / a.frame_rate);
+    let mut lottie = Lottie::new(check::lottie(&json)?, SIDE as u16)?;
+    let (from, to, rate) = lottie.frames();
+    let (w, h) = lottie.size();
+    let step = (rate / 30.0).round().max(1.0);
+    let len = Duration::from_secs_f64(step / rate);
     loop {
-        let mut at = a.in_point;
-        while at < a.out_point {
+        let mut at = from;
+        while at < to {
             let started = Instant::now();
-            let f = prepared.render_frame(at, config)?;
+            let mut data = lottie.render(at, SLOW)?;
             anyhow::ensure!(started.elapsed() < SLOW, "кадр рисуется слишком долго");
-            let mut data = f.pixels;
             for px in data.chunks_exact_mut(4) {
                 let alpha = px[3] as u32;
                 if alpha != 0 && alpha != 255 {
@@ -233,7 +231,7 @@ fn tgs(file: &[u8], mut send: impl FnMut(Frame) -> bool) -> anyhow::Result<()> {
                 }
                 px.swap(0, 2);
             }
-            if !send(Frame { w: f.width, h: f.height, data, len }) {
+            if !send(Frame { w, h, data, len }) {
                 return Ok(());
             }
             at += step;
@@ -473,6 +471,73 @@ mod tests {
         assert_eq!((got[0].w, got[0].h), (320, 320));
         assert_eq!(alpha(&got[0], 2, 2), 0);
         assert!(got[0].data != got[15].data);
+    }
+
+    /// Один кадр самодельной анимации 512×512 из слоя с фигурами `shapes`; сторона кадра — 320.
+    fn drawn(shapes: &str, layer: &str) -> anyhow::Result<Frame> {
+        use std::io::Write;
+        let json = format!(
+            r#"{{"fr":60,"ip":0,"op":60,"w":512,"h":512,"layers":[{{"ty":4,"ip":0,"op":60,"ks":{{}}{layer},"shapes":[{shapes}]}}]}}"#
+        );
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+        gz.write_all(json.as_bytes())?;
+        let mut got = None;
+        tgs(&gz.finish()?, |f| {
+            got = Some(f);
+            false
+        })?;
+        got.ok_or_else(|| anyhow::anyhow!("нет кадра"))
+    }
+
+    const WHITE: &str = r#"{"ty":"fl","c":{"a":0,"k":[1,1,1,1]}}"#;
+    /// Квадрат 400×400 посередине, обычным контуром.
+    const SQUARE: &str = r#"{"ty":"sh","ks":{"a":0,"k":{"c":true,"v":[[56,56],[456,56],[456,456],[56,456]],"i":[[0,0],[0,0],[0,0],[0,0]],"o":[[0,0],[0,0],[0,0],[0,0]]}}}"#;
+
+    #[test]
+    fn rounded_corners_are_drawn() {
+        let corner = |f: &Frame| (alpha(f, 38, 38), alpha(f, 160, 38), alpha(f, 160, 160));
+        assert_eq!(corner(&drawn(&format!("{SQUARE},{WHITE}"), "").unwrap()), (255, 255, 255));
+        for radius in [
+            r#"{"a":0,"k":100}"#,
+            r#"{"a":1,"k":[{"t":0,"s":[100],"i":{"x":[1],"y":[1]},"o":{"x":[0],"y":[0]}},{"t":60,"s":[0]}]}"#,
+        ] {
+            let rd = format!(r#"{{"ty":"rd","r":{radius}}}"#);
+            assert_eq!(corner(&drawn(&format!("{SQUARE},{rd},{WHITE}"), "").unwrap()), (0, 255, 255));
+            // Скругление снаружи группы и прямоугольник вместо контура.
+            let group = format!(r#"{{"ty":"gr","it":[{SQUARE},{WHITE},{{"ty":"tr"}}]}},{rd}"#);
+            assert_eq!(corner(&drawn(&group, "").unwrap()), (0, 255, 255));
+            let rect = r#"{"ty":"rc","p":{"a":0,"k":[256,256]},"s":{"a":0,"k":[400,400]}}"#;
+            assert_eq!(corner(&drawn(&format!("{rect},{rd},{WHITE}"), "").unwrap()), (0, 255, 255));
+        }
+    }
+
+    #[test]
+    fn inner_contour_is_a_hole() {
+        let inner = r#"{"ty":"sh","ks":{"a":0,"k":{"c":true,"v":[[156,156],[156,356],[356,356],[356,156]],"i":[[0,0],[0,0],[0,0],[0,0]],"o":[[0,0],[0,0],[0,0],[0,0]]}}}"#;
+        let f = drawn(&format!("{SQUARE},{inner},{WHITE}"), "").unwrap();
+        assert_eq!((alpha(&f, 160, 160), alpha(&f, 60, 160)), (0, 255));
+    }
+
+    /// Много скруглений, огромные координаты и толщина, глубокая вложенность: отказ, а не зависание.
+    #[test]
+    fn costly_shapes_are_refused_quickly() {
+        let started = std::time::Instant::now();
+        // Нулевой радиус посреди анимации оставляет углы острыми, и каждое скругление удваивает их.
+        let many = [r#"{"ty":"rd","r":{"a":1,"k":[{"t":0,"s":[0]}]}}"#; 60].join(",");
+        assert!(drawn(&format!("{},{many},{WHITE}", [SQUARE; 50].join(",")), "").is_err());
+        let huge = SQUARE.replace("456", "4e30");
+        assert!(drawn(&format!("{huge},{WHITE}"), "").is_err());
+        let thick = r#"{"ty":"st","c":{"a":0,"k":[1,1,1,1]},"w":{"a":0,"k":1e30}}"#;
+        assert!(drawn(&format!("{SQUARE},{thick}"), "").is_err());
+        let mut nested = format!("{SQUARE},{WHITE}");
+        for _ in 0..50 {
+            nested = format!(r#"{{"ty":"gr","it":[{nested}]}}"#);
+        }
+        let _ = drawn(&nested, "");
+        let masks = r#"{"mode":"a","pt":{"a":0,"k":{"c":true,"v":[[0,0],[9,0],[9,9]],"i":[],"o":[]}}}"#;
+        let masked = format!(r#","hasMask":true,"masksProperties":[{}]"#, [masks; 200].join(","));
+        assert!(drawn(&format!("{SQUARE},{WHITE}"), &masked).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
     }
 
     #[test]

@@ -20,6 +20,8 @@ pub const MAX_FRAMES: usize = 600;
 /// Слоёв, считая каждое повторное использование вложенной композиции.
 const MAX_LAYERS: usize = 2000;
 const MAX_DEPTH: usize = 8;
+/// Слоёв с трафаретом в одной композиции: цепочку из них библиотека проходит вглубь.
+const MAX_MATTES: usize = 32;
 
 fn object(v: &Value) -> Result<&Map<String, Value>> {
     // Библиотека приняла бы и массив вместо объекта, а проверки ниже смотрят по именам полей.
@@ -33,10 +35,10 @@ fn list<'a>(o: &'a Map<String, Value>, key: &str) -> Result<&'a [Value]> {
     }
 }
 
-/// Разобранный JSON анимации: размер, длина и строение слоёв.
-pub fn lottie(json: &str) -> Result<()> {
-    let root: Value = serde_json::from_str(json)?;
-    let root = object(&root)?;
+/// Проверяет JSON анимации (размер, длину и строение слоёв) и отдаёт его разобранным.
+pub fn lottie(json: &str) -> Result<Value> {
+    let value: Value = serde_json::from_str(json)?;
+    let root = object(&value)?;
     let number = |key: &str| root.get(key).and_then(Value::as_f64).context("нет числа");
     let (w, h) = (number("w")?, number("h")?);
     ensure!(w >= 1.0 && h >= 1.0 && w <= MAX_SIDE as f64 && h <= MAX_SIDE as f64, "размер холста");
@@ -58,7 +60,7 @@ pub fn lottie(json: &str) -> Result<()> {
     for layers in comps.values() {
         expanded(layers, &comps, &mut sizes, &mut HashSet::new(), 0)?;
     }
-    Ok(())
+    Ok(value)
 }
 
 /// Сколько слоёв получится, если развернуть все вложенные композиции, и какой глубины.
@@ -73,12 +75,15 @@ fn expanded<'a>(
     ensure!(depth <= MAX_DEPTH, "слишком глубокая вложенность");
     let (mut count, mut deepest) = (0usize, 0usize);
     let mut parents = HashMap::new();
+    let mut mattes = 0;
     for layer in layers {
         let layer = object(layer)?;
         let ty = layer.get("ty").and_then(Value::as_u64).context("слой без типа")?;
         // Композиция, пустышка и фигуры: других слоёв в стикерах не бывает.
         ensure!(matches!(ty, 0 | 3 | 4), "неподдерживаемый слой");
         count += 1;
+        mattes += usize::from(layer.contains_key("tt"));
+        ensure!(mattes <= MAX_MATTES, "слишком много трафаретов");
         shapes(list(layer, "shapes")?)?;
         if let (Some(ind), Some(parent)) = (layer.get("ind").and_then(Value::as_i64), layer.get("parent").and_then(Value::as_i64)) {
             parents.insert(ind, parent);

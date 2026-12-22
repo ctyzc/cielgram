@@ -6,6 +6,8 @@ mod model;
 mod settings;
 mod sticker;
 mod sticker_check;
+mod sticker_fix;
+mod sticker_lottie;
 mod tg;
 mod tray;
 mod theme;
