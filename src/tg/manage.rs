@@ -42,6 +42,8 @@ pub(super) async fn run(client: Client, tx: Tx, refs: Refs, chat: i64, request: 
         return false;
     };
     let mut changed = false;
+    // Сразу после сохранения Telegram ещё отдаёт прежний список исключений.
+    let mut restricted = None;
     let reads = if matches!(request, Request::Upgrade | Request::Delete) {
         let reads = refresh(&request);
         let done = match request {
@@ -61,8 +63,13 @@ pub(super) async fn run(client: Client, tx: Tx, refs: Refs, chat: i64, request: 
     } else {
         let reads = refresh(&request);
         let changes = request.changes_list();
+        let restrict = match &request {
+            Request::Restrict { user, allowed } => Some((*user, *allowed)),
+            _ => None,
+        };
         match change(&client, peer, request).await {
             Ok(()) => {
+                restricted = restrict;
                 changed = changes;
                 send(Reply::Done).await;
             }
@@ -74,11 +81,29 @@ pub(super) async fn run(client: Client, tx: Tx, refs: Refs, chat: i64, request: 
     };
     for request in reads {
         match read(&client, peer, request).await {
-            Ok(reply) => send(reply).await,
+            Ok(mut reply) => {
+                if let (Some((user, allowed)), Reply::Restrictions { list, others }) = (restricted, &mut reply) {
+                    apply_restriction(list, others, user, allowed);
+                }
+                send(reply).await
+            }
             Err(e) => send(Reply::Failed(explain(&e.to_string()))).await,
         }
     }
     changed
+}
+
+/// Вносит только что сохранённое исключение в прочитанный список.
+fn apply_restriction(list: &mut Vec<Restricted>, others: &mut Vec<Person>, user: i64, allowed: u32) {
+    let person = list.iter().map(|r| &r.person).chain(others.iter()).find(|p| p.id == user).cloned();
+    let Some(person) = person else { return };
+    list.retain(|r| r.person.id != user);
+    others.retain(|p| p.id != user);
+    if allowed == allow::ALL {
+        others.push(person);
+    } else {
+        list.push(Restricted { person, banned: false, allowed });
+    }
 }
 
 fn explain(error: &str) -> String {

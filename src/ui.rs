@@ -389,7 +389,7 @@ impl Cielgram {
                     cx.notify();
                 } else if this.voice.is_some() {
                     this.cancel_voice(cx);
-                } else if !this.schedule_escape(cx) && !this.manage_escape(window, cx) && !this.cleanup_escape(cx) && !this.close_top_layer(cx) {
+                } else if !this.schedule_escape(cx) && !this.manage_escape(window, cx) && !this.cleanup_escape(cx) && !this.close_top_layer(cx) && !this.edit_escape(window, cx) {
                     this.close_profile_on_esc(cx);
                 }
             }
@@ -1657,6 +1657,21 @@ impl Cielgram {
         .into_any_element()
     }
 
+    /// Бросает изменение сообщения: поле ввода снова пустое.
+    fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.editing.take().is_none() {
+            return false;
+        }
+        self.compose.update(cx, |s, cx| s.set_value("", window, cx));
+        cx.notify();
+        true
+    }
+
+    /// Esc во время изменения сообщения, когда переписка на экране.
+    fn edit_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        !self.settings_open && !self.info_open && self.cancel_edit(window, cx)
+    }
+
     /// Esc: закрывает одно меню или окно поверх чата. Формы с набранным так не закрываются.
     fn close_top_layer(&mut self, cx: &mut Context<Self>) -> bool {
         if self.forwarding.take().is_some() || std::mem::take(&mut self.filters.open) || self.chat_menu.take().is_some() {
@@ -2878,9 +2893,7 @@ impl Cielgram {
             strip = strip
                 .child(div().flex_1().truncate().text_sm().text_color(c(theme::SUB)).child(text))
                 .child(self.pill("act-cancel", tr("Отмена", "Cancel"), cx, |this, window, cx| {
-                    if this.editing.take().is_some() {
-                        this.compose.update(cx, |s, cx| s.set_value("", window, cx));
-                    }
+                    this.cancel_edit(window, cx);
                     this.reply = None;
                     cx.notify();
                 }));
