@@ -312,6 +312,8 @@ pub enum Cmd {
     SendVoice { chat: i64, voice: Voice, reply_to: Option<i32> },
     /// Группы и каналы: создание и участники.
     Group(crate::groups::Request),
+    /// Экран «Изменить» группы или канала.
+    Manage { chat: i64, request: crate::manage::Request },
     Account(crate::account::Request),
     /// Общие медиа чата для профиля.
     Shared(crate::shared::Request),
@@ -399,6 +401,7 @@ pub enum Event {
     StickerSet { set: i64, stickers: Vec<Sticker> },
     StickerThumb { id: i64, path: std::path::PathBuf },
     Group(crate::groups::Reply),
+    Manage { chat: i64, reply: crate::manage::Reply },
     Account(crate::account::Reply),
     Shared(crate::shared::Reply),
     Export(crate::export::Reply),

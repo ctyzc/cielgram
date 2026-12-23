@@ -14,6 +14,7 @@ mod gifs;
 mod groups;
 mod look;
 mod mac;
+mod manage;
 mod motion;
 mod photo_viewer;
 mod poll;
@@ -132,6 +133,7 @@ pub struct Cielgram {
     voice: Option<voice::Recording>,
     unsent_voice: Option<voice::Unsent>,
     groups: groups::Groups,
+    manage: manage::ManageUi,
     /// Устройства, приватность и чёрный список, см. `ui/account.rs`.
     account: account::Account,
     export: export::ExportUi,
@@ -334,7 +336,7 @@ impl Cielgram {
                     cx.notify();
                 } else if this.voice.is_some() {
                     this.cancel_voice(cx);
-                } else if !this.schedule_escape(cx) {
+                } else if !this.schedule_escape(cx) && !this.manage_escape(window, cx) {
                     this.close_profile_on_esc(cx);
                 }
             }
@@ -370,6 +372,7 @@ impl Cielgram {
             voice: None,
             unsent_voice: None,
             groups: groups::Groups::new(window, cx),
+            manage: manage::ManageUi::new(window, cx),
             account: account::Account::new(window, cx),
             export: export::ExportUi::new(window, cx),
             filters: filters::FilterUi::new(window, cx),
@@ -549,6 +552,7 @@ impl Cielgram {
                 self.error = Some(e);
             }
             Event::Group(reply) => self.group_event(reply, window, cx),
+            Event::Manage { chat, reply } => self.manage_event(chat, reply, window, cx),
             Event::Account(reply) => {
                 self.account.state.apply(reply);
                 cx.notify();
@@ -754,6 +758,7 @@ impl Cielgram {
                 for id in ids {
                     self.apply_read(id);
                 }
+                self.manage_demo(window, cx);
                 // Для проверки окна без аккаунта: CIEL_DEMO_OPEN=1 открывает первый чат и выбирает сообщение.
                 if std::env::var_os("CIEL_DEMO_OPEN").is_some() && self.selected.is_none() {
                     if let Some(id) = self.chats.first().map(|c| c.id) {
@@ -1528,6 +1533,7 @@ impl Cielgram {
             || self.video.is_some()
             || self.filters.open
             || self.groups.covering()
+            || self.manage.covering()
             || self.account.covering()
             || self.export.covering();
         if self.info_open && !covered {
@@ -2721,6 +2727,7 @@ impl Cielgram {
                     "Выберите чат, чтобы начать переписку",
                     "Select a chat to start messaging",
                 ))),
+            Some(id) if self.info_open && self.manage.open(id) => self.manage_pane(id, cx),
             Some(id) if self.info_open => {
                 let title = self.chats.iter().find(|ch| ch.id == id).map(|ch| privacy::chat_name(privacy::on(), ch)).unwrap_or_default();
                 self.profile_pane(id, &title, cx)
@@ -2842,9 +2849,11 @@ impl Cielgram {
         });
         if !self.info_open {
             self.groups.panel_closed();
+            self.manage.panel_closed();
         }
         let new_chat = self.group_form(window, cx);
         let confirm = self.group_confirm(window, cx);
+        let manage_confirm = self.manage_confirm(window, cx);
         if !self.settings_open {
             self.account.settings_closed();
         }
@@ -2866,7 +2875,7 @@ impl Cielgram {
             let view = self.forward_view(from, id, shown, cx);
             if open { view } else { motion::shield(view) }
         });
-        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(confirm).children(account_confirm).children(filters).children(export).children(polls).children(scheduled).children(bot_dialog).children(story_menu)
+        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(confirm).children(manage_confirm).children(account_confirm).children(filters).children(export).children(polls).children(scheduled).children(bot_dialog).children(story_menu)
     }
 
     /// Шапка открытого чата: капсула с собеседником и капсула с кнопками.
