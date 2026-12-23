@@ -233,7 +233,7 @@ pub(super) fn selectable(row: AnyElement, id: i32, on: bool, weak: &WeakEntity<C
         .child(
             div().absolute().left(px(10.)).bottom(px(6.)).size(px(20.)).flex().items_center().justify_center().rounded_full().border_1()
                 .border_color(c(theme::SUB))
-                .when(on, |d| d.bg(c(theme::out_bg())).child(mac::icon(IconName::Check, 13., theme::out_fg()))),
+                .when(on, |d| d.bg(c(theme::FG)).border_color(c(theme::FG)).child(mac::icon(IconName::Check, 13., theme::BACKDROP))),
         )
         .child(
             div()
