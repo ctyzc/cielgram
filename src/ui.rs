@@ -4,6 +4,7 @@ mod album;
 mod bench;
 mod contacts;
 mod emoji_text;
+mod extras;
 mod filters;
 mod forum;
 mod gifs;
@@ -40,7 +41,7 @@ use crate::{
     video,
     model::{
         Chat, ChatInfo, Cmd, Drafts, Event, Folder, MediaKind, Msg, Phase, Span, SpanKind, fit_box, fmt_date, fmt_duration,
-        fmt_size, fmt_time,
+        fmt_size, fmt_time, fmt_time_short,
     },
     theme::{self, c},
     tg,
@@ -119,6 +120,8 @@ pub struct Cielgram {
     groups: groups::Groups,
     filters: filters::FilterUi,
     translations: Rc<RefCell<crate::translate::Translations>>,
+    /// Состояние возможностей cielgram, см. `ui/extras.rs`.
+    extra: extras::State,
     info: HashMap<i64, ChatInfo>,
     settings_open: bool,
     /// Открытый раздел настроек.
@@ -314,6 +317,7 @@ impl Cielgram {
         .detach();
         sticker_timer(cx);
         bench::start(window, cx);
+        extras::tick(cx);
 
         let mut this = Self {
             key_id,
@@ -330,6 +334,7 @@ impl Cielgram {
             groups: groups::Groups::new(window, cx),
             filters: filters::FilterUi::new(window, cx),
             translations: Default::default(),
+            extra: Default::default(),
             info: HashMap::new(),
             settings_open: std::env::var_os("CIEL_DEMO_SETTINGS").is_some(),
             settings_section: 0,
@@ -493,6 +498,8 @@ impl Cielgram {
             }
             Event::Group(reply) => self.group_event(reply, window, cx),
             Event::Translated { chat, id, result } => self.translated(chat, id, result, cx),
+            Event::TextTranslated { ticket, result } => self.draft_translated(ticket, result, cx),
+            Event::Seen { chat, seen } => self.seen_changed(chat, seen, cx),
             Event::Info { chat, info } => {
                 self.info.insert(chat, info);
                 cx.notify();
@@ -1161,6 +1168,7 @@ impl Cielgram {
         self.screen_gen += 1;
         self.refresh_list(true, true, cx);
         self.reload(id);
+        self.ask_seen(id);
         cx.notify();
     }
 
@@ -2096,7 +2104,7 @@ impl Cielgram {
                             .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(c(theme::FG)).child(chat.name.clone()))
                             .children(chat.muted.then(|| mac::icon(IconName::VolumeOff, 13., theme::SUB)))
                             .child(div().flex_1())
-                            .child(div().flex_none().text_xs().text_color(c(theme::SUB)).child(fmt_time(chat.last_date))),
+                            .child(div().flex_none().text_xs().text_color(c(theme::SUB)).child(fmt_time_short(chat.last_date))),
                     )
                     .child(
                         div()
@@ -2464,8 +2472,16 @@ impl Cielgram {
             }
             let row = bubble(&m, quote, picked.get() == Some(id), visual, extra, card, &weak, text)
                 .id(("msg", id as usize))
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    w_close.update(cx, |this, cx| this.close_menu(cx)).ok();
+                .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                    let twice = ev.click_count == 2;
+                    w_close
+                        .update(cx, |this, cx| {
+                            this.close_menu(cx);
+                            if twice {
+                                this.double_click(id, window, cx);
+                            }
+                        })
+                        .ok();
                 })
                 .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
                     let pos = ev.position;
@@ -2592,6 +2608,8 @@ impl Cielgram {
                                 cx.notify();
                             }))
                     }))
+                    .children(self.hint_strip(cx))
+                    .children(self.translate_panel(cx))
                     .children((!self.staged.is_empty()).then(|| self.staged_view(cx)))
                     .children(self.emoji_open.then(|| self.emoji_view(cx)))
                     .children(self.unsent_voice_strip(id, cx))
@@ -2654,6 +2672,7 @@ impl Cielgram {
         let picture = self.avatars.get(&id).filter(|_| !privacy::on()).cloned();
         let typing = self.is_typing(id);
         let back = self.topic_back(id, cx);
+        let seen = self.seen_line(id).filter(|_| !typing);
         div()
             .flex_none()
             .px_3()
@@ -2688,7 +2707,8 @@ impl Cielgram {
                             .flex_1()
                             .min_w_0()
                             .child(div().truncate().font_weight(FontWeight::SEMIBOLD).line_height(rems(1.2)).child(self.topic_title(id, title)))
-                            .children(typing.then(|| div().text_xs().line_height(rems(1.0)).text_color(c(theme::SUB)).child(tr("печатает…", "typing…")))),
+                            .children(typing.then(|| div().text_xs().line_height(rems(1.0)).text_color(c(theme::SUB)).child(tr("печатает…", "typing…"))))
+                            .children(seen.map(|s| div().text_xs().line_height(rems(1.0)).text_color(c(theme::SUB)).child(s))),
                     ),
             )
             .children(back.map(|b| div().occlude().child(b)))
@@ -2754,6 +2774,7 @@ impl Cielgram {
                             .is_ok()
                         }),
                     ))
+                    .children(self.translate_button(cx))
                     .child(mac::icon_button("emoji-toggle", IconName::Sticker).on_click(cx.listener(|this, _, _, cx| {
                         this.emoji_open = !this.emoji_open;
                         cx.notify();

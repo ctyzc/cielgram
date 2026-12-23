@@ -13,13 +13,14 @@ use crate::{
 const TILE: u32 = 0x636366;
 
 /// Разделы настроек: значок, цвет плитки, названия.
-const SECTIONS: [(IconName, u32, &str, &str); 6] = [
+const SECTIONS: [(IconName, u32, &str, &str); 7] = [
     (IconName::Settings, TILE, "Основные", "General"),
     (IconName::Bell, TILE, "Уведомления", "Notifications"),
     (IconName::Lock, TILE, "Конфиденциальность", "Privacy"),
     (IconName::Palette, TILE, "Оформление", "Appearance"),
     (IconName::HardDrive, TILE, "Данные и память", "Data and Storage"),
     (IconName::Globe, TILE, "Прокси", "Proxy"),
+    (IconName::Sparkles, TILE, "cielgram", "cielgram"),
 ];
 
 impl Cielgram {
@@ -226,6 +227,7 @@ impl Cielgram {
                 ))
                 .into_any_element(),
             ],
+            6 => self.extras_cards(cx),
             _ => {
                 let mut list = vec![
                     mac::section_title("SOCKS5").into_any_element(),

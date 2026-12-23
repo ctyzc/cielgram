@@ -285,6 +285,10 @@ pub enum Cmd {
     /// Группы и каналы: создание и участники.
     Group(crate::groups::Request),
     Translate { chat: i64, id: i32, lang: &'static str },
+    /// Перевести набранный, ещё не отправленный текст.
+    TranslateText { ticket: u64, text: String, lang: &'static str },
+    /// Когда собеседник был в сети.
+    Seen { chat: i64 },
 }
 
 /// Стикер в панели: номер его файла у Telegram и эмодзи, которому он соответствует.
@@ -359,6 +363,8 @@ pub enum Event {
     StickerThumb { id: i64, path: std::path::PathBuf },
     Group(crate::groups::Reply),
     Translated { chat: i64, id: i32, result: Result<String, String> },
+    TextTranslated { ticket: u64, result: Result<String, String> },
+    Seen { chat: i64, seen: crate::seen::Seen },
     /// Вложение скачано в папку «Загрузки».
     Downloaded { chat: i64, id: i32, path: std::path::PathBuf },
     SearchResults { chat: i64, query: String, msgs: Vec<Msg> },
@@ -438,10 +444,17 @@ pub fn fmt_time_with(unix: i64, offset: i64) -> String {
     format!("{:02}:{:02}", secs / 3600, (secs % 3600) / 60)
 }
 
-pub fn fmt_time(unix: i64) -> String {
+/// Время без секунд: для списка чатов.
+pub fn fmt_time_short(unix: i64) -> String {
     use std::sync::OnceLock;
     static OFFSET: OnceLock<i64> = OnceLock::new();
     fmt_time_with(unix, *OFFSET.get_or_init(local_offset_secs))
+}
+
+/// Время сообщения: с секундами, если так выбрано в настройках cielgram.
+pub fn fmt_time(unix: i64) -> String {
+    let short = fmt_time_short(unix);
+    if crate::extras::seconds() { format!("{short}:{:02}", unix.rem_euclid(60)) } else { short }
 }
 
 /// Отражает новое сообщение в списке чатов без запроса к серверу: текст, время, счётчик и порядок.

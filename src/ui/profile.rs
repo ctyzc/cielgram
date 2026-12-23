@@ -90,6 +90,17 @@ impl Cielgram {
                 if i.members > 0 && !self.groups.lists(chat) {
                     rows.push(field(tr("Участников", "Member count"), i.members.to_string()));
                 }
+                if crate::extras::get().show_id && !privacy::on() {
+                    rows.push(
+                        div()
+                            .id("profile-id")
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(theme::DIALOG_OVER)))
+                            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(chat.to_string())))
+                            .child(field("ID", chat.to_string()))
+                            .into_any_element(),
+                    );
+                }
                 if !rows.is_empty() {
                     content.push(mac::card(rows).into_any_element());
                 }

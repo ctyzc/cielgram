@@ -1196,6 +1196,19 @@ async fn archived_dialogs(client: &Client, refs: &Refs, have: &[Chat]) -> anyhow
     Ok(out)
 }
 
+fn seen_of(status: &grammers_client::tl::enums::UserStatus) -> crate::seen::Seen {
+    use crate::seen::Seen;
+    use grammers_client::tl::enums::UserStatus as S;
+    match status {
+        S::Online(x) => Seen::Online { until: x.expires.into() },
+        S::Offline(x) => Seen::At(x.was_online.into()),
+        S::Recently(_) => Seen::Recently,
+        S::LastWeek(_) => Seen::LastWeek,
+        S::LastMonth(_) => Seen::LastMonth,
+        S::Empty => Seen::LongAgo,
+    }
+}
+
 fn raw_event(u: &grammers_client::tl::enums::Update) -> Option<Event> {
     use grammers_client::tl::enums as e;
     use grammers_session::types::PeerId;
@@ -1207,6 +1220,7 @@ fn raw_event(u: &grammers_client::tl::enums::Update) -> Option<Event> {
         e::Peer::Channel(x) => id(PeerId::channel_unchecked(x.channel_id)),
     };
     match u {
+        e::Update::UserStatus(x) => Some(Event::Seen { chat: id(PeerId::user_unchecked(x.user_id)), seen: seen_of(&x.status) }),
         e::Update::UserTyping(x) => Some(Event::Typing { chat: id(PeerId::user_unchecked(x.user_id)), on: typing(&x.action) }),
         e::Update::ChatUserTyping(x) => Some(Event::Typing { chat: id(PeerId::chat_unchecked(x.chat_id)), on: typing(&x.action) }),
         e::Update::ChannelUserTyping(x) => Some(Event::Typing { chat: id(PeerId::channel_unchecked(x.channel_id)), on: typing(&x.action) }),
@@ -1621,6 +1635,24 @@ async fn handle_cmd(
         cmd @ (Cmd::Topics { .. } | Cmd::OpenTopic { .. } | Cmd::TopicOlder { .. } | Cmd::ReadTopic { .. }) => {
             forum::run(client, tx, refs, cmd).await?
         }
+        Cmd::TranslateText { ticket, text, lang } => {
+            let result = translate::text(client, text, lang.into()).await;
+            let _ = tx.send(Event::TextTranslated { ticket, result }).await;
+        }
+        Cmd::Seen { chat } => {
+            use grammers_client::tl;
+            let Some(peer) = refs.get(&chat).copied() else { return Ok(()) };
+            // Не вышло — подписи просто нет, об этом не стоит сообщать ошибкой.
+            let request = tl::functions::users::GetUsers { id: vec![peer.into()] };
+            if let Ok(users) = client.invoke(&request).await {
+                if let Some(seen) = users.into_iter().find_map(|u| match u {
+                    tl::enums::User::User(x) if !x.bot && !x.is_self => x.status.as_ref().map(seen_of),
+                    _ => None,
+                }) {
+                    let _ = tx.send(Event::Seen { chat, seen }).await;
+                }
+            }
+        }
         Cmd::Translate { chat, id, lang } => {
             let result = translate::run(client, refs, chat, id, lang.into()).await;
             let _ = tx.send(Event::Translated { chat, id, result }).await;
@@ -1771,6 +1803,19 @@ pub fn demo() -> Handle {
                             list: if group { vec!["Анна".into(), "Вы".into(), "Борис".into()] } else { Vec::new() },
                         };
                         let _ = ev_tx.send(Event::Info { chat, info }).await;
+                    }
+                    Cmd::TranslateText { ticket, text, lang } => {
+                        let result = if lang == "de" {
+                            Err(crate::translate::explain("PREMIUM_ACCOUNT_REQUIRED"))
+                        } else {
+                            Ok(format!("[{lang}] demo: {text}"))
+                        };
+                        let _ = ev_tx.send(Event::TextTranslated { ticket, result }).await;
+                    }
+                    Cmd::Seen { chat } => {
+                        let real = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+                        let seen = if chat == 1 { crate::seen::Seen::At(real - 300) } else { crate::seen::Seen::Recently };
+                        let _ = ev_tx.send(Event::Seen { chat, seen }).await;
                     }
                     Cmd::Translate { chat, id, lang } => {
                         // Немецкий в демо изображает отказ.
