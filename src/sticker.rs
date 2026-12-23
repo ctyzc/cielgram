@@ -280,7 +280,7 @@ fn webm(file: &[u8], side: u32, mut send: impl FnMut(Frame) -> bool) -> anyhow::
         let mut shown = false;
         // Лишний проход в конце забирает то, что декодеры ещё держат.
         for i in 0..=packets.len() {
-            let started = Instant::now();
+            let (started, waited) = (Instant::now(), crate::vp9::waited());
             match packets.get(i) {
                 Some(p) => {
                     for data in [Some(p.color), p.alpha].into_iter().flatten() {
@@ -305,7 +305,9 @@ fn webm(file: &[u8], side: u32, mut send: impl FnMut(Frame) -> bool) -> anyhow::
                 // Без своей маски кадр с прозрачностью стал бы непрозрачным квадратом.
                 anyhow::ensure!(mask.is_some() || alpha.is_none(), "нет прозрачности");
                 let frame = compose(&picture, mask.as_ref(), side, len(at as usize))?;
-                anyhow::ensure!(started.elapsed() < SLOW, "кадр декодируется слишком долго");
+                // Ожидание соседних стикеров в очереди к декодеру в счёт не идёт.
+                let own = started.elapsed().saturating_sub(crate::vp9::waited() - waited);
+                anyhow::ensure!(own < SLOW, "кадр декодируется слишком долго");
                 shown = true;
                 if !send(frame) {
                     return Ok(());

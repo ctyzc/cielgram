@@ -5,8 +5,10 @@
 //! Декодера на компьютере может не быть — тогда `Decoder::new` возвращает ошибку.
 
 use std::{
+    cell::Cell,
     mem::ManuallyDrop,
     sync::{Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -34,8 +36,18 @@ pub struct Picture {
 /// пока один разбирает испорченный файл, другой теряет кадры. Поэтому вызовы идут по очереди.
 static TURN: Mutex<()> = Mutex::new(());
 
+thread_local!(static WAITED: Cell<Duration> = const { Cell::new(Duration::ZERO) });
+
 fn turn() -> MutexGuard<'static, ()> {
-    TURN.lock().unwrap_or_else(PoisonError::into_inner)
+    let asked = Instant::now();
+    let guard = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    WAITED.with(|w| w.set(w.get() + asked.elapsed()));
+    guard
+}
+
+/// Сколько этот поток всего простоял в очереди к декодеру: это не время разбора файла.
+pub fn waited() -> Duration {
+    WAITED.with(Cell::get)
 }
 
 /// COM и Media Foundation на время жизни декодеров этого потока.
@@ -83,10 +95,19 @@ pub fn has_mp4() -> bool {
 }
 
 pub struct Decoder {
-    transform: IMFTransform,
+    /// Освобождается тоже в свою очередь, см. `Drop`.
+    transform: ManuallyDrop<IMFTransform>,
     /// Видимый размер кадра: выход декодера бывает выровнен и тогда больше.
     width: usize,
     height: usize,
+}
+
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        let _turn = turn();
+        // Освобождение — такой же вызов декодера, что и разбор кадра.
+        unsafe { ManuallyDrop::drop(&mut self.transform) }
+    }
 }
 
 /// Первый подходящий программный декодер VP9 в системе.
@@ -117,8 +138,14 @@ fn find(category: GUID, major: GUID, subtype: GUID) -> Result<IMFTransform> {
 
 impl Decoder {
     pub fn new(width: u32, height: u32) -> Result<Self> {
+        let transform = {
+            let _turn = turn();
+            find(MFT_CATEGORY_VIDEO_DECODER, MFMediaType_Video, MFVideoFormat_VP90).context("в Windows нет декодера VP9")?
+        };
+        let decoder = Self { transform: ManuallyDrop::new(transform), width: width as usize, height: height as usize };
+        // Очередь занимается после создания `decoder`: при ошибке она освободится раньше, чем он.
         let _turn = turn();
-        let transform = find(MFT_CATEGORY_VIDEO_DECODER, MFMediaType_Video, MFVideoFormat_VP90).context("в Windows нет декодера VP9")?;
+        let transform = &decoder.transform;
         unsafe {
             // Без задержки: кадр на выходе сразу после своего блока.
             if let Ok(attrs) = transform.GetAttributes() {
@@ -129,11 +156,10 @@ impl Decoder {
             input.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_VP90)?;
             input.SetUINT64(&MF_MT_FRAME_SIZE, (width as u64) << 32 | height as u64)?;
             transform.SetInputType(0, &input, 0)?;
-            let decoder = Self { transform, width: width as usize, height: height as usize };
             decoder.choose_output()?;
-            decoder.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
-            Ok(decoder)
+            transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
         }
+        Ok(decoder)
     }
 
     fn choose_output(&self) -> Result<()> {
