@@ -51,6 +51,13 @@ struct Job {
     shown: bool,
 }
 
+impl ExportUi {
+    /// Открыт лист экспорта, а не только капсула с ходом.
+    pub(super) fn sheet_open(&self) -> bool {
+        self.job.as_ref().is_some_and(|j| j.shown)
+    }
+}
+
 pub(super) struct ExportUi {
     from: Entity<InputState>,
     to: Entity<InputState>,

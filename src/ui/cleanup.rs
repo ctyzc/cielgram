@@ -37,6 +37,7 @@ fn private(ch: &Chat) -> bool {
 impl Confirm {
     fn title(&self, ch: &Chat) -> &'static str {
         match self.what {
+            What::Messages(ref ids) if ids.len() == 1 => tr("Удалить сообщение", "Delete message"),
             What::Messages(_) => tr("Удалить сообщения", "Delete messages"),
             What::Clear => tr("Очистить историю", "Clear history"),
             What::Remove => remove_label(ch),
