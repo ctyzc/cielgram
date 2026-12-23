@@ -171,6 +171,7 @@ impl Cielgram {
             0 => vec![
                 mac::card(vec![
                     self.toggle_row("set-tray", tr("Сворачивать в трей", "Close to tray"), tr("Крестик прячет окно в трей, выйти можно из меню значка", "The close button hides the window in the tray; quit from the icon menu"), settings::close_to_tray(), settings::set_close_to_tray, cx),
+                    self.toggle_row("set-stories", tr("Истории", "Stories"), tr("Ряд над списком чатов и кольца вокруг аватаров", "A row above the chat list and rings around avatars"), settings::stories(), settings::set_stories, cx),
                 ])
                 .into_any_element(),
                 mac::section_title(tr("Язык", "Language")).into_any_element(),

@@ -325,6 +325,7 @@ pub enum Cmd {
     TranslateText { ticket: u64, text: String, lang: &'static str },
     /// Когда собеседник был в сети.
     Seen { chat: i64 },
+    Stories(crate::stories::Request),
 }
 
 /// Стикер в панели: номер его файла у Telegram и эмодзи, которому он соответствует.
@@ -404,6 +405,7 @@ pub enum Event {
     Poll(crate::poll::Reply),
     Scheduled(crate::schedule::Reply),
     Bot(crate::bots::Reply),
+    Stories(crate::stories::Reply),
     Translated { chat: i64, id: i32, result: Result<String, String> },
     TextTranslated { ticket: u64, result: Result<String, String> },
     Seen { chat: i64, seen: crate::seen::Seen },

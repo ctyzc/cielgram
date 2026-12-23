@@ -24,6 +24,7 @@ mod shared;
 mod qr;
 mod schedule;
 mod sticker_tab;
+mod stories;
 mod ticks;
 mod translate;
 mod voice;
@@ -211,6 +212,7 @@ pub struct Cielgram {
     screen_gen: usize,
     motion: motion::State,
     polls: poll::Polls,
+    stories: stories::Stories,
     /// Отправка без звука и по расписанию, см. `ui/schedule.rs`.
     schedule: schedule::State,
 }
@@ -323,7 +325,9 @@ impl Cielgram {
         .detach();
         // Esc закрывает профиль. Слушаем нажатия всего окна: в профиле фокусу быть негде.
         cx.observe_keystrokes(|this, ev, window, cx| {
-            if this.photo_viewer.is_some() {
+            if this.stories.open() {
+                this.story_key(&ev.keystroke, window, cx);
+            } else if this.photo_viewer.is_some() {
                 this.photo_key(&ev.keystroke, window, cx);
             } else if ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified() {
                 if this.account.dismiss() || this.bots.dialog.take().is_some() {
@@ -437,6 +441,7 @@ impl Cielgram {
             screen_gen: 0,
             motion: Default::default(),
             polls: Default::default(),
+            stories: stories::Stories::new(window, cx),
             schedule: Default::default(),
         };
         for event in cached {
@@ -492,6 +497,7 @@ impl Cielgram {
 
     fn on_event(&mut self, ev: Event, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
+            Event::Stories(reply) => self.story_event(reply, window, cx),
             Event::Phase(p) => {
                 // Новый QR-код на том же экране не повторяет появление.
                 if std::mem::discriminant(&self.phase) != std::mem::discriminant(&p) {
@@ -2250,7 +2256,7 @@ impl Cielgram {
                 this.chat_menu = Some((id, ev.position));
                 cx.notify();
             }))
-            .child(mac::avatar(id, &chat.name, avatar, 52.))
+            .child(self.chat_avatar(id, &chat.name, avatar, if active { theme::DIALOG_ACTIVE } else { theme::PANEL }, cx))
             .child(
                 div()
                     .flex_1()
@@ -2389,6 +2395,7 @@ impl Cielgram {
     }
 
     fn main_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        self.stories_fetch();
         let q = self.search.read(cx).value().to_lowercase();
         let chats: Vec<Chat> = self
             .chats
@@ -2424,6 +2431,10 @@ impl Cielgram {
 
         let archived = self.chats.iter().any(|c| c.archived);
         let in_settings = self.settings_open;
+        // Ряд историй только над всеми чатами: не в папке и не в поиске.
+        let plain_list = !in_settings && !self.contacts_open && self.folder == 0 && q.is_empty();
+        let story_row = if plain_list { self.story_row(cx) } else { None };
+        let story_stack = if story_row.is_some() { self.story_stack(cx) } else { None };
         let header = div()
             .h(px(48.))
             .flex_none()
@@ -2434,7 +2445,7 @@ impl Cielgram {
             .justify_between()
             .window_control_area(WindowControlArea::Drag)
             .child(
-                div().absolute().inset_0().flex().items_center().justify_center().font_weight(FontWeight::SEMIBOLD).child(
+                div().absolute().inset_0().flex().items_center().justify_center().gap_2().font_weight(FontWeight::SEMIBOLD).children(story_stack).child(
                     if in_settings {
                         tr("Настройки", "Settings")
                     } else if self.contacts_open {
@@ -2555,7 +2566,7 @@ impl Cielgram {
                         .children(tabs)
                         .children(archive)
                         // Отступ внизу, чтобы последний чат не прятался под панелью.
-                        .child(div().id("chats").flex_1().min_h_0().pt_1().pb(px(70.)).overflow_y_scroll().child(motion::moving_list(rows, 4.75, theme::PANEL)))
+                        .child(div().id("chats").flex_1().min_h_0().pt_1().pb(px(70.)).overflow_y_scroll().track_scroll(&self.stories.scroll).children(story_row).child(motion::moving_list(rows, 4.75, theme::PANEL)))
                 }
             });
         let sidebar = sidebar
@@ -2850,11 +2861,12 @@ impl Cielgram {
             if open { menu } else { motion::shield(menu) }
         });
         let bot_dialog = self.bot_dialog(cx);
+        let story_menu = self.story_menu(cx);
         let forward = self.motion.forward.sample("forward", self.forwarding, theme::BOX, window, cx).map(|((from, id), shown, open)| {
             let view = self.forward_view(from, id, shown, cx);
             if open { view } else { motion::shield(view) }
         });
-        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(confirm).children(account_confirm).children(filters).children(export).children(polls).children(scheduled).children(bot_dialog)
+        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(confirm).children(account_confirm).children(filters).children(export).children(polls).children(scheduled).children(bot_dialog).children(story_menu)
     }
 
     /// Шапка открытого чата: капсула с собеседником и капсула с кнопками.
@@ -3520,6 +3532,7 @@ impl Render for Cielgram {
         privacy::apply_capture();
         bench::frame_start();
         let photo = self.photo_overlay(window, cx);
+        let story = self.story_overlay(window, cx);
         let body = match self.phase.clone() {
             Phase::Connecting => div()
                 .size_full()
@@ -3622,6 +3635,7 @@ impl Render for Cielgram {
         .children(self.shared_menu_view(cx))
         .children(viewer)
         .children(photo)
+        .children(story)
         .children(proxy_button)
         .children(settings)
         .child(self.updates.clone())

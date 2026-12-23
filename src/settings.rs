@@ -17,6 +17,7 @@ static LANGUAGE: Mutex<String> = Mutex::new(String::new());
 static ENGLISH: AtomicBool = AtomicBool::new(false);
 static FONT: AtomicU8 = AtomicU8::new(16);
 static ACCENT: AtomicU8 = AtomicU8::new(0);
+static STORIES: AtomicBool = AtomicBool::new(true);
 static FILE: OnceLock<PathBuf> = OnceLock::new();
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -45,6 +46,8 @@ struct Stored {
     font_size: u8,
     #[serde(default)]
     accent: u8,
+    #[serde(default = "yes")]
+    stories: bool,
 }
 
 fn normal_font() -> u8 {
@@ -70,13 +73,14 @@ pub fn load(dir: &Path) {
         set_english(s.english);
         set_font_size(s.font_size);
         set_accent(s.accent);
+        set_stories(s.stories);
     }
     let _ = FILE.set(file);
 }
 
 pub fn save() {
     let Some(file) = FILE.get() else { return };
-    let s = Stored { notify: notify(), flash: flash(), close_to_tray: close_to_tray(), ghost: ghost(), keep_deleted: keep_deleted(), proxy: proxy(), check_updates: check_updates(), streamer: streamer(), language: language().into(), english: english(), font_size: FONT.load(Ordering::Relaxed), accent: accent() };
+    let s = Stored { notify: notify(), flash: flash(), close_to_tray: close_to_tray(), ghost: ghost(), keep_deleted: keep_deleted(), proxy: proxy(), check_updates: check_updates(), streamer: streamer(), language: language().into(), english: english(), font_size: FONT.load(Ordering::Relaxed), accent: accent(), stories: stories() };
     if let Ok(bytes) = serde_json::to_vec_pretty(&s) {
         if let Some(parent) = file.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -185,6 +189,13 @@ pub fn set_language(v: &str) {
     if let Ok(mut l) = LANGUAGE.lock() {
         *l = v.to_string();
     }
+}
+/// Истории над списком чатов.
+pub fn stories() -> bool {
+    STORIES.load(Ordering::Relaxed)
+}
+pub fn set_stories(v: bool) {
+    STORIES.store(v, Ordering::Relaxed);
 }
 /// Режим стримера, см. `privacy`.
 pub fn streamer() -> bool {
