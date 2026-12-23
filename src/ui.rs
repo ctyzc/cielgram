@@ -172,6 +172,7 @@ pub struct Cielgram {
     /// Окно просмотра видео.
     video: Option<video::Viewer>,
     video_focus: FocusHandle,
+    window_keys: motion::Borrowed,
     photo_viewer: Option<photo_viewer::Viewer>,
     rows: Rc<RefCell<rows::Rows>>,
     /// Удалённые, которые ещё схлопываются в ленте.
@@ -225,6 +226,8 @@ pub struct Cielgram {
     /// Выделенные сообщения открытого чата, общие с отрисовщиком строк.
     selection: Rc<RefCell<select::Selection>>,
     confirm_cleanup: Option<cleanup::Confirm>,
+    /// Поверх переписки открыто окно: Enter не должен отправлять набранное за ним.
+    covered: bool,
     forum: forum::Forum,
     /// Недописанный текст других чатов.
     drafts: Drafts,
@@ -319,7 +322,8 @@ impl Cielgram {
         cx.subscribe_in(&password, window, on_enter(2)).detach();
         // Enter при открытых подсказках подставляет выбранную, а не отправляет.
         cx.subscribe_in(&compose, window, |this, _, ev: &InputEvent, window, cx| {
-            if matches!(ev, InputEvent::PressEnter { .. }) && !this.accept_suggestion(window, cx) {
+            let under = this.covered || this.photo_viewer.is_some() || this.stories.open();
+            if matches!(ev, InputEvent::PressEnter { .. }) && !under && !this.accept_suggestion(window, cx) {
                 this.submit(3, window, cx);
             }
         })
@@ -417,6 +421,7 @@ impl Cielgram {
             audio_ticking: false,
             video: None,
             video_focus: cx.focus_handle(),
+            window_keys: Default::default(),
             photo_viewer: None,
             rows: Default::default(),
             ghosts: Vec::new(),
@@ -468,6 +473,7 @@ impl Cielgram {
             composer: compose::Composer::new(window, cx),
             selection: Default::default(),
             confirm_cleanup: None,
+            covered: false,
             forum: Default::default(),
             drafts: Drafts::default(),
             search,
@@ -3018,6 +3024,22 @@ impl Cielgram {
             let view = self.forward_view(from, id, shown, cx);
             motion::layer(view, open)
         });
+        // Меню и свёрнутый экспорт переписку не закрывают.
+        self.covered = forward.is_some()
+            || new_chat.is_some()
+            || confirm.is_some()
+            || manage_confirm.is_some()
+            || account_confirm.is_some()
+            || me_confirm.is_some()
+            || filters.is_some()
+            || bot_dialog.is_some()
+            || link.is_some()
+            || cleanup.is_some()
+            || !polls.is_empty()
+            || !scheduled.is_empty()
+            || self.export.sheet_open();
+        let taken = self.covered || self.photo_viewer.is_some() || self.stories.open() || self.video.is_some();
+        self.window_keys.step(taken, window, cx);
         div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(confirm).children(manage_confirm).children(account_confirm).children(me_confirm).children(filters).children(export).children(polls).children(scheduled).children(bot_dialog).children(story_menu).children(link).children(cleanup)
     }
 

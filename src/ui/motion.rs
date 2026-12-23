@@ -94,6 +94,24 @@ impl<F: Clone + PartialEq> FocusTrail<F> {
     }
 }
 
+/// Окна и просмотр фото, видео и историй берут клавиши себе; закрывшись, возвращают их туда, где они были.
+#[derive(Default)]
+pub(super) struct Borrowed(FocusTrail<FocusHandle>);
+
+impl Borrowed {
+    pub(super) fn step(&mut self, open: bool, window: &mut Window, cx: &mut App) {
+        give_back(&mut self.0, open, window, cx);
+    }
+}
+
+fn give_back(trail: &mut FocusTrail<FocusHandle>, open: bool, window: &mut Window, cx: &mut App) {
+    match trail.step(open, window.focused(cx)) {
+        Some(Some(back)) => back.focus(window, cx),
+        Some(None) => window.blur(cx),
+        None => {}
+    }
+}
+
 impl<T: Clone> Leaving<T> {
     /// `now` — что открыто сейчас. Отдаёт: что рисовать, насколько оно проявлено и открыто ли ещё.
     /// Вызывать в каждом кадре, в том числе когда закрыто.
@@ -106,11 +124,7 @@ impl<T: Clone> Leaving<T> {
         cx: &mut App,
     ) -> Option<(T, f32, bool)> {
         let open = now.is_some();
-        match self.focus.step(open, window.focused(cx)) {
-            Some(Some(back)) => back.focus(window, cx),
-            Some(None) => window.blur(cx),
-            None => {}
-        }
+        give_back(&mut self.focus, open, window, cx);
         if let Some(v) = now {
             self.shown = Some(v);
         }
