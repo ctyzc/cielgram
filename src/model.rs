@@ -324,6 +324,8 @@ pub enum Cmd {
     Mentions { chat: i64 },
     /// Группы и каналы: создание и участники.
     Group(crate::groups::Request),
+    /// Экран «Изменить» группы или канала.
+    Manage { chat: i64, request: crate::manage::Request },
     Account(crate::account::Request),
     /// Общие медиа чата для профиля.
     Shared(crate::shared::Request),
@@ -425,6 +427,7 @@ pub enum Event {
     Cleared { chat: i64 },
     /// Чат удалён или покинут.
     ChatGone { chat: i64 },
+    Manage { chat: i64, reply: crate::manage::Reply },
     Account(crate::account::Reply),
     Shared(crate::shared::Reply),
     Export(crate::export::Reply),

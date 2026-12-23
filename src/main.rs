@@ -19,6 +19,7 @@ mod filters;
 mod privacy;
 mod translate;
 mod kept;
+mod manage;
 mod markup;
 mod model;
 mod outgoing;

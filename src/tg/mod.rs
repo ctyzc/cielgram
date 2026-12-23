@@ -20,6 +20,7 @@ mod emoji;
 mod export;
 mod forum;
 mod groups;
+mod manage;
 mod polls;
 mod qr;
 mod schedule;
@@ -793,6 +794,14 @@ async fn run(
                         let (client, tx, refs, stale) = (client.clone(), tx.clone(), refs.clone(), stale.clone());
                         tokio::spawn(async move {
                             if groups::run(client, tx, refs, request).await {
+                                stale.notify_one();
+                            }
+                        });
+                    }
+                    Cmd::Manage { chat, request } => {
+                        let (client, tx, refs, stale) = (client.clone(), tx.clone(), refs.clone(), stale.clone());
+                        tokio::spawn(async move {
+                            if manage::run(client, tx, refs, chat, request).await {
                                 stale.notify_one();
                             }
                         });
@@ -1880,6 +1889,7 @@ pub fn demo() -> Handle {
             }
             let _ = ev_tx.send(Event::Phase(Phase::Ready { me: "demo".into() })).await;
             let mut demo_groups = groups::Demo::new(&chats);
+            let mut demo_manage = manage::Demo::new(&chats);
             let mut demo_polls = polls::Demo::default();
             let mut demo_account = account::Demo::default();
             let mut demo_scheduled = schedule::Demo::default();
@@ -1965,6 +1975,11 @@ pub fn demo() -> Handle {
                             .map(|((name, username), id)| crate::model::Mention { id, name: name.into(), username: username.into() })
                             .collect();
                         let _ = ev_tx.send(Event::Mentions { chat, list }).await;
+                    }
+                    Cmd::Manage { chat, request } => {
+                        for reply in demo_manage.handle(chat, request) {
+                            let _ = ev_tx.send(Event::Manage { chat, reply }).await;
+                        }
                     }
                     Cmd::Shared(request) => shared_demo::run(&ev_tx, request).await,
                     Cmd::Stories(request) if with_stories => stories_demo::run(&ev_tx, request).await,
