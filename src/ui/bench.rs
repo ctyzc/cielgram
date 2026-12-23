@@ -14,6 +14,7 @@ use std::{
 use gpui_kit::*;
 
 use super::Cielgram;
+use crate::model::{Event, MediaKind, Msg, Reaction};
 
 static RENDERS: AtomicU32 = AtomicU32::new(0);
 static STARTED: Mutex<Option<Instant>> = Mutex::new(None);
@@ -126,12 +127,54 @@ fn step(this: &mut Cielgram, n: usize, window: &mut Window, cx: &mut Context<Cie
         18 => (0..6).for_each(|_| wheel(window, cx, 700., 350., 1.)),
         19 => (0..6).for_each(|_| wheel(window, cx, 700., 350., -1.)),
         20 => wheel(window, cx, 150., 350., -3.),
-        _ => wheel(window, cx, 150., 350., 3.),
+        21 => wheel(window, cx, 150., 350., 3.),
+        // Сообщения: пришло, отправили, изменили, поставили реакцию, удалили.
+        22 => {
+            if let Some(id) = chat(this, 0) {
+                this.open_chat(id, window, cx);
+            }
+        }
+        23 => this.on_event(Event::New(sample(this, 2000, false, "Пришло новое сообщение: оно выезжает снизу")), window, cx),
+        24 => this.on_event(Event::New(sample(this, 2001, true, "А это ответ")), window, cx),
+        25 => {
+            let mut m = sample(this, 2000, false, "Пришло новое сообщение, а теперь его изменили: текст стал заметно длиннее, и строка растёт плавно, а не прыжком");
+            m.edited = true;
+            this.on_event(Event::Edited(m), window, cx);
+        }
+        26 => {
+            let mut m = sample(this, 2000, false, "");
+            m.reactions = vec![Reaction { emoji: "👍".into(), count: 1, mine: true }];
+            this.on_event(Event::Reacted(m), window, cx);
+        }
+        27 => this.on_event(Event::Deleted { chat: this.selected, ids: vec![2001] }, window, cx),
+        28 => {
+            let photo = this.shown.borrow().iter().rposition(|m| m.media.as_ref().is_some_and(|i| i.kind == MediaKind::Photo));
+            if let Some(ix) = photo {
+                this.scroller.update(cx, |s, cx| {
+                    s.scroll_to_item(ix, cx);
+                });
+            }
+        }
+        29 => {
+            let photo = this.shown.borrow().iter().rev().find(|m| m.media.as_ref().is_some_and(|i| i.kind == MediaKind::Photo)).map(|m| (m.chat_id, m.id));
+            if let Some((chat, id)) = photo {
+                this.open_photo(chat, id, window, cx);
+            }
+        }
+        30 => {}
+        31 => this.close_photo(window, cx),
+        32 => this.open_new_chat(window, cx),
+        _ => this.groups.form = None,
     }
     cx.notify();
 }
 
-const STEPS: usize = 22;
+const STEPS: usize = 34;
+
+fn sample(this: &Cielgram, id: i32, outgoing: bool, text: &str) -> Msg {
+    let date = this.shown.borrow().last().map_or(0, |m| m.date);
+    Msg { id, chat_id: this.selected.unwrap_or(1), outgoing, sender: String::new(), text: text.into(), date, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0 }
+}
 
 pub(super) fn start(window: &mut Window, cx: &mut Context<Cielgram>) {
     let Some(out) = target() else { return };
@@ -146,8 +189,10 @@ pub(super) fn start(window: &mut Window, cx: &mut Context<Cielgram>) {
         if this.update_in(cx, |_, window, _| drive(view, g, window)).is_err() {
             return;
         }
-        for _round in 0..2 {
-            for n in 0..STEPS {
+        // CIEL_MOTION_FROM=22: один проход с этого шага, для записи.
+        let from = std::env::var("CIEL_MOTION_FROM").ok().and_then(|v| v.parse().ok());
+        for _round in 0..if from.is_some() { 1 } else { 2 } {
+            for n in from.unwrap_or(0)..STEPS {
                 if this.update_in(cx, |this, window, cx| step(this, n, window, cx)).is_err() {
                     return;
                 }

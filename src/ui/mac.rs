@@ -273,16 +273,6 @@ impl RenderOnce for Switch {
     }
 }
 
-/// Окно поверх затемнения. `priority` — кто кого перекрывает.
-/// Появляется само; у каждого места вызова своё появление.
-#[track_caller]
-pub(super) fn overlay(card: impl IntoElement) -> Div {
-    let id = ElementId::CodeLocation(*std::panic::Location::caller());
-    let dim = motion::enter(shade(), ElementId::NamedChild(id.clone().into(), "dim".into()), theme::BOX, |el, t| el.opacity(t));
-    let card = motion::enter(div().relative().child(card), id, theme::BOX, rise);
-    overlay_base().child(dim).child(card)
-}
-
 /// Окно, чьё проявление `shown` (0..1) ведёт вызывающий: так оно может и уходить плавно.
 pub(super) fn overlay_at(card: impl IntoElement, shown: f32) -> Div {
     overlay_base().child(shade().opacity(shown)).child(rise(div().relative().child(card), shown))

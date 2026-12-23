@@ -3,8 +3,9 @@
 use crate::lang::tr;
 use gpui_kit::{prelude::FluentBuilder as _, *};
 
-use super::Cielgram;
-use crate::{model::{Cmd, MediaKind}, photo};
+use super::{Cielgram, motion};
+use crate::{model::{Cmd, MediaKind}, photo, theme};
+use std::time::{Duration, Instant};
 
 /// Поля вокруг снимка: сверху кнопки, по бокам стрелки.
 const TOP: f32 = 56.;
@@ -17,7 +18,6 @@ pub(super) struct Viewer {
     pub id: i32,
     /// Где снимок лежал в ленте, когда его открыли или долистали до него: отсюда его удобно
     /// разворачивать и сюда сворачивать.
-    #[allow(dead_code)] // читать будет анимация открытия и закрытия
     pub origin: Option<Bounds<Pixels>>,
     zoom: f32,
     /// Сдвиг центра снимка от середины свободного места.
@@ -30,11 +30,16 @@ pub(super) struct Viewer {
     loaded: Vec<photo::Key>,
     pub copied: bool,
     pub saved: bool,
+    /// Когда открыли: отсюда проявляется фон. `None` — листание, всё уже на месте.
+    opened: Option<Instant>,
+    /// Когда снимок нарисовался впервые: отсюда он разворачивается.
+    appeared: Option<Instant>,
+    closing: Option<Instant>,
 }
 
 impl Viewer {
     pub fn new(chat: i64, id: i32, origin: Option<Bounds<Pixels>>) -> Self {
-        Self { chat, id, origin, zoom: 1., pan: Point::default(), drag: None, shown: Bounds::default(), loaded: Vec::new(), copied: false, saved: false }
+        Self { chat, id, origin, zoom: 1., pan: Point::default(), drag: None, shown: Bounds::default(), loaded: Vec::new(), copied: false, saved: false, opened: Some(Instant::now()), appeared: None, closing: None }
     }
 
     fn set_zoom(&mut self, zoom: f32, anchor: Point<Pixels>) {
@@ -71,7 +76,23 @@ impl Cielgram {
         cx.notify();
     }
 
+    /// Закрывает плавно: снимок уезжает на своё место в ленте.
     pub(super) fn close_photo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if cx.reduce_motion() {
+            return self.drop_photo(window, cx);
+        }
+        if let Some(v) = &mut self.photo_viewer {
+            if v.closing.is_none() {
+                v.closing = Some(Instant::now());
+                v.drag = None;
+                // Лента могла подвинуться, пока смотрели.
+                v.origin = self.media.borrow().places.borrow().get(&(v.chat, v.id)).copied();
+            }
+        }
+        cx.notify();
+    }
+
+    fn drop_photo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(mut v) = self.photo_viewer.take() {
             release(&mut v, window, cx);
         }
@@ -99,6 +120,7 @@ impl Cielgram {
             release(&mut v, window, cx);
             let origin = self.media.borrow().places.borrow().get(&(v.chat, id)).copied();
             v = Viewer::new(v.chat, id, origin);
+            v.opened = None;
             // Дошли до самого старого из загруженных: просим ещё.
             if at == 0 && self.selected == Some(v.chat) {
                 self.load_older(v.chat);
@@ -178,9 +200,13 @@ impl Cielgram {
         let list = self.photos(chat);
         let Some(at) = list.iter().position(|&x| x == id) else {
             // Сообщение удалили или скрыли, пока смотрели.
-            self.close_photo(window, cx);
+            self.drop_photo(window, cx);
             return None;
         };
+        if self.photo_viewer.as_ref().and_then(|v| v.closing).is_some_and(|c| passed(c, theme::SLIDE) >= 1.) {
+            self.drop_photo(window, cx);
+            return None;
+        }
         let path = self.viewed_file();
         if path.is_none() && self.media.borrow_mut().busy.insert((chat, id)) {
             let _ = self.tg.cmds.send(Cmd::Download { chat, id });
@@ -191,7 +217,16 @@ impl Cielgram {
         let area = ((view.width / px(1.) - SIDE * 2.).max(100.), (view.height / px(1.) - TOP - BOTTOM).max(100.));
         let middle = point(view.width / 2., px(TOP + area.1 / 2.));
         let full = path.as_ref().and_then(|p| photo::load_full(p, window, cx));
+        let still = cx.reduce_motion();
         let v = self.photo_viewer.as_mut()?;
+        // Открытие 0 → 1, закрытие 1 → 0.
+        let shut = v.closing.map(|c| theme::ease_out_cubic(passed(c, theme::SLIDE)));
+        let dim = match (shut, v.opened) {
+            (Some(s), _) => 1. - s,
+            (None, Some(at)) if !still => passed(at, theme::FADE),
+            _ => 1.,
+        };
+        let mut moving = dim < 1. || v.closing.is_some();
 
         let mut picture = None;
         v.shown = Bounds::default();
@@ -215,7 +250,41 @@ impl Cielgram {
                 photo::load_fitted(&key, window, cx)
             });
             let image = small.flatten().unwrap_or_else(|| full.clone());
-            picture = Some(img(ImageSource::from(image)).absolute().left(origin.x).top(origin.y).w(px(zw)).h(px(zh)));
+            let grown = match (shut, v.opened) {
+                (Some(s), _) => 1. - s,
+                (None, Some(_)) if !still => {
+                    let t = passed(*v.appeared.get_or_insert_with(Instant::now), theme::SLIDE);
+                    moving |= t < 1.;
+                    motion::ease(t)
+                }
+                _ => 1.,
+            };
+            // Без места в ленте снимок просто чуть подрастает на свету.
+            let from = v.origin.filter(|o| o.size.width > px(0.) && o.size.height > px(0.));
+            let start = from.unwrap_or_else(|| {
+                let c = v.shown.center();
+                Bounds::new(point(c.x - px(zw * 0.46), c.y - px(zh * 0.46)), size(px(zw * 0.92), px(zh * 0.92)))
+            });
+            let frame = if grown == 1. { v.shown } else { lerp(start, v.shown, grown) };
+            let inside = cover(frame, zw / zh);
+            picture = Some(
+                div()
+                    .absolute()
+                    .left(frame.origin.x)
+                    .top(frame.origin.y)
+                    .w(frame.size.width)
+                    .h(frame.size.height)
+                    .overflow_hidden()
+                    .when(from.is_none(), |d| d.opacity(grown.clamp(0., 1.)))
+                    .child(
+                        img(ImageSource::from(image))
+                            .absolute()
+                            .left(inside.origin.x)
+                            .top(inside.origin.y)
+                            .w(inside.size.width)
+                            .h(inside.size.height),
+                    ),
+            );
         }
 
         let button = |id: &'static str, label: &str| {
@@ -250,7 +319,11 @@ impl Cielgram {
                 }))
         };
         let (copied, saved, zoomed) = (v.copied, v.saved, v.zoom > 1.);
+        if moving {
+            window.request_animation_frame();
+        }
         let bar = div()
+            .opacity(dim)
             .absolute()
             .top_0()
             .left_0()
@@ -284,7 +357,7 @@ impl Cielgram {
                 .inset_0()
                 .occlude()
                 .overflow_hidden()
-                .bg(hsla(0., 0., 0.0, 0.92))
+                .bg(hsla(0., 0., 0.0, 0.92 * dim))
                 .text_color(hsla(0., 0., 1.0, 0.95))
                 .when(zoomed, |d| d.cursor_pointer())
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
@@ -333,11 +406,31 @@ impl Cielgram {
                     None => d.child(div().size_full().flex().items_center().justify_center().child(tr("загрузка…", "loading…"))),
                 })
                 .child(bar)
-                .children((at > 0).then(|| arrow("photo-prev", "‹", -1, cx).left(px(10.))))
-                .children((at + 1 < list.len()).then(|| arrow("photo-next", "›", 1, cx).right(px(10.))))
+                .children((at > 0).then(|| arrow("photo-prev", "‹", -1, cx).left(px(10.)).opacity(dim)))
+                .children((at + 1 < list.len()).then(|| arrow("photo-next", "›", 1, cx).right(px(10.)).opacity(dim)))
                 .into_any_element(),
         )
     }
+}
+
+fn lerp(a: Bounds<Pixels>, b: Bounds<Pixels>, t: f32) -> Bounds<Pixels> {
+    let mix = |a: Pixels, b: Pixels| a + (b - a) * t;
+    Bounds::new(
+        point(mix(a.origin.x, b.origin.x), mix(a.origin.y, b.origin.y)),
+        size(mix(a.size.width, b.size.width), mix(a.size.height, b.size.height)),
+    )
+}
+
+/// Где лежит картинка с пропорциями `ratio`, чтобы закрыть `frame` целиком: так она обрезана в ленте.
+fn cover(frame: Bounds<Pixels>, ratio: f32) -> Bounds<Pixels> {
+    let (w, h) = (frame.size.width, frame.size.height);
+    let (w, h) = if w / h > ratio { (w, w / ratio) } else { (h * ratio, h) };
+    Bounds::new(point((frame.size.width - w) / 2., (frame.size.height - h) / 2.), size(w, h))
+}
+
+/// Доля пути за время `time`, начиная с `from`.
+fn passed(from: Instant, time: Duration) -> f32 {
+    (from.elapsed().as_secs_f32() / time.as_secs_f32()).min(1.)
 }
 
 /// Отпускает крупные картинки: иначе каждая пролистанная так и осталась бы в памяти.

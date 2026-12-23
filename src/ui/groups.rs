@@ -12,7 +12,7 @@ use gpui_kit::{
     *,
 };
 
-use super::{Cielgram, mac};
+use super::{Cielgram, mac, motion};
 use gpui_kit::assets::IconName;
 use crate::{
     groups::{Kind, Members, Person, Rank, Reply, Request},
@@ -20,12 +20,14 @@ use crate::{
     theme::{self, c},
 };
 
+#[derive(Clone, Copy)]
 enum Mode {
     New { channel: bool },
     Add { chat: i64 },
 }
 
-struct Form {
+#[derive(Clone)]
+pub(super) struct Form {
     mode: Mode,
     photo: Option<PathBuf>,
     picked: HashSet<i64>,
@@ -33,7 +35,8 @@ struct Form {
     error: Option<String>,
 }
 
-struct Confirm {
+#[derive(Clone)]
+pub(super) struct Confirm {
     text: String,
     button: &'static str,
     request: Request,
@@ -42,7 +45,7 @@ struct Confirm {
 pub(super) struct Groups {
     name: Entity<InputState>,
     find: Entity<InputState>,
-    form: Option<Form>,
+    pub(super) form: Option<Form>,
     contacts: Option<Vec<Person>>,
     members: HashMap<i64, Members>,
     /// Участников чего уже запросили, пока открыта панель профиля.
@@ -94,9 +97,8 @@ impl Groups {
 }
 
 /// Окно по центру поверх затемнения.
-#[track_caller]
-fn modal(card: Div) -> AnyElement {
-    deferred(mac::overlay(card)).with_priority(8).into_any_element()
+fn modal(card: Div, shown: f32) -> AnyElement {
+    deferred(mac::overlay_at(card, shown)).with_priority(8).into_any_element()
 }
 
 /// Маленькая кнопка в строке участника.
@@ -230,9 +232,11 @@ impl Cielgram {
         cx.notify();
     }
 
-    pub(super) fn group_form(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn group_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // Закрытое окно ещё дорисовывается по последнему виду, пока гаснет.
+        let now = self.groups.form.clone();
+        let (form, shown, open) = self.motion.group_form.sample("group-form", now, theme::BOX, window, cx)?;
         let find = self.groups.find.read(cx).value().to_lowercase();
-        let form = self.groups.form.as_ref()?;
         let (title, button) = match form.mode {
             Mode::New { channel: false } => (tr("Новая группа", "New group"), tr("Создать группу", "Create group")),
             Mode::New { channel: true } => (tr("Новый канал", "New channel"), tr("Создать канал", "Create channel")),
@@ -340,7 +344,8 @@ impl Cielgram {
             .children((!count.is_empty()).then(|| mac::note(&count)))
             .child(mac::primary("form-submit", if busy { tr("Подождите…", "Please wait…") } else { button })
                 .on_click(cx.listener(|this, _, _, cx| this.submit_form(cx))));
-        Some(modal(card))
+        let window = modal(card, shown);
+        Some(if open { window } else { motion::shield(window) })
     }
 
     /// Участники и действия в панели профиля группы или канала.
@@ -450,9 +455,10 @@ impl Cielgram {
         Some(col.into_any_element())
     }
 
-    pub(super) fn group_confirm(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let confirm = self.groups.confirm.as_ref()?;
-        let (text, button) = (confirm.text.clone(), confirm.button);
+    pub(super) fn group_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let now = self.groups.confirm.clone();
+        let (confirm, shown, open) = self.motion.group_confirm.sample("group-confirm", now, theme::BOX, window, cx)?;
+        let (text, button) = (confirm.text, confirm.button);
         let card = mac::sheet(320.)
             .child(div().w_full().text_center().child(text))
             .child(mac::primary("confirm-yes", button).on_click(cx.listener(|this, _, _, cx| {
@@ -465,6 +471,7 @@ impl Cielgram {
                 this.groups.confirm = None;
                 cx.notify();
             })));
-        Some(modal(card))
+        let window = modal(card, shown);
+        Some(if open { window } else { motion::shield(window) })
     }
 }
