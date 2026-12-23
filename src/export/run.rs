@@ -416,7 +416,7 @@ mod tests {
     }
 
     fn msg(id: i32) -> Msg {
-        let media = (id % 7 == 0).then(|| MediaInfo { kind: MediaKind::File, label: "a.txt".into(), size: 3, w: 0, h: 0, duration: 0, animated: false });
+        let media = (id % 7 == 0).then(|| MediaInfo { kind: MediaKind::File, label: "a.txt".into(), size: 3, w: 0, h: 0, duration: 0, animated: false, poll: None });
         Msg { id, chat_id: 1, outgoing: false, sender: "Анна".into(), text: format!("текст {id}"), date: i64::from(id) * 60, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0 }
     }
 

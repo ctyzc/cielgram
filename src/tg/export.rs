@@ -346,7 +346,7 @@ fn demo_item(id: i32, title: &str) -> Item {
     let mut ext = String::new();
     let mut skip = None;
     let mut service = None;
-    let mk = |kind, label: &str, size| Some(MediaInfo { kind, label: label.into(), size, w: 1280, h: 960, duration: 4, animated: false });
+    let mk = |kind, label: &str, size| Some(MediaInfo { kind, label: label.into(), size, w: 1280, h: 960, duration: 4, animated: false, poll: None });
     match id {
         2 => text = "<script>alert('это просто текст')</script> <img src=x onerror=alert(1)>".into(),
         3 => {

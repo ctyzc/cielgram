@@ -130,6 +130,22 @@ pub struct MediaInfo {
     pub duration: i32,
     /// Стикер, который нельзя показать картинкой (анимированный или видео).
     pub animated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll: Option<Box<crate::poll::Poll>>,
+}
+
+impl Msg {
+    pub fn poll(&self) -> Option<&crate::poll::Poll> {
+        self.media.as_ref()?.poll.as_deref()
+    }
+
+    /// Чем показать сообщение одной строкой: у опроса нет своего текста.
+    pub fn line(&self) -> String {
+        match self.poll() {
+            Some(p) if self.text.is_empty() => p.preview(),
+            _ => self.text.clone(),
+        }
+    }
 }
 
 impl Span {
@@ -285,6 +301,7 @@ pub enum Cmd {
     /// Группы и каналы: создание и участники.
     Group(crate::groups::Request),
     Export(crate::export::Request),
+    Poll(crate::poll::Request),
     Translate { chat: i64, id: i32, lang: &'static str },
     /// Перевести набранный, ещё не отправленный текст.
     TranslateText { ticket: u64, text: String, lang: &'static str },
@@ -364,6 +381,7 @@ pub enum Event {
     StickerThumb { id: i64, path: std::path::PathBuf },
     Group(crate::groups::Reply),
     Export(crate::export::Reply),
+    Poll(crate::poll::Reply),
     Translated { chat: i64, id: i32, result: Result<String, String> },
     TextTranslated { ticket: u64, result: Result<String, String> },
     Seen { chat: i64, seen: crate::seen::Seen },
