@@ -74,7 +74,7 @@ pub struct Reaction {
 }
 
 /// Папка с чатами (фильтр диалогов Telegram).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Folder {
     pub id: i32,
     pub title: String,

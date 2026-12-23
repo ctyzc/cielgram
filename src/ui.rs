@@ -15,6 +15,7 @@ mod profile;
 mod settings_view;
 mod qr;
 mod sticker_tab;
+mod ticks;
 mod translate;
 mod voice;
 
@@ -64,17 +65,24 @@ fn open_path(path: &std::path::Path) {
 }
 
 /// Копирует файл из кэша в «Загрузки», не перезаписывая то, что там уже есть.
-fn save_to_downloads(path: &std::path::Path) -> std::io::Result<()> {
+fn save_to_downloads(path: &std::path::Path, stem: &str) -> std::io::Result<()> {
     let dir = std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("Downloads")).unwrap_or_else(|| PathBuf::from("."));
     std::fs::create_dir_all(&dir)?;
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("mp4");
-    let mut to = dir.join(format!("video.{ext}"));
+    let mut to = dir.join(format!("{stem}.{ext}"));
     let mut n = 1;
     while to.exists() {
-        to = dir.join(format!("video ({n}).{ext}"));
+        to = dir.join(format!("{stem} ({n}).{ext}"));
         n += 1;
     }
     std::fs::copy(path, to).map(|_| ())
+}
+
+/// Имя для сохранённого фото: то, что было у присланного файла, без пути и запретных знаков.
+fn photo_stem(label: &str) -> String {
+    let stem = std::path::Path::new(label).file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+    let stem: String = stem.chars().filter(|c| !c.is_control()).map(|c| if r#"\/:*?"<>|"#.contains(c) { '_' } else { c }).take(80).collect();
+    if stem.trim_matches(['.', ' ']).is_empty() { "photo".into() } else { stem }
 }
 
 pub struct Cielgram {
@@ -211,7 +219,8 @@ fn flash_if_unfocused() {
 }
 
 impl Cielgram {
-    pub fn new(tg: tg::Handle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(mut tg: tg::Handle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let cached = std::mem::take(&mut tg.cached);
         let phone = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Номер телефона, +7…", "Phone number, +7…")));
         let code = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Код из Telegram", "Code from Telegram")));
         let password =
@@ -273,6 +282,9 @@ impl Cielgram {
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.mark_seen(cx);
+            } else if let Some(rec) = &mut this.voice {
+                // Отпускание кнопки можем не увидеть: случайный щелчок потом не должен отправить.
+                rec.held = None;
             }
         })
         .detach();
@@ -303,7 +315,7 @@ impl Cielgram {
         sticker_timer(cx);
         bench::start(window, cx);
 
-        Self {
+        let mut this = Self {
             key_id,
             key_hash,
             staged: Vec::new(),
@@ -375,7 +387,13 @@ impl Cielgram {
             search,
             screen_gen: 0,
             motion: Default::default(),
+        };
+        for event in cached {
+            this.on_event(event, window, cx);
         }
+        // Первый кадр показывается целиком, без проявления из пустоты.
+        this.screen_gen = 0;
+        this
     }
 
     fn submit(&mut self, kind: u8, window: &mut Window, cx: &mut Context<Self>) {
@@ -1505,19 +1523,15 @@ impl Cielgram {
         }
         let target = {
             let st = self.media.borrow();
-            st.done.get(&key).or_else(|| st.previews.get(&key)).cloned()
+            // Из кэша файл могли уже вычистить: тогда качаем заново.
+            st.done.get(&key).into_iter().chain(st.previews.get(&key)).find(|p| p.exists()).cloned()
         };
         if let Some(p) = target {
             open_path(&p);
             return;
         }
-        let is_image = self
-            .msgs
-            .get(&chat)
-            .and_then(|l| l.iter().find(|m| m.id == id))
-            .and_then(|m| m.media.as_ref())
-            .is_some_and(|mi| matches!(mi.kind, MediaKind::Photo | MediaKind::Sticker));
-        if is_image {
+        // Фото, которое не подгрузилось само, клик запрашивает ещё раз.
+        if self.media_info(key).is_some_and(|mi| mi.kind == MediaKind::Sticker) {
             return;
         }
         if self.media.borrow_mut().busy.insert(key) {
@@ -1644,7 +1658,7 @@ impl Cielgram {
             }
             video::Action::Save => {
                 if !v.saved {
-                    match save_to_downloads(&v.path) {
+                    match save_to_downloads(&v.path, "video") {
                         Ok(()) => v.saved = true,
                         Err(e) => self.error = Some(tf!("Не удалось сохранить: {e}", "Could not save: {e}")),
                     }
@@ -1933,6 +1947,26 @@ impl Cielgram {
                 });
             }
         })));
+        // Единственный путь, которым фото попадает в папки пользователя.
+        // Картинка-файл, которую не показываем в ленте (GIF, HEIC, очень большая), после открытия
+        // тоже лежит в кэше, и сохранить её можно так же.
+        let cached = m.media.as_ref().and_then(|i| {
+            let st = self.media.borrow();
+            let path = match i.kind {
+                MediaKind::Photo => st.previews.get(&(m.chat_id, id)).or_else(|| st.done.get(&(m.chat_id, id))),
+                MediaKind::File => st.done.get(&(m.chat_id, id)).filter(|p| p.starts_with(std::env::temp_dir())),
+                _ => None,
+            };
+            path.map(|p| (i, p.clone()))
+        });
+        if let Some((info, path)) = cached {
+            let stem = photo_stem(&info.label);
+            list = list.child(item("m-save", tr("Сохранить", "Save"), false, cx, Box::new(move |this, _, _| {
+                if let Err(e) = save_to_downloads(&path, &stem) {
+                    this.error = Some(tf!("Не удалось сохранить: {e}", "Could not save: {e}"));
+                }
+            })));
+        }
         if !m.text.is_empty() {
             let text = m.text.clone();
             list = list.child(item("m-translate", self.translate_label(&m), false, cx, Box::new(move |this, _, cx| {
@@ -2330,6 +2364,7 @@ impl Cielgram {
         // Чаты, контакты и настройки въезжают с той стороны, где их кнопка внизу.
         let side = if in_settings { 2 } else if self.contacts_open { 0 } else { 1 };
         let from = self.motion.side(side);
+        let still = self.screen_gen == 0 && from == 0.0;
         let body = div()
             .flex_1()
             .min_h_0()
@@ -2350,7 +2385,10 @@ impl Cielgram {
                 }
             });
         let sidebar = sidebar
-            .child(motion::enter(body, ("sidebar", side), theme::FADE, move |el, t| el.opacity(t).left(px((1.0 - t) * 16.0 * from))))
+            .child(motion::enter(body, ("sidebar", side), theme::FADE, move |el, t| {
+                let t = if still { 1.0 } else { t };
+                el.opacity(t).left(px((1.0 - t) * 16.0 * from))
+            }))
             .child(self.bottom_bar(cx));
 
         // Строка ленты: пузырь с ответом, пометкой «изменено» и подсветкой выбранного.
@@ -2406,15 +2444,25 @@ impl Cielgram {
             let id = m.id;
             let weak = this.clone();
             let (w_close, w_open) = (weak.clone(), weak.clone());
-            let extra = if members.is_empty() {
-                media_block(&m, &media_state.borrow(), &weak)
-            } else {
-                Some(album::grid(&members, &media_state.borrow(), &weak))
-            };
             let card = link_card(&m, &media_state.borrow());
             let card = translate::under(&translations.borrow(), &m, card);
             let text = (!m.text.is_empty()).then(|| message_text(&m, &media_state.borrow(), &weak));
-            let row = bubble(&m, quote, picked.get() == Some(id), extra, card, &weak, text)
+            let (mut visual, mut extra) = (None, None);
+            if !members.is_empty() {
+                let (state, weak) = (media_state.clone(), weak.clone());
+                let draw = move |corners| album::grid(&members, &state.borrow(), &weak, corners);
+                visual = Some(Visual { width: album::WIDTH, draw: Box::new(draw) });
+            } else if let Some(mi) = m.media.as_ref().filter(|i| i.kind == MediaKind::Photo) {
+                // С подписью или шапкой пузырь не бывает уже строки текста.
+                let framed = text.is_some() || card.is_some() || quote.is_some() || m.forwarded.is_some() || !m.reactions.is_empty() || !m.history.is_empty();
+                let size = crate::photo::frame(mi.w, mi.h, framed);
+                let (state, weak, m) = (media_state.clone(), weak.clone(), m.clone());
+                let draw = move |corners| album::tile(&m, size, &state.borrow(), &weak, corners);
+                visual = Some(Visual { width: size.0, draw: Box::new(draw) });
+            } else {
+                extra = media_block(&m, &media_state.borrow(), &weak);
+            }
+            let row = bubble(&m, quote, picked.get() == Some(id), visual, extra, card, &weak, text)
                 .id(("msg", id as usize))
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     w_close.update(cx, |this, cx| this.close_menu(cx)).ok();
@@ -2562,6 +2610,8 @@ impl Cielgram {
             Some(_) => (101, 0.0),
         };
         let pane_id = SharedString::from(format!("pane-{}-{view}", self.screen_gen));
+        // Первый кадр после запуска показывается сразу.
+        let first = self.screen_gen == 0 && travel == 0.0;
         let pane = div()
             .flex_1()
             .min_w_0()
@@ -2573,7 +2623,10 @@ impl Cielgram {
             .child(pane)
             .relative();
         let time = if travel == 0.0 { theme::FADE } else { theme::SLIDE };
-        let pane = motion::enter(pane, pane_id, time, move |el, t| el.opacity(0.15 + 0.85 * t).left(px((1.0 - t) * travel)));
+        let pane = motion::enter(pane, pane_id, time, move |el, t| {
+            let t = if first { 1.0 } else { t };
+            el.opacity(0.15 + 0.85 * t).left(px((1.0 - t) * travel))
+        });
 
         let menu = self.motion.menu.sample("menu", self.menu, theme::MENU, window, cx).map(|((id, pos), shown, open)| {
             let menu = self.menu_view(id, pos, shown, cx);
@@ -2711,7 +2764,7 @@ impl Cielgram {
                 mac::round_button("send", IconName::ArrowUp, lit)
                     .on_click(cx.listener(|this, _, window, cx| this.submit(3, window, cx)))
             } else {
-                mac::round_button("mic", IconName::Mic, false).on_click(cx.listener(|this, _, _, cx| this.start_voice(cx)))
+                mac::round_button("mic", IconName::Mic, false).on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.start_voice(cx)))
             })
     }
 }
@@ -2879,7 +2932,7 @@ fn link_card(m: &Msg, st: &MediaState) -> Option<AnyElement> {
                     .children((!p.title.is_empty()).then(|| div().font_weight(FontWeight::BOLD).child(short(&p.title, 90))))
                     .children((!p.description.is_empty()).then(|| div().text_color(sub).child(short(&p.description, 160)))),
             )
-            .children(picture.map(|path| img(path).size(px(64.)).flex_none().rounded(px(8.)).object_fit(ObjectFit::Cover)))
+            .children(picture.map(|path| img(crate::photo::source(path, 64., 64.)).size(px(64.)).flex_none().rounded(px(8.)).object_fit(ObjectFit::Cover)))
             .into_any_element(),
     )
 }
@@ -2945,25 +2998,8 @@ fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<
     let tint = hsla(0., 0., 0.5, 0.15);
     let loading = st.progress.get(&key).map(|p| tf!("загрузка {p}% · отменить", "loading {p}% · cancel"));
     Some(match mi.kind {
-        MediaKind::Photo => {
-            let (bw, bh) = fit_box(mi.w, mi.h);
-            let holder = div()
-                .id(("media", id as usize))
-                .w(px(bw))
-                .h(px(bh))
-                .mb_1()
-                .rounded(px(12.))
-                .overflow_hidden()
-                .bg(tint)
-                .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, click);
-            match st.previews.get(&key) {
-                Some(p) => holder
-                    .child(img(p.clone()).w(px(bw)).h(px(bh)).object_fit(ObjectFit::Cover))
-                    .into_any_element(),
-                None => holder.flex().items_center().justify_center().child("🖼").into_any_element(),
-            }
-        }
+        // Фото рисует пузырь сам: от него зависят ширина и скругления.
+        MediaKind::Photo => return None,
         MediaKind::Sticker => match st.previews.get(&key) {
             Some(p) => {
                 let holder = div().id(("media", id as usize)).size(px(160.));
@@ -3077,11 +3113,18 @@ fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<
     })
 }
 
+/// Фото или альбом в пузыре: занимают всю его ширину, скругления подбирает пузырь.
+struct Visual {
+    width: f32,
+    draw: Box<dyn FnOnce(Corners<Pixels>) -> AnyElement>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn bubble(
     m: &Msg,
     quote: Option<(i32, String)>,
     picked: bool,
+    visual: Option<Visual>,
     extra: Option<AnyElement>,
     card: Option<AnyElement>,
     weak: &WeakEntity<Cielgram>,
@@ -3114,68 +3157,125 @@ fn bubble(
     if m.deleted {
         stamp = tf!("🗑 удалено  {stamp}", "🗑 deleted  {stamp}");
     }
-    if m.outgoing {
-        stamp.push_str(if m.read { "  ✓✓" } else { "  ✓" });
-    }
     // Простое сообщение: время в той же строке, что и текст.
     let inline = extra.is_none() && card.is_none() && m.reactions.is_empty() && m.history.is_empty();
-    let stamp = div().flex_none().ml_auto().text_xs().text_color(c(date)).child(stamp);
+    // Фото без подписи, реакций и правок: время лежит прямо на нём.
+    let footless = text.is_none() && card.is_none() && m.reactions.is_empty() && m.history.is_empty();
+    let on_photo = visual.is_some() && footless;
+    let pill = on_photo.then(|| {
+        div()
+            .absolute()
+            .right(px(6.))
+            .bottom(px(6.))
+            .px(px(7.))
+            .flex()
+            .items_center()
+            .gap(px(3.))
+            .rounded_full()
+            .bg(hsla(0., 0., 0.0, 0.5))
+            .text_xs()
+            .text_color(hsla(0., 0., 1.0, 0.95))
+            .child(stamp.clone())
+            // Поверх снимка обе галочки белые: различаются числом.
+            .children(m.outgoing.then(|| ticks::ticks(m.read, 0xffffff, 0xffffff)))
+    });
+    let stamp = div()
+        .flex_none()
+        .ml_auto()
+        .flex()
+        .items_center()
+        .gap(px(3.))
+        .text_xs()
+        .text_color(c(date))
+        .child(stamp)
+        .children(m.outgoing.then(|| ticks::ticks(m.read, date, theme::read_tick())));
     let (text, stamp) = match text {
         Some(text) if inline => (
             Some(div().flex().flex_wrap().items_end().gap_x_2().child(div().min_w_0().max_w_full().child(text)).child(stamp)),
             None,
         ),
-        text => (text.map(|t| div().child(t)), Some(stamp)),
+        text => (text.map(|t| div().child(t)), (!on_photo).then_some(stamp)),
     };
-    row.child(
+
+    let quote = quote.map(|(rid, q)| {
+        let w = weak.clone();
         div()
-            .max_w(px(520.))
-            .px_3()
-            .py(px(6.))
-            .rounded(px(theme::R_BUBBLE))
-            // «Хвостик»: угол со стороны отправителя чуть острее.
-            .map(|d| if m.outgoing { d.rounded_br(px(6.)) } else { d.rounded_bl(px(6.)) })
-            .bg(c(bg))
-            .text_color(c(fg))
-            .when(picked, |d| d.border_2().border_color(c(0x8e8f92)))
-            .children(quote.map(|(rid, q)| {
-                let w = weak.clone();
-                div()
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        w.update(cx, |this, cx| this.jump_to(rid, cx)).ok();
-                    })
-                    .mb_1()
-                    .pl_2()
-                    .border_l_2()
-                    .border_color(c(date))
-                    .text_sm()
-                    .text_color(c(date))
-                    .child(q)
-            }))
-            .children(m.forwarded.as_ref().map(|who| {
-                let label = if who.is_empty() { tr("Переслано", "Forwarded").to_string() } else { tf!("Переслано от {who}", "Forwarded from {who}") };
-                div().text_sm().text_color(c(date)).child(label)
-            }))
-            .children(extra)
-            .children(m.history.iter().map(|old| {
-                div().text_sm().text_color(c(date)).line_through().child(old.clone())
-            }))
-            .children(text)
-            .children(card)
-            .children((!m.reactions.is_empty()).then(|| {
-                div().mt_1().flex().flex_wrap().gap_1().children(m.reactions.iter().map(|r| {
-                    div()
-                        .px_2()
-                        .rounded_full()
-                        .text_xs()
-                        .bg(if r.mine { c(0x8e8f92) } else { hsla(0., 0., 0.5, 0.25) })
-                        .child(format!("{} {}", r.emoji, r.count))
-                }))
-            }))
-            .children(stamp.map(|s| div().flex().child(s))),
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                w.update(cx, |this, cx| this.jump_to(rid, cx)).ok();
+            })
+            .mb_1()
+            .pl_2()
+            .border_l_2()
+            .border_color(c(date))
+            .text_sm()
+            .text_color(c(date))
+            .child(q)
+    });
+    let forwarded = m.forwarded.as_ref().map(|who| {
+        let label = if who.is_empty() { tr("Переслано", "Forwarded").to_string() } else { tf!("Переслано от {who}", "Forwarded from {who}") };
+        div().text_sm().text_color(c(date)).child(label)
+    });
+    let history: Vec<Div> = m.history.iter().map(|old| div().text_sm().text_color(c(date)).line_through().child(old.clone())).collect();
+    let reactions = (!m.reactions.is_empty()).then(|| {
+        div().mt_1().flex().flex_wrap().gap_1().children(m.reactions.iter().map(|r| {
+            div()
+                .px_2()
+                .rounded_full()
+                .text_xs()
+                .bg(if r.mine { c(0x8e8f92) } else { hsla(0., 0., 0.5, 0.25) })
+                .child(format!("{} {}", r.emoji, r.count))
+        }))
+    });
+    let stamp = stamp.map(|s| div().flex().child(s));
+
+    let shell = div()
+        .rounded(px(theme::R_BUBBLE))
+        // «Хвостик»: угол со стороны отправителя чуть острее.
+        .map(|d| if m.outgoing { d.rounded_br(px(TAIL)) } else { d.rounded_bl(px(TAIL)) })
+        .text_color(c(fg))
+        .when(picked, |d| d.border_2().border_color(c(0x8e8f92)));
+    let Some(visual) = visual else {
+        return row.child(
+            shell
+                .max_w(px(520.))
+                .px_3()
+                .py(px(6.))
+                .bg(c(bg))
+                .children(quote)
+                .children(forwarded)
+                .children(extra)
+                .children(history)
+                .children(text)
+                .children(card)
+                .children(reactions)
+                .children(stamp),
+        );
+    };
+
+    let head = quote.is_some() || forwarded.is_some();
+    let round = |on: bool, r: f32| if on { px(r) } else { px(0.) };
+    let corners = Corners {
+        top_left: round(!head, theme::R_BUBBLE),
+        top_right: round(!head, theme::R_BUBBLE),
+        bottom_right: round(footless, if m.outgoing { TAIL } else { theme::R_BUBBLE }),
+        bottom_left: round(footless, if m.outgoing { theme::R_BUBBLE } else { TAIL }),
+    };
+    // Рамка выделения не должна съедать ширину снимка.
+    let width = visual.width + if picked { 4. } else { 0. };
+    row.child(
+        shell
+            .w(px(width))
+            .flex_none()
+            .when(head || !footless, |d| d.bg(c(bg)))
+            .children(head.then(|| div().px_3().pt(px(6.)).pb(px(4.)).children(quote).children(forwarded)))
+            .child(div().relative().child((visual.draw)(corners)).children(pill))
+            .children((!footless).then(|| div().px_3().py(px(6.)).children(history).children(text).children(card).children(reactions).children(stamp))),
     )
 }
+
+/// Скругление «хвостика».
+const TAIL: f32 = 6.;
 
 impl Render for Cielgram {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3262,10 +3362,11 @@ impl Render for Cielgram {
             Phase::NeedPassword { .. } => 5,
             Phase::Ready { .. } => 6,
         };
+        let first = self.screen_gen == 0;
         div().relative().size_full().bg(c(theme::BACKDROP)).text_color(c(theme::FG))
         // Первым: колесо перехватывается раньше всех прочих слушателей.
         .child(motion::smooth_wheel())
-        .child(motion::enter(body, ("screen", step), theme::SLIDE, |el, t| el.opacity(t)))
+        .child(motion::enter(body, ("screen", step), theme::SLIDE, move |el, t| el.opacity(if first { 1.0 } else { t })))
         .children(before_login.then(|| {
             div()
                 .absolute()

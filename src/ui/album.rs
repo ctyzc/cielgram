@@ -6,7 +6,7 @@ use gpui_kit::*;
 use super::{Cielgram, MediaState, media_press};
 use crate::model::{MediaKind, Msg};
 
-const WIDTH: f32 = 360.;
+pub(super) const WIDTH: f32 = 400.;
 const GAP: f32 = 3.;
 
 /// Соседние сообщения той же группы вокруг `ix`. `None`: сообщение само по себе.
@@ -46,22 +46,41 @@ pub(super) fn representative(members: &[Msg]) -> Msg {
     rep
 }
 
-pub(super) fn grid(members: &[Msg], st: &MediaState, weak: &WeakEntity<Cielgram>) -> AnyElement {
+/// `corners` — скругления всей сетки: каждый достаётся своей угловой плитке.
+pub(super) fn grid(members: &[Msg], st: &MediaState, weak: &WeakEntity<Cielgram>, corners: Corners<Pixels>) -> AnyElement {
     let mut rest = members.iter();
-    let lines = rows(members.len()).into_iter().map(|k| {
+    let layout = rows(members.len());
+    let total = layout.len();
+    let lines = layout.into_iter().enumerate().map(|(row, k)| {
         let w = (WIDTH - GAP * (k as f32 - 1.)) / k as f32;
         let h = match k {
-            1 => 200.,
-            2 => 150.,
-            _ => 118.,
+            1 => 220.,
+            2 => 170.,
+            _ => 132.,
         };
-        div().flex().gap(px(GAP)).children(rest.by_ref().take(k).map(|m| tile(m, (w, h), st, weak)).collect::<Vec<_>>())
+        let (top, bottom) = (row == 0, row + 1 == total);
+        let tiles = rest.by_ref().take(k).enumerate().map(|(i, m)| {
+            let (left, right) = (i == 0, i + 1 == k);
+            let pick = |on: bool, r: Pixels| if on { r } else { px(0.) };
+            let own = Corners {
+                top_left: pick(top && left, corners.top_left),
+                top_right: pick(top && right, corners.top_right),
+                bottom_right: pick(bottom && right, corners.bottom_right),
+                bottom_left: pick(bottom && left, corners.bottom_left),
+            };
+            tile(m, (w, h), st, weak, own)
+        });
+        div().flex().gap(px(GAP)).children(tiles.collect::<Vec<_>>())
     });
-    div().mb_1().flex().flex_col().gap(px(GAP)).rounded(px(12.)).overflow_hidden().children(lines.collect::<Vec<_>>()).into_any_element()
+    div().flex().flex_col().gap(px(GAP)).children(lines.collect::<Vec<_>>()).into_any_element()
+}
+
+fn round<E: Styled>(el: E, c: Corners<Pixels>) -> E {
+    el.rounded_tl(c.top_left).rounded_tr(c.top_right).rounded_br(c.bottom_right).rounded_bl(c.bottom_left)
 }
 
 /// Плитка: клик открывает именно этот снимок, правый клик даёт его меню.
-fn tile(m: &Msg, (w, h): (f32, f32), st: &MediaState, weak: &WeakEntity<Cielgram>) -> AnyElement {
+pub(super) fn tile(m: &Msg, (w, h): (f32, f32), st: &MediaState, weak: &WeakEntity<Cielgram>, corners: Corners<Pixels>) -> AnyElement {
     let key = (m.chat_id, m.id);
     let id = m.id;
     let video = m.media.as_ref().filter(|i| i.kind == MediaKind::Video);
@@ -91,8 +110,12 @@ fn tile(m: &Msg, (w, h): (f32, f32), st: &MediaState, weak: &WeakEntity<Cielgram
             let pos = ev.position;
             menu.update(cx, |this, cx| this.open_menu(id, pos, cx)).ok();
         });
+    let holder = round(holder, corners);
     let holder = match st.previews.get(&key) {
-        Some(p) => holder.child(img(p.clone()).absolute().top_0().left_0().w(px(w)).h(px(h)).object_fit(ObjectFit::Cover)),
+        Some(p) => {
+            let picture = img(crate::photo::source(p.clone(), w, h)).absolute().top_0().left_0().w(px(w)).h(px(h)).object_fit(ObjectFit::Cover);
+            holder.child(round(picture, corners))
+        }
         None => holder.child(if video.is_some() { "🎬" } else { "🖼" }),
     };
     holder

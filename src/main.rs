@@ -12,6 +12,8 @@ mod translate;
 mod kept;
 mod model;
 mod outgoing;
+mod phone;
+mod photo;
 mod settings;
 mod sticker;
 mod sticker_check;
@@ -29,7 +31,11 @@ mod vp9;
 
 use gpui_kit::*;
 
+/// Папка данных. Демо живёт во временной, чтобы не читать и не менять настоящие настройки и фильтры.
 fn data_dir() -> std::path::PathBuf {
+    if std::env::var_os("CIEL_DEMO").is_some() {
+        return std::env::temp_dir().join("cielgram-rs-demo-data");
+    }
     std::env::var_os("APPDATA")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from("."))

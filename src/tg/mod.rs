@@ -26,12 +26,16 @@ use crate::model::{ChatInfo, MediaInfo, MediaKind, Chat, ChatKind, Cmd, Event, F
 pub struct Handle {
     pub cmds: mpsc::UnboundedSender<Cmd>,
     pub events: async_channel::Receiver<Event>,
+    /// Список с прошлого запуска: окно показывает его с первого же кадра.
+    pub cached: Vec<Event>,
 }
 
 /// Запускает поток Telegram. `api_id`/`api_hash` берутся из TG_ID/TG_HASH.
 pub fn spawn(data_dir: PathBuf) -> Handle {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (ev_tx, ev_rx) = async_channel::unbounded();
+    // Читаем сразу, в потоке окна: иначе первые кадры пустые.
+    let cached = cached_events(&data_dir);
     std::thread::Builder::new()
         .name("tg".into())
         .spawn(move || {
@@ -47,7 +51,7 @@ pub fn spawn(data_dir: PathBuf) -> Handle {
             });
         })
         .expect("tg thread");
-    Handle { cmds: cmd_tx, events: ev_rx }
+    Handle { cmds: cmd_tx, events: ev_rx, cached }
 }
 
 type Tx = async_channel::Sender<Event>;
@@ -216,6 +220,16 @@ fn media_info(m: &grammers_client::message::Message) -> Option<MediaInfo> {
                     _ => {}
                 }
             }
+            // Картинка, присланная файлом, показывается как фото: иначе её видно только после скачивания.
+            if kind == MediaKind::File && image_ext(&doc.mime_type).is_some_and(is_inline) && doc.size <= INLINE_IMAGE {
+                let size = doc.attributes.iter().find_map(|a| match a {
+                    e::DocumentAttribute::ImageSize(x) => Some((x.w, x.h)),
+                    _ => None,
+                });
+                if let Some(size) = size {
+                    (kind, (w, h)) = (MediaKind::Photo, size);
+                }
+            }
             mk(kind, name, doc.size.max(0) as u64, w, h, dur, gif && kind == MediaKind::Video)
         }
         Media::Contact(_) => mk(MediaKind::Other, tr("👤 Контакт", "👤 Contact").into(), 0, 0, 0, 0, false),
@@ -226,6 +240,28 @@ fn media_info(m: &grammers_client::message::Message) -> Option<MediaInfo> {
         Media::Dice(_) => mk(MediaKind::Other, tr("🎲 Кубик", "🎲 Dice").into(), 0, 0, 0, 0, false),
         _ => return None,
     })
+}
+
+/// Картинки-файлы крупнее этого сами не скачиваются.
+const INLINE_IMAGE: i64 = 12 << 20;
+
+/// Расширение для картинки по её типу. Имя от отправителя не берём: по расширению Windows решает, чем открыть.
+fn image_ext(mime: &str) -> Option<&'static str> {
+    Some(match mime {
+        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "image/bmp" => "bmp",
+        "image/gif" => "gif",
+        "image/heic" => "heic",
+        "image/tiff" => "tiff",
+        _ => return None,
+    })
+}
+
+/// Что умеем нарисовать прямо в ленте.
+fn is_inline(ext: &str) -> bool {
+    matches!(ext, "jpg" | "png" | "webp" | "bmp")
 }
 
 /// Фоновая загрузка превью фото и стикеров в кэш.
@@ -249,8 +285,11 @@ impl Previews {
                 if media_info(m).is_some_and(|i| i.animated && i.size <= GIF_AUTO) && d.mime_type() == Some("video/mp4") {
                     self.want_gif(client, tx, chat, m.id(), d);
                 }
+                return;
             }
-            return;
+            if !media_info(m).is_some_and(|i| i.kind == MediaKind::Photo) {
+                return;
+            }
         }
         // Картинка из карточки ссылки скачивается так же, как обычное фото.
         let media = match media {
@@ -272,6 +311,10 @@ impl Previews {
                 Some("video/webm") => "webm",
                 _ => return,
             },
+            Media::Document(d) => match d.mime_type().and_then(image_ext) {
+                Some(ext) => ext,
+                None => return,
+            },
             _ => return,
         };
         let id = m.id();
@@ -287,11 +330,15 @@ impl Previews {
             return;
         }
         let (client, tx, gate) = (client.clone(), tx.clone(), Arc::clone(&self.gate));
+        let asked = Arc::clone(&self.asked);
         tokio::spawn(async move {
             let Ok(_permit) = gate.acquire().await else { return };
             let part = path.with_extension("part");
             if client.download_media(&media, &part).await.is_ok() && std::fs::rename(&part, &path).is_ok() {
                 let _ = tx.send(Event::MediaReady { chat, id, path }).await;
+            } else if let Ok(mut a) = asked.lock() {
+                // Не вышло: при следующем показе чата попробуем ещё раз.
+                a.remove(&(chat, id));
             }
         });
     }
@@ -369,10 +416,37 @@ impl Previews {
 /// когда приходит свежий ответ.
 pub fn cached_preview(chat: i64, id: i32) -> Option<PathBuf> {
     let dir = &previews()?.dir;
-    [".jpg", ".webp", ".tgs", ".webm", "_thumb.jpg"]
+    [".jpg", ".png", ".webp", ".bmp", ".tgs", ".webm", "_thumb.jpg"]
         .iter()
         .map(|tail| dir.join(format!("{chat}_{id}{tail}")))
         .find(|p| p.is_file())
+}
+
+/// Сколько места занимает кэш фото, видео и голосовых.
+const MEDIA_BYTES: u64 = 512 << 20;
+
+/// Убирает из кэша всё старше двух суток, а сверх `limit` — самое давнее. Свежее часа не трогаем:
+/// оно может быть на экране.
+fn prune_media(dir: &std::path::Path, limit: u64) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut files: Vec<(std::time::Duration, u64, PathBuf)> = rd
+        .flatten()
+        .filter_map(|f| {
+            let meta = f.metadata().ok()?;
+            let age = meta.modified().ok()?.elapsed().unwrap_or_default();
+            meta.is_file().then(|| (age, meta.len(), f.path()))
+        })
+        .collect();
+    // От свежих к старым: лишним оказывается хвост.
+    files.sort_unstable();
+    let mut total = 0;
+    for (age, len, path) in files {
+        total += len;
+        let stale = age > std::time::Duration::from_secs(2 * 24 * 3600);
+        if stale || (total > limit && age > std::time::Duration::from_secs(3600)) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 fn previews() -> Option<&'static Previews> {
@@ -449,6 +523,23 @@ fn save_json<T: serde::Serialize>(path: &std::path::Path, v: &T) {
             let _ = std::fs::rename(&tmp, path);
         }
     }
+}
+
+/// Что показать до ответа Telegram: список чатов, папки и аватарки прошлого запуска.
+fn cached_events(dir: &std::path::Path) -> Vec<Event> {
+    let chats = load_json::<Vec<Chat>>(&dir.join("chats.json")).unwrap_or_default();
+    // Без файла входа впереди экран входа, а не чаты.
+    if chats.is_empty() || !dir.join("cielgram.session").exists() {
+        return Vec::new();
+    }
+    let mut out = vec![Event::Phase(Phase::Ready { me: String::new() })];
+    out.extend(chats.iter().filter_map(|ch| {
+        let path = dir.join("avatars").join(format!("{}.jpg", ch.id));
+        path.exists().then_some(Event::Avatar { chat: ch.id, path })
+    }));
+    out.push(Event::Chats(chats));
+    out.extend(load_json::<Vec<Folder>>(&dir.join("folders.json")).map(Event::Folders));
+    out
 }
 
 fn load_json<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Option<T> {
@@ -528,15 +619,14 @@ async fn run(
     let media_dir = std::env::temp_dir().join("cielgram-rs").join("media");
     let _ = std::fs::create_dir_all(&media_dir);
     let _ = std::fs::remove_dir_all(dir.join("media")); // старый постоянный кэш прошлых сборок
-    if let Ok(rd) = std::fs::read_dir(&media_dir) {
-        let limit = std::time::Duration::from_secs(2 * 24 * 3600);
-        for f in rd.flatten() {
-            let old = f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-            if old.is_some_and(|age| age > limit) {
-                let _ = std::fs::remove_file(f.path());
-            }
+    prune_media(&media_dir, MEDIA_BYTES);
+    let watched = media_dir.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+            prune_media(&watched, MEDIA_BYTES);
         }
-    }
+    });
     let _ = PREVIEWS.set(Previews {
         dir: media_dir,
         asked: Default::default(),
@@ -591,6 +681,7 @@ async fn run(
     let mut avatars = Avatars::new(&dir);
     send_dialogs(&client, &tx, &refs, &mut avatars).await?;
     if let Ok(f) = load_folders(&client).await {
+        save_json(&dir.join("folders.json"), &f);
         let _ = tx.send(Event::Folders(f)).await;
     }
 
@@ -1279,6 +1370,23 @@ async fn handle_cmd(
                 grammers_client::media::Media::Document(d) => d.size().unwrap_or(0) as u64,
                 _ => 0,
             };
+            // Фото и картинки-файлы открываются из кэша: в папки пользователя их кладёт только «Сохранить».
+            let picture = if info.as_ref().is_some_and(|i| i.kind == MediaKind::Photo) && mime.is_empty() {
+                Some("jpg")
+            } else {
+                image_ext(&mime)
+            };
+            if let (Some(ext), Some(cache)) = (picture, previews()) {
+                let path = cache.dir.join(format!("{chat}_{id}.{ext}"));
+                if !path.exists() && !download::fetch(client, tx, &media, size, &ticket, &path).await? {
+                    return Ok(());
+                }
+                if is_inline(ext) {
+                    let _ = tx.send(Event::MediaReady { chat, id, path: path.clone() }).await;
+                }
+                let _ = tx.send(Event::Downloaded { chat, id, path }).await;
+                return Ok(());
+            }
             // Видео тоже играет в окне. Качаем отдельной задачей: большой файл не должен задерживать остальное.
             if let (Some(MediaKind::Video), Some(cache)) = (info.as_ref().map(|i| i.kind), previews()) {
                 let label = info.as_ref().map(|i| i.label.as_str()).unwrap_or("");
@@ -1568,6 +1676,30 @@ fn demo_media(i: i32) -> Option<MediaInfo> {
     }
 }
 
+fn demo_photo_size(n: i32) -> (i32, i32) {
+    match n {
+        27 => (720, 1280),
+        30 => (1280, 720),
+        _ => (1280, 960),
+    }
+}
+
+/// Крупный снимок с тонкими кольцами и штрихами: на них сразу видно, чётко ли уменьшена картинка.
+fn demo_photo(n: i32) -> Option<PathBuf> {
+    let (w, h) = demo_photo_size(n);
+    let path = std::env::temp_dir().join(format!("cielgram-rs-demo-photo-{n}.png"));
+    let pic = image::RgbImage::from_fn(w as u32, h as u32, |x, y| {
+        let sky = [40 + (n as u32 * 53 % 120) as u8, 70 + (y * 120 / h as u32) as u8, 150];
+        let (dx, dy) = (i64::from(x) - i64::from(w) / 2, i64::from(y) - i64::from(h) / 3);
+        let ring = (((dx * dx + dy * dy) as f64).sqrt() as u32) % 14 < 3 && dx * dx + dy * dy < 60_000;
+        // Ряды коротких штрихов, похожие на строки текста.
+        let line = y > h as u32 * 2 / 3 && y % 34 < 14 && x % 90 < 64 && x % 9 < 3 && x > 80 && x < w as u32 - 80;
+        image::Rgb(if ring || line { [240, 240, 240] } else { sky })
+    });
+    pic.save(&path).ok()?;
+    Some(path)
+}
+
 /// Маленький ролик для демо-режима, вшитый в программу.
 fn demo_video() -> Option<PathBuf> {
     let path = std::env::temp_dir().join("ciel-demo-video.mp4");
@@ -1739,7 +1871,31 @@ pub fn demo() -> Handle {
                                 m.media = demo_media(if m.id == 26 { 14 } else { 11 });
                             }
                         }
+                        // CIEL_DEMO_PHOTO=1: в конце переписки фото во всех видах: без подписи, с подписью, пересланное, ответ.
+                        let photos = std::env::var_os("CIEL_DEMO_PHOTO").is_some();
+                        if photos {
+                            for m in msgs.iter_mut().filter(|m| (26..=30).contains(&m.id)) {
+                                m.outgoing = matches!(m.id, 27 | 30);
+                                m.reply_to = (m.id == 30).then_some(28);
+                                m.forwarded = (m.id == 29).then(|| "Саша".to_string());
+                                m.text = match m.id {
+                                    28 => "Фото с подписью: строка переносится по ширине снимка, время стоит в конце подписи.".into(),
+                                    30 => "Ответ картинкой".into(),
+                                    _ => String::new(),
+                                };
+                                (m.spans, m.reactions, m.link, m.service, m.edited) = (Vec::new(), Vec::new(), None, None, false);
+                                m.media = demo_media(11).map(|mut i| {
+                                    (i.w, i.h) = demo_photo_size(m.id);
+                                    i
+                                });
+                            }
+                        }
                         let _ = ev_tx.send(Event::History { chat: id, msgs, older: false }).await;
+                        for n in (26..=30).filter(|_| photos) {
+                            if let Some(path) = demo_photo(n) {
+                                let _ = ev_tx.send(Event::MediaReady { chat: id, id: n, path }).await;
+                            }
+                        }
                         for n in (24..=27).filter(|_| album) {
                             let pic = std::env::temp_dir().join(format!("cielgram-rs-demo-{n}.png"));
                             if image::RgbImage::from_fn(200, 150, |x, y| image::Rgb([(n * 40) as u8, x as u8, y as u8])).save(&pic).is_ok() {
@@ -1747,7 +1903,7 @@ pub fn demo() -> Handle {
                             }
                         }
                         let pic = std::env::temp_dir().join("cielgram-rs-demo-link.png");
-                        if image::RgbImage::from_fn(128, 128, |x, y| image::Rgb([90, x as u8, (y * 2) as u8])).save(&pic).is_ok() {
+                        if image::RgbImage::from_fn(128, 128, |x, y| image::Rgb([90, x as u8, (y * 2) as u8])).save(&pic).is_ok() && !photos {
                             let _ = ev_tx.send(Event::MediaReady { chat: id, id: 29, path: pic }).await;
                         }
                         if let Some(video) = demo_video() {
@@ -1763,7 +1919,7 @@ pub fn demo() -> Handle {
                         for (n, (_, path)) in (1..).zip(crate::sticker::demo()).filter(|_| custom) {
                             let _ = ev_tx.send(Event::EmojiReady { id: n, path }).await;
                         }
-                        for (sticker, path) in crate::sticker::demo() {
+                        for (sticker, path) in crate::sticker::demo().into_iter().filter(|_| !photos) {
                             let _ = ev_tx.send(Event::MediaReady { chat: id, id: sticker, path }).await;
                         }
                         let pinned = Msg { id: 5, chat_id: id, outgoing: false, sender: String::new(), text: "Закреплённое сообщение: правила чата".into(), date: now, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0 };
@@ -1851,5 +2007,26 @@ pub fn demo() -> Handle {
             }
         });
     });
-    Handle { cmds: cmd_tx, events: ev_rx }
+    Handle { cmds: cmd_tx, events: ev_rx, cached: Vec::new() }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn the_last_list_is_ready_before_telegram_answers() {
+        let dir = std::env::temp_dir().join(format!("ciel-cache-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("avatars")).unwrap();
+        let chat = Chat { id: 5, name: "Анна".into(), last_text: String::new(), last_date: 1, unread: 0, kind: ChatKind::Contact, read_outbox: 0, username: String::new(), pinned: false, muted: false, archived: false, unread_mark: false, forum: false, top: 0 };
+        save_json(&dir.join("chats.json"), &vec![chat]);
+        save_json(&dir.join("folders.json"), &vec![Folder { id: 2, title: "Личные".into(), ..Default::default() }]);
+        std::fs::write(dir.join("avatars/5.jpg"), b"x").unwrap();
+        // Без файла входа впереди экран входа.
+        assert!(cached_events(&dir).is_empty());
+        std::fs::write(dir.join("cielgram.session"), b"x").unwrap();
+        let events = cached_events(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(matches!(&events[..], [Event::Phase(Phase::Ready { .. }), Event::Avatar { chat: 5, .. }, Event::Chats(c), Event::Folders(f)] if c.len() == 1 && f.len() == 1));
+    }
 }
