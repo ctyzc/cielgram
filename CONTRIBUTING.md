@@ -35,7 +35,7 @@ Fill in the template: which task, what changed, how you checked it. Small PRs ar
 ## Code style / Стиль
 
 - Rust 2024, `cargo fmt` is welcome for the lines you touch.
-- Comments and user-facing strings are in Russian (the app is Russian-first); identifiers are in English. Strings are collected in the code, not in files, until the language task (#17) lands.
+- Comments and user-facing strings are in Russian (the app is Russian-first); identifiers are in English. User-facing strings are written as `tr("Русский", "English")` (or `tf!`) where they are shown.
 - The network thread must never block the window: no `.await` in `ui.rs`, use `Cmd` and `Event`.
 
 ## Русский кратко

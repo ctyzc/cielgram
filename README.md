@@ -31,15 +31,17 @@
 ## Highlights
 
 - **Native and light**: one `exe`, no browser engine. The window is drawn with GPUI (the UI engine of the Zed editor) on Direct3D 11; the protocol is [grammers](https://codeberg.org/Lonami/grammers).
-- **The ciel theme**: strict monochrome, floating panels, soft rounded bubbles and smooth easing animations.
-- **Everyday chatting**: login by phone, code and cloud password; chat list with folders and search; history that loads as you scroll up; send, reply, edit, delete; reactions; pinned messages; "typing…"; read marks (✓ / ✓✓).
-- **Text and media**: bold, italic, underline, strikethrough, code, clickable links, @mentions and #hashtags; link preview cards; photos, albums, stickers and files; voice, audio and video play inside the window; download progress with cancel; send files with 📎, drag and drop or Ctrl+V; emoji panel; right click the send button to send without sound or schedule a message (a reminder in Saved Messages).
-- **Chats**: forward messages, mute, archive, mark unread, per-chat drafts.
-- **Extras**: ghost mode (no read marks) and keeping messages that others deleted or edited, both off by default.
-- **Search inside a chat** with a jump to the found message.
-- **Profiles**: name, username, phone, bio and the member list of groups and channels.
-- **Desktop manners**: tray icon with notifications, taskbar flash, optional close-to-tray, local cache so the chat list appears instantly on launch.
-- **No telemetry.** Your session and cache stay in `%APPDATA%\cielgram-rs`.
+- **Its own look**: dark, monochrome with an optional accent, floating panels in a macOS manner, soft bubbles and smooth animations.
+- **Fast with big accounts**: only the visible chats, contacts and messages are built.
+- **Everyday chatting**: login by phone and code, cloud password or QR code; chat list with folders, search and contacts; groups with topics; send, reply, edit, delete; reactions; pinned messages; read marks; selecting several messages; formatting with keys and menu; suggestions for @members and :emoji.
+- **Text and media**: rich text and link previews; photos with a viewer, albums, GIFs, animated stickers, custom emoji; voice recording and playback; video in the window; shared media in profiles; sending files by 📎, drag and drop or Ctrl+V.
+- **Stories, polls and bots**: view stories with replies and reactions; create and vote in polls and quizzes; bot buttons, keyboards and commands.
+- **Groups and channels**: create them; edit name, photo, link, invite links, join requests, permissions, admins, bans and topics; upgrade a basic group.
+- **Account**: your profile, active devices, privacy settings and the blocked list.
+- **Also**: silent and scheduled sending; chat export to HTML and JSON; translation by Telegram; message filters.
+- **Privacy**: ghost mode (no read marks, no story views) and keeping messages that others deleted or edited, both off by default; streamer mode hides names and numbers.
+- **Desktop manners**: tray icon with notifications, taskbar flash, optional close-to-tray, local cache so the chat list appears at once.
+- **No telemetry.** Your session and cache stay in `%APPDATA%\cielgram-rs`. Optional features contact other services only for what they need: update checks ask GitHub, currency hints ask frankfurter.dev for a rate.
 
 ## Install
 
@@ -75,7 +77,7 @@ $env:CIEL_DEMO = "1"; cargo run --release
 
 ## Status
 
-Usable for daily reading and writing. Calls, stories, bots and animated GIFs are not there yet. The newest features have had little testing on real accounts. See the [roadmap](docs/ROADMAP.md) and the list of [concrete tasks](docs/TASKS.md).
+Usable for daily reading and writing. **Not there yet:** calls, posting stories, MTProxy, bot mini apps, payments and Premium features, several accounts in one window. The newest features have had little testing on real accounts. See the [roadmap](docs/ROADMAP.md) and the list of [concrete tasks](docs/TASKS.md).
 
 ## Join in
 
@@ -91,7 +93,9 @@ Pick a task from [docs/TASKS.md](docs/TASKS.md): each one says what to do, where
 
 **cielgram** — неофициальный клиент Telegram для Windows на Rust: один `exe` без браузерного движка, тёмная тема ciel, плавные анимации.
 
-**Что уже есть:** вход по номеру, коду и облачному паролю; список чатов с папками и поиском; подгрузка истории при прокрутке; отправка, ответ, правка, удаление; реакции; закреплённые; «печатает»; отметки о прочтении; форматирование текста и ссылки; фото, альбомы, стикеры и файлы; голосовые, аудио и видео играют в окне; прогресс скачивания с отменой; карточки ссылок; @упоминания и #хэштеги; пересылка, черновики, без звука, архив, непрочитанное; режим призрака и сохранение удалённых и изменённых (выключены по умолчанию); панель эмодзи; отправка файлов кнопкой 📎, перетаскиванием и Ctrl+V; поиск по чату; отправка без звука и по расписанию (правый щелчок по кнопке отправки), напоминания в «Избранном»; профили и участники; значок в трее, уведомления, настройки; кэш для мгновенного старта.
+**Что уже есть:** вход по номеру и коду, облачному паролю или QR; список чатов с папками, поиском и контактами; группы с темами; отправка, ответ, правка, удаление, реакции, закреплённые, отметки о прочтении; выделение нескольких сообщений; оформление текста и подсказки по @участникам и :эмодзи; фото с просмотрщиком, альбомы, GIF, анимированные стикеры, кастомные эмодзи; запись и проигрывание голосовых, видео в окне, общие медиа в профиле; просмотр историй; опросы и викторины; кнопки и команды ботов; создание и настройка групп и каналов; свой профиль, устройства, приватность и чёрный список; отправка без звука и по расписанию; экспорт чата; перевод; фильтры сообщений; режим призрака, режим стримера и сохранение удалённых и изменённых; значок в трее и уведомления.
+
+**Чего пока нет:** звонков, публикации своих историй, MTProxy, мини-приложений ботов, оплаты и функций Premium, нескольких аккаунтов в одном окне. Самые новые функции мало проверялись на настоящих аккаунтах.
 
 **Установка:** скачайте на странице [Releases](https://github.com/ctyzc/cielgram/releases/latest) установщик `cielgram-setup-vX.Y.Z.exe` (права администратора не нужны; установленная копия сама предлагает обновления) или zip, который можно распаковать куда угодно. Если в вашей сборке нет вшитых ключей (например, при сборке из исходников), первый экран попросит ваши `api_id` и `api_hash`: получите их на <https://my.telegram.org> (API development tools) и вставьте. Они сохранятся только на вашем компьютере, в `%APPDATA%\cielgram-rs\config.txt`. Не публикуйте эти значения.
 

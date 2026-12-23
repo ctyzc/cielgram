@@ -1,42 +1,33 @@
 # Architecture / Устройство
 
+A feature usually lives in three places with the same name: `src/x.rs` (plain data and rules, no grammers, no GPUI, unit tests), `src/tg/x.rs` (requests to Telegram and the demo answers) and `src/ui/x.rs` (its windows).
+
 ```
 src/
-  main.rs       window setup, tray start, settings load
-  model.rs      plain data: Chat, Msg, Folder, ChatInfo; Cmd (UI → network) and Event (network → UI); formatting helpers
-  theme.rs      ciel colours, radii, animation durations and easing
-  settings.rs   settings.json (notifications, flash, close to tray)
-  tray.rs       hidden Win32 window: tray icon, balloon notifications, tray menu
-  audio.rs      voice and audio player: decoding (Ogg/Opus and rodio formats), playback state, the bubble card
-  emoji.rs      emoji panel
-  update.rs     new release check, verified installer download (installer/cielgram.iss builds it)
-  update_view.rs  the update card
-  kept.rs       deleted and edited messages saved on disk
-  video.rs      video thumbnails and in-window playback (Windows Media Foundation)
-  tg/download.rs  attachment download with progress and cancel
-  ui/album.rs   albums drawn as one grid
-  sticker.rs    animated stickers: TGS (Lottie) and WebM (VP9 with alpha) frames, drawn only while on screen
-  sticker_check.rs  limits for sticker files from strangers, checked before any parsing library sees them
-  sticker_fix.rs  rewrites what the Lottie library does not take: rounded corners, values Telegram leaves out
-  sticker_lottie.rs  Lottie frames: velato reads the file, vello_cpu draws it on the CPU
-  vp9.rs        the VP9 decoder that ships with Windows (Media Foundation), one frame at a time, for WebM stickers
-  tg/qr.rs      sign-in by QR code: token, its refresh, data centre move, cloud password
-  tg/forum.rs   groups with topics: the topic list, one topic's messages, read marks
-  tg/mod.rs     the network thread: tokio + grammers; handles Cmd, produces Event; caches on disk; demo mode
-  tg/emoji.rs   finds and downloads the files behind custom emoji
-  tg/stickers.rs  recent stickers and installed sets for the panel, their thumbnails, sending
-  ui.rs         the GPUI window: login, chat list, message list, menus, panels
-  ui/emoji_text.rs  custom emoji inside message text: a gap in the line with the picture drawn over it
-  ui/sticker_tab.rs  the sticker tab of the emoji panel; asks only for the set and the rows on screen
-  ui/qr.rs      the QR code screen
-  ui/forum.rs   the topic list and the open topic
-  ui/gifs.rs   small GIFs playing by themselves in the chat: a few at once, only while seen
-  ui/groups.rs  the New group or channel window, members in the profile panel, confirmations
-  groups.rs     requests and replies for groups and channels, and who may do what
-  translate.rs  message translation by Telegram: languages, refusals, what was translated; tg/ and ui/ have its request and view
-  privacy.rs    streamer mode: what is masked on screen, and keeping the window out of capture
-  filters.rs    the user's message filters; ui/filters.rs is their window and the placeholder
-  tg/groups.rs  creating groups and channels, adding, removing and promoting members
+  main.rs            window setup, tray start, settings load, data folder
+  model.rs           Chat, Msg, Folder, ChatInfo; Cmd (window → network) and Event (network → window)
+  lang.rs            interface language: tr("ru", "en") next to where the text is shown
+  settings.rs, extras.rs, filters.rs, rates.rs   settings files (written with atomic.rs)
+  atomic.rs          write through a temporary file and swap it in
+  theme.rs, icons.rs colours, radii, timings, icon sets
+  tray.rs, desktop.rs, clipboard_image.rs        Windows: tray, dialogs and browser, clipboard
+  history_cache.rs, kept.rs                      recent history; deleted and edited messages
+  migrated.rs        basic group upgraded to a supergroup: one history, two sets of message numbers
+  markup.rs          formatting marks in the input field and drafts
+  audio.rs, voice.rs, video.rs, photo.rs, outgoing.rs       media
+  sticker*.rs, vp9.rs        animated stickers, with limits for files from strangers
+  export/            chat export: engine, journal, HTML and JSON
+  account.rs, me.rs          devices, privacy, blocked list; own profile
+  groups.rs, manage.rs       creating and editing groups and channels
+  bots.rs, poll.rs, stories.rs, schedule.rs, shared.rs, seen.rs, calc.rs, translate.rs, privacy.rs
+  update.rs, update_view.rs  new releases
+  tg/mod.rs          the network thread: tokio + grammers; handles Cmd, produces Event; demo mode
+  tg/                one file per feature: account, bots, cleanup, download, emoji, export, forum, groups,
+                     manage, me, migrated, polls, qr, schedule, shared, stickers, stories, translate;
+                     heavy.rs and *_demo.rs are demo data
+  ui.rs              the window: login, chat list, message list, menus, panels
+  ui/                one file per screen or window; motion.rs (animation), mac.rs (shared controls),
+                     bench.rs and perf.rs (timing runs in demo)
 ```
 
 ## How data flows / Как идут данные
@@ -59,9 +50,20 @@ GPUI window (ui.rs)  --Cmd-->  network thread (tg/mod.rs)  --Telegram-->  server
 4. Add the same `Cmd` to the **demo** branch in `tg::demo()` so the feature can be looked at without an account (`CIEL_DEMO=1`).
 5. Add a unit test in `model.rs` for any pure logic (formatting, rules, parsing).
 
+## Rules for windows and lists / Правила для окон и списков
+
+- **Long lists build only the visible rows** (messages, chats, contacts, forwarding). Rows of a list have one fixed height. After the set of chats changes, call `refresh_list`.
+- **A closing window takes no clicks and no keys.** Anything that fades out is sampled with `motion::Leaving` and drawn through `motion::layer`; a test counts that the two match. Dialog priorities stay below `SHIELD_PRIORITY`. Handlers for Enter check that their window is still open.
+- **A second click must not act on the next row.** When the first click removes the row (unblock, approve, send now), ignore `motion::repeated(click)`.
+- **Ask before what cannot be undone**: deleting, leaving, clearing, blocking, ending sessions, changing a public name. "Also for the other side" starts unchecked.
+- **Message numbers are not unique** across chats. In an upgraded group the old messages carry negative numbers; go through `tg/migrated.rs` before sending a number to Telegram.
+- **Nothing that others can see happens by itself** in ghost mode (read marks, story views).
+
+По-русски: списки строят только видимые строки; закрывающееся окно не принимает щелчки и клавиши; второй щелчок двойного не действует на соседнюю строку; перед необратимым спрашиваем; номера сообщений старой группы отрицательные.
+
 ## Demo mode / Демо-режим
 
-`CIEL_DEMO=1` starts with fake chats and messages. Extra switches used for screenshots: `CIEL_DEMO_OPEN=1` (open the first chat), `CIEL_DEMO_MENU=1`, `CIEL_DEMO_INFO=1`, `CIEL_DEMO_SETTINGS=1`, `CIEL_DEMO_SEARCH=1`, `CIEL_DEMO_MEDIA=1`, `CIEL_DEMO_DRAFT=1` (type text, switch chat and back), `CIEL_DEMO_AUDIO=1` (play the demo voice message), `CIEL_DEMO_PASTE=1`, `CIEL_DEMO_JUMP=1`, `CIEL_DEMO_FORWARD=1`, `CIEL_DEMO_KEPT=1`, `CIEL_DEMO_CHATMENU=1`, `CIEL_DEMO_EMOJI=1`, `CIEL_DEMO_DOWNLOAD=1`, `CIEL_DEMO_ALBUM=1`, `CIEL_DEMO_FAIL=1`, `CIEL_DEMO_KEYS=1`, `CIEL_DEMO_QR=1` (the sign-in screens with a fake QR code), `CIEL_DEMO_FORUM=1` (the second chat is a group with topics).
+`CIEL_DEMO=1` starts with fake chats and messages and keeps its files in a temporary folder, never in the real data folder. Nothing is sent anywhere. Extra switches (`CIEL_DEMO_<NAME>=1`): `OPEN`, `MENU`, `CHATMENU`, `INFO`, `SETTINGS`, `LOOK`, `SEARCH`, `MEDIA`, `SHARED`, `PHOTO`, `DRAFT`, `AUDIO`, `GIF`, `AUTOGIF`, `PASTE`, `FILES`, `DOWNLOAD`, `FAIL`, `JUMP`, `FORWARD`, `KEPT`, `KEYS`, `QR`, `FORUM`, `EMOJI`, `ALBUM`, `POLLS`, `BOTS`, `STORIES`, `MANAGE`, `CHANNEL`, `BASIC`, `MIGRATED`, `HEAVY`, `REFUSE`, `SELF`, `EDGE`. `CIEL_DEMO=1 CIEL_DEMO_HEAVY=1 CIEL_DEMO_PERF=file` measures frame times on a large account.
 
 ## Chat export / Экспорт чата
 

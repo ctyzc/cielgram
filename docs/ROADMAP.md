@@ -4,12 +4,12 @@ Status of each stage. The concrete tasks live in [TASKS.md](TASKS.md). / Кон�
 
 | Stage | What | Status |
 |---|---|---|
-| 1. MVP | Login (phone, code, 2FA), chat list, history, sending text, new messages, ciel theme, animations | ✅ done |
-| 2. Daily chatting | Formatting and links, reply, edit, delete, reactions, avatars, chat search, folders, pinned, read marks, typing, local cache, notifications, tray | ✅ done |
-| 3. Media | Photos, files, voice, audio, video, stickers, search in chat, older history, sending files | ✅ done; in-app players, albums and emoji panel added; GIF is missing |
-| 4. Groups, profiles, settings | Profile panel, member list, settings, tray menu | 🔶 partly: multi-account, creating groups/channels, MTProxy are missing |
-| 5. Extra features | Ghost mode, keep deleted/edited messages, message filters, streamer mode, translator | 🔶 partly: ghost mode and kept messages done; filters, streamer mode, translator are missing |
-| 6. Heavy things | Calls, stories, bots and mini apps, payments, Premium, installer and auto-update | ⬜ not started |
+| 1. MVP | Login, chat list, history, sending text, new messages, theme, animations | ✅ done |
+| 2. Daily chatting | Formatting and links, reply, edit, delete, reactions, avatars, search, folders, pinned, read marks, typing, cache, notifications, tray, selection, suggestions | ✅ done |
+| 3. Media | Photos and viewer, files, voice, audio, video, GIF, stickers, custom emoji, shared media | ✅ done |
+| 4. Groups, profiles, settings | Profiles, group and channel management, own profile, devices, privacy, blocked list | 🔶 several accounts and MTProxy are missing |
+| 5. Extra features | Ghost mode, kept messages, filters, streamer mode, translation, chat export, scheduled sending | ✅ done |
+| 6. Heavy things | Stories, polls, bots, installer and auto-update; calls, mini apps, payments, Premium | 🔶 calls, posting stories, mini apps and payments are missing |
 
 ## Principles / Принципы
 
