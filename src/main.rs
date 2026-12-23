@@ -3,6 +3,7 @@
 #[macro_use]
 mod lang;
 mod audio;
+mod bots;
 mod calc;
 mod clipboard_image;
 mod emoji;
@@ -21,6 +22,7 @@ mod model;
 mod outgoing;
 mod phone;
 mod photo;
+mod poll;
 mod settings;
 mod shared;
 mod sticker;

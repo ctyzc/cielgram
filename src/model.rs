@@ -55,6 +55,8 @@ pub enum SpanKind {
     /// Упоминание: имя пользователя без `@` или числовой id (упоминание по имени).
     Mention(String),
     Hashtag,
+    /// Команда боту вида `/help`.
+    BotCommand,
     /// Кастомный эмодзи: номер его файла у Telegram. Сам участок — обычный эмодзи взамен.
     CustomEmoji(i64),
 }
@@ -130,6 +132,22 @@ pub struct MediaInfo {
     pub duration: i32,
     /// Стикер, который нельзя показать картинкой (анимированный или видео).
     pub animated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll: Option<Box<crate::poll::Poll>>,
+}
+
+impl Msg {
+    pub fn poll(&self) -> Option<&crate::poll::Poll> {
+        self.media.as_ref()?.poll.as_deref()
+    }
+
+    /// Чем показать сообщение одной строкой: у опроса нет своего текста.
+    pub fn line(&self) -> String {
+        match self.poll() {
+            Some(p) if self.text.is_empty() => p.preview(),
+            _ => self.text.clone(),
+        }
+    }
 }
 
 impl Span {
@@ -176,6 +194,16 @@ pub struct Msg {
     /// Тема форума по номеру её первого сообщения; 0 — общая тема или обычный чат.
     #[serde(default)]
     pub topic: i32,
+    /// Кнопки или клавиатура, приложенные ботом.
+    #[serde(default)]
+    pub markup: Option<Box<crate::bots::Markup>>,
+}
+
+impl Msg {
+    /// Пустое сообщение: основа для демо и проверок.
+    pub fn blank(id: i32) -> Msg {
+        Msg { id, chat_id: 1, outgoing: false, sender: String::new(), text: String::new(), date: 0, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, markup: None }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -287,6 +315,8 @@ pub enum Cmd {
     /// Общие медиа чата для профиля.
     Shared(crate::shared::Request),
     Export(crate::export::Request),
+    Poll(crate::poll::Request),
+    Bot(crate::bots::Request),
     Translate { chat: i64, id: i32, lang: &'static str },
     /// Перевести набранный, ещё не отправленный текст.
     TranslateText { ticket: u64, text: String, lang: &'static str },
@@ -367,6 +397,8 @@ pub enum Event {
     Group(crate::groups::Reply),
     Shared(crate::shared::Reply),
     Export(crate::export::Reply),
+    Poll(crate::poll::Reply),
+    Bot(crate::bots::Reply),
     Translated { chat: i64, id: i32, result: Result<String, String> },
     TextTranslated { ticket: u64, result: Result<String, String> },
     Seen { chat: i64, seen: crate::seen::Seen },
@@ -579,7 +611,7 @@ mod tests {
 
     #[test]
     fn kept_messages_come_back() {
-        let msg = |id: i32| Msg { id, chat_id: 1, outgoing: false, sender: String::new(), text: format!("{id}"), date: 0, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0 };
+        let msg = |id: i32| Msg { id, chat_id: 1, outgoing: false, sender: String::new(), text: format!("{id}"), date: 0, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, markup: None };
         let mut kept = std::collections::BTreeMap::new();
         kept.insert(2, Msg { deleted: true, ..msg(2) });
         kept.insert(3, Msg { history: vec!["было".into()], ..msg(3) });
@@ -659,7 +691,7 @@ mod tests {
             reply_to: Some(3), edited: true,
             spans: vec![Span { range: 0..4, kind: SpanKind::Link("https://x.y".into()) }],
             reactions: vec![Reaction { emoji: "👍".into(), count: 2, mine: true }],
-            service: None, read: true, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0 };
+            service: None, read: true, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, markup: None };
         let json = serde_json::to_string(&vec![m.clone()]).unwrap();
         let back: Vec<Msg> = serde_json::from_str(&json).unwrap();
         assert_eq!(back, vec![m]);
