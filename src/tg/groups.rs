@@ -46,6 +46,26 @@ fn want_photos(client: &Client, tx: &Tx, users: &[tl::enums::User]) {
     }
 }
 
+/// Участники группы для подсказок по «@»: не больше двухсот.
+pub(super) async fn mentions(client: &Client, tx: &Tx, chat: i64, peer: PeerRef) -> anyhow::Result<()> {
+    let mut found = client.iter_participants(peer);
+    let (mut list, mut raw) = (Vec::new(), Vec::new());
+    while let Some(p) = found.next().await? {
+        if let tl::enums::User::User(u) = &p.user.raw {
+            if !u.is_self && !u.deleted {
+                list.push(crate::model::Mention { id: u.id, name: p.user.full_name(), username: p.user.username().unwrap_or_default().to_string() });
+                raw.push(p.user.raw.clone());
+            }
+        }
+        if list.len() >= 200 {
+            break;
+        }
+    }
+    want_photos(client, tx, &raw);
+    let _ = tx.send(Event::Mentions { chat, list }).await;
+    Ok(())
+}
+
 pub(super) fn person(id: i64) -> anyhow::Result<PeerRef> {
     people().get(&id).copied().context(tr("человек не найден, откройте список ещё раз", "person not found, open the list again"))
 }

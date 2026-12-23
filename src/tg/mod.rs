@@ -14,6 +14,7 @@ use tokio::sync::mpsc;
 
 mod account;
 mod bots;
+mod cleanup;
 mod download;
 mod emoji;
 mod export;
@@ -136,7 +137,41 @@ fn late_preview(client: &Client, tx: &Tx, peer: PeerRef, chat: i64, id: i32) {
 
 /// Текстовое сообщение для отправки и правки. Превью ссылок по умолчанию в grammers выключено.
 fn text_message(text: &str) -> grammers_client::message::InputMessage {
-    grammers_client::message::InputMessage::new().text(text).link_preview(true)
+    formatted(text).link_preview(true)
+}
+
+/// Набранное с метками разметки (см. `markup.rs`) → текст и оформление Telegram.
+fn formatted(source: &str) -> grammers_client::message::InputMessage {
+    let (text, spans) = crate::markup::parse(source);
+    let entities = entities(&text, &spans);
+    grammers_client::message::InputMessage::new().text(text).fmt_entities(entities)
+}
+
+fn entities(text: &str, spans: &[Span]) -> Vec<grammers_client::tl::enums::MessageEntity> {
+    use grammers_client::tl::types as t;
+    spans
+        .iter()
+        .filter(|s| s.fits(text))
+        .filter_map(|s| {
+            // Telegram считает в кодовых единицах UTF-16.
+            let offset = text[..s.range.start].encode_utf16().count() as i32;
+            let length = text[s.range.clone()].encode_utf16().count() as i32;
+            Some(match &s.kind {
+                SpanKind::Bold => t::MessageEntityBold { offset, length }.into(),
+                SpanKind::Italic => t::MessageEntityItalic { offset, length }.into(),
+                SpanKind::Underline => t::MessageEntityUnderline { offset, length }.into(),
+                SpanKind::Strike => t::MessageEntityStrike { offset, length }.into(),
+                SpanKind::Code if text[s.range.clone()].contains('\n') => t::MessageEntityPre { offset, length, language: String::new() }.into(),
+                SpanKind::Code => t::MessageEntityCode { offset, length }.into(),
+                SpanKind::Spoiler => t::MessageEntitySpoiler { offset, length }.into(),
+                SpanKind::Quote => t::MessageEntityBlockquote { collapsed: false, offset, length }.into(),
+                SpanKind::Link(url) => t::MessageEntityTextUrl { offset, length, url: url.clone() }.into(),
+                // Упоминание по имени; ключ доступа grammers берёт из сессии.
+                SpanKind::Mention(id) => t::MessageEntityMentionName { offset, length, user_id: id.parse().ok()? }.into(),
+                _ => return None,
+            })
+        })
+        .collect()
 }
 
 fn link_preview(m: &grammers_client::message::Message) -> Option<LinkPreview> {
@@ -517,6 +552,8 @@ fn spans(text: &str, ents: Option<&Vec<grammers_client::tl::enums::MessageEntity
             E::BotCommand(x) => (range(x.offset, x.length), SpanKind::BotCommand),
             E::CustomEmoji(x) => (range(x.offset, x.length), SpanKind::CustomEmoji(x.document_id)),
             E::TextUrl(x) => (range(x.offset, x.length), SpanKind::Link(x.url.clone())),
+            E::Spoiler(x) => (range(x.offset, x.length), SpanKind::Spoiler),
+            E::Blockquote(x) => (range(x.offset, x.length), SpanKind::Quote),
             _ => continue,
         };
         if rg.start < rg.end {
@@ -748,7 +785,7 @@ async fn run(
                     return Ok(());
                 };
                 match cmd {
-                    Cmd::Send { .. } | Cmd::Forward { .. } | Cmd::SendSticker { .. } | Cmd::Scheduled(crate::schedule::Request::Text { .. }) => { let _ = texts.send(cmd); }
+                    Cmd::Send { .. } | Cmd::Forward { .. } | Cmd::ForwardMany { .. } | Cmd::SendSticker { .. } | Cmd::Scheduled(crate::schedule::Request::Text { .. }) => { let _ = texts.send(cmd); }
                     Cmd::SendFiles { .. } | Cmd::SendVoice { .. } | Cmd::Scheduled(crate::schedule::Request::Files { .. }) => { let _ = files.send(cmd); }
                     Cmd::Bot(request) => {
                         tokio::spawn(bots::run(client.clone(), tx.clone(), refs.clone(), request));
@@ -929,7 +966,7 @@ async fn send_album(
     }
     let sent = if ups.len() == 1 {
         let Some(u) = ups.pop() else { return Ok(None) };
-        let msg = grammers_client::message::InputMessage::new().text(caption).reply_to(reply_to);
+        let msg = formatted(caption).reply_to(reply_to);
         let msg = match (u.kind, u.video) {
             (outgoing::Kind::Photo, _) => msg.photo(u.file),
             (_, Some((info, cover))) => msg.document(u.file).attribute(info).thumbnail(cover),
@@ -941,9 +978,9 @@ async fn send_album(
             .into_iter()
             .enumerate()
             .map(|(i, u)| {
-                let m = grammers_client::media::InputMedia::new()
-                    .caption(if i == 0 { caption } else { "" })
-                    .reply_to(reply_to);
+                let (plain, spans) = crate::markup::parse(if i == 0 { caption } else { "" });
+                let marks = entities(&plain, &spans);
+                let m = grammers_client::media::InputMedia::new().caption(plain).fmt_entities(marks).reply_to(reply_to);
                 match (u.kind, u.video) {
                     (outgoing::Kind::Photo, _) => m.photo(u.file),
                     (_, Some((info, cover))) => m.document(u.file).attribute(info).thumbnail(cover),
@@ -1118,7 +1155,7 @@ async fn send_dialogs(
             forum: matches!(d.peer(), grammers_client::peer::Peer::Group(g)
                 if matches!(&g.raw, grammers_client::tl::enums::Chat::Channel(c) if c.forum)),
             name: name_of(d.peer()),
-            last_text: d.last_message.as_ref().map(|m| m.text().to_string()).unwrap_or_default(),
+            last_text: d.last_message.as_ref().map(|m| crate::markup::mask(m.text(), &spans(m.text(), m.fmt_entities()))).unwrap_or_default(),
             last_date: d.last_message.as_ref().map(|m| m.date().as_second()).unwrap_or(0),
             unread,
             kind,
@@ -1215,7 +1252,7 @@ async fn archived_dialogs(client: &Client, refs: &Refs, have: &[Chat]) -> anyhow
         }
         let last = messages.iter().find_map(|m| match m {
             tl::enums::Message::Message(m) if m.id == d.top_message && id_of(&m.peer_id) == pid => {
-                Some((m.message.clone(), i64::from(m.date)))
+                Some((crate::markup::mask(&m.message, &spans(&m.message, m.entities.as_ref())), i64::from(m.date)))
             }
             _ => None,
         });
@@ -1396,6 +1433,14 @@ async fn handle_cmd(
             }
         }
         Cmd::Scheduled(request) => schedule::run(client, tx, refs, request).await,
+        cmd @ (Cmd::ForwardMany { .. } | Cmd::DeleteMany { .. } | Cmd::ClearHistory { .. } | Cmd::DeleteChat { .. }) => {
+            cleanup::run(client, tx, refs, cmd).await?
+        }
+        Cmd::Mentions { chat } => {
+            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
+            // Участников могут не показывать: тогда просто без подсказок.
+            let _ = groups::mentions(client, tx, chat, peer).await;
+        }
         Cmd::CancelDownload { chat, id } => download::cancel((chat, id)),
         Cmd::Export(request) => export::run(client, tx, refs, request).await,
         Cmd::Shared(request) => shared::run(client, tx, refs, request).await,
@@ -1899,6 +1944,22 @@ pub fn demo() -> Handle {
                         };
                         let _ = ev_tx.send(Event::Translated { chat, id, result }).await;
                     }
+                    Cmd::DeleteMany { chat, ids, .. } => {
+                        let _ = ev_tx.send(Event::Deleted { chat: Some(chat), ids }).await;
+                    }
+                    Cmd::ForwardMany { to, ids, .. } => {
+                        for id in ids {
+                            sent += 1;
+                            let msg = Msg { chat_id: to, outgoing: true, text: format!("Пересланное сообщение {id}"), date: now, forwarded: Some("Анна".into()), ..Msg::blank(2000 + sent) };
+                            let _ = ev_tx.send(Event::New(msg)).await;
+                        }
+                    }
+                    Cmd::ClearHistory { chat, .. } => {
+                        let _ = ev_tx.send(Event::Cleared { chat }).await;
+                    }
+                    Cmd::DeleteChat { chat, .. } => {
+                        let _ = ev_tx.send(Event::ChatGone { chat }).await;
+                    }
                     Cmd::Account(request) => {
                         for reply in demo_account.handle(request) {
                             let _ = ev_tx.send(Event::Account(reply)).await;
@@ -1906,6 +1967,14 @@ pub fn demo() -> Handle {
                     }
                     Cmd::Group(request) => {
                         let _ = ev_tx.send(Event::Group(demo_groups.handle(request))).await;
+                    }
+                    Cmd::Mentions { chat } => {
+                        let list = [("Анна Петрова", "anya"), ("Борис", "boris"), ("Вера Кузнецова", ""), ("Глеб", "")]
+                            .into_iter()
+                            .zip(100..)
+                            .map(|((name, username), id)| crate::model::Mention { id, name: name.into(), username: username.into() })
+                            .collect();
+                        let _ = ev_tx.send(Event::Mentions { chat, list }).await;
                     }
                     Cmd::Manage { chat, request } => {
                         for reply in demo_manage.handle(chat, request) {
@@ -2161,9 +2230,16 @@ pub fn demo() -> Handle {
                         let _ = ev_tx.send(ready).await;
                     }
                     Cmd::Send { chat, text, .. } => {
+                        let (text, spans) = crate::markup::parse(&text);
+                        sent += 1;
                         let _ = ev_tx
-                            .send(Event::New(Msg { id: 1000, chat_id: chat, outgoing: true, sender: String::new(), text, date: now, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, markup: None }))
+                            .send(Event::New(Msg { id: 2000 + sent, chat_id: chat, outgoing: true, sender: String::new(), text, date: now, reply_to: None, edited: false, spans, reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, markup: None }))
                             .await;
+                    }
+                    Cmd::Edit { chat, id, text } => {
+                        let (text, spans) = crate::markup::parse(&text);
+                        let msg = Msg { chat_id: chat, outgoing: true, text, spans, date: now, edited: true, ..Msg::blank(id) };
+                        let _ = ev_tx.send(Event::Edited(msg)).await;
                     }
                     _ => {}
                 }
