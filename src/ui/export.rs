@@ -254,7 +254,7 @@ impl Cielgram {
         .detach();
     }
 
-    fn close_export(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_export(&mut self, cx: &mut Context<Self>) {
         if let Some(job) = &mut self.export.job {
             if matches!(job.state, State::Running(_)) {
                 job.shown = false;

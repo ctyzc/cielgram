@@ -279,13 +279,22 @@ impl RenderOnce for Switch {
 pub(super) fn overlay(card: impl IntoElement) -> Div {
     let id = ElementId::CodeLocation(*std::panic::Location::caller());
     let dim = motion::enter(shade(), ElementId::NamedChild(id.clone().into(), "dim".into()), theme::BOX, |el, t| el.opacity(t));
-    let card = motion::enter(div().relative().child(card), id, theme::BOX, rise);
+    let card = motion::enter(fitted(card), id, theme::BOX, rise);
     overlay_base().child(dim).child(card)
 }
 
 /// Окно, чьё проявление `shown` (0..1) ведёт вызывающий: так оно может и уходить плавно.
+#[track_caller]
 pub(super) fn overlay_at(card: impl IntoElement, shown: f32) -> Div {
-    overlay_base().child(shade().opacity(shown)).child(rise(div().relative().child(card), shown))
+    overlay_base().child(shade().opacity(shown)).child(rise(fitted(card), shown))
+}
+
+/// Окно не выше окна программы: в низком его содержимое прокручивается.
+#[track_caller]
+fn fitted(card: impl IntoElement) -> Div {
+    let id = ElementId::CodeLocation(*std::panic::Location::caller());
+    let inner = div().id(ElementId::NamedChild(id.into(), "fit".into())).min_h_0().overflow_y_scroll().child(card);
+    div().relative().max_h_full().flex().flex_col().child(inner)
 }
 
 fn overlay_base() -> Div {
