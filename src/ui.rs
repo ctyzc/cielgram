@@ -1936,9 +1936,18 @@ impl Cielgram {
             }
         })));
         // Единственный путь, которым фото попадает в папки пользователя.
-        let photo = m.media.as_ref().filter(|i| i.kind == MediaKind::Photo);
-        let cached = self.media.borrow().previews.get(&(m.chat_id, id)).cloned();
-        if let (Some(info), Some(path)) = (photo, cached) {
+        // Картинка-файл, которую не показываем в ленте (GIF, HEIC, очень большая), после открытия
+        // тоже лежит в кэше, и сохранить её можно так же.
+        let cached = m.media.as_ref().and_then(|i| {
+            let st = self.media.borrow();
+            let path = match i.kind {
+                MediaKind::Photo => st.previews.get(&(m.chat_id, id)).or_else(|| st.done.get(&(m.chat_id, id))),
+                MediaKind::File => st.done.get(&(m.chat_id, id)).filter(|p| p.starts_with(std::env::temp_dir())),
+                _ => None,
+            };
+            path.map(|p| (i, p.clone()))
+        });
+        if let Some((info, path)) = cached {
             let stem = photo_stem(&info.label);
             list = list.child(item("m-save", tr("Сохранить", "Save"), false, cx, Box::new(move |this, _, _| {
                 if let Err(e) = save_to_downloads(&path, &stem) {
