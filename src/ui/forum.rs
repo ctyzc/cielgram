@@ -208,20 +208,7 @@ impl Cielgram {
 
     pub(super) fn topics_pane(&mut self, chat: i64, cx: &mut Context<Self>) -> Div {
         let name = self.chats.iter().find(|c| c.id == chat).map(|c| privacy::chat_name(privacy::on(), c)).unwrap_or_default();
-        let title = name.clone();
-        let header = div().px_4().py_3().text_color(c(theme::FG)).child(
-            div()
-                .id("chat-title")
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.info_open = !this.info_open;
-                    if this.info_open && !this.info.contains_key(&chat) {
-                        let _ = this.tg.cmds.send(Cmd::Info { chat });
-                    }
-                    cx.notify();
-                }))
-                .child(title),
-        );
+        let header = self.chat_header(chat, &name, cx);
         let hint = |t: &str| div().p_4().text_color(c(theme::SUB)).child(t.to_string()).into_any_element();
         let rows: Vec<AnyElement> = match self.forum.topics.get(&chat) {
             None => vec![hint(tr("Загружаю темы…", "Loading topics…"))],
@@ -284,7 +271,7 @@ impl Cielgram {
                     .px_2()
                     .rounded_full()
                     .bg(c(theme::out_bg()))
-                    .text_color(c(theme::OUT_FG))
+                    .text_color(c(theme::out_fg()))
                     .text_xs()
                     .child(t.unread.to_string())
             }))

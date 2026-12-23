@@ -128,8 +128,8 @@ fn button(id: &'static str, label: &str, main: bool, cx: &mut Context<Updates>, 
         .rounded(px(theme::R_BUTTON))
         .text_sm()
         .cursor_pointer()
-        .bg(c(if main { theme::out_bg() } else { theme::DIALOG_ACTIVE }))
-        .text_color(c(if main { theme::OUT_FG } else { theme::FG }))
+        .bg(c(if main { theme::on_colors().0 } else { theme::DIALOG_ACTIVE }))
+        .text_color(c(if main { theme::on_colors().1 } else { theme::FG }))
         .on_click(cx.listener(move |this, _, _, cx| on(this, cx)))
         .child(label.to_string())
 }

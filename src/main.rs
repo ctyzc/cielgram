@@ -65,7 +65,7 @@ fn main() {
     };
     tray::start();
     // Без набора значков кнопки компонентов (например «вниз») выходят пустыми кружками.
-    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+    gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
         gpui_kit::init(cx);
         // Окно всегда тёмное: без этого при светлой теме Windows набранный текст чёрный на чёрном.
         gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);
@@ -92,6 +92,8 @@ fn main() {
             focus: aside.is_none(),
             titlebar: Some(TitlebarOptions {
                 title: Some("ciel".into()),
+                // Шапки Windows нет: вместо неё кнопки-«светофор», как в macOS.
+                appears_transparent: true,
                 ..Default::default()
             }),
             ..Default::default()

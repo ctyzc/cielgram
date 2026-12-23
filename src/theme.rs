@@ -8,27 +8,31 @@ pub fn c(hex: u32) -> Hsla {
     Hsla::from(Rgba::from(rgb(hex)))
 }
 
-pub const BACKDROP: u32 = 0x090a0d;
-pub const PANEL: u32 = 0x121317; // windowBg
-pub const COMPOSE: u32 = 0x16171a; // historyComposeAreaBg
-pub const FG: u32 = 0xf5f6f9; // windowFg
-pub const SUB: u32 = 0x808184; // windowSubTextFg
-pub const DIALOG_OVER: u32 = 0x1c1d20; // dialogsBgOver
-pub const DIALOG_ACTIVE: u32 = 0x24262c; // dialogsBgActive
-pub const DIALOG_TEXT: u32 = 0x8e8f92; // dialogsTextFg
-pub const IN_BG: u32 = 0x1c1e23; // msgInBg
-/// Цвета своих сообщений и включённых кнопок: фон и мелкий текст на нём. Все светлые,
-/// чтобы тёмный текст и ссылки оставались читаемыми.
-pub const ACCENTS: [(u32, u32); 6] = [
-    (0xf5f6f9, 0x6e6f72), // белый (msgOutBg)
-    (0xcfe3ff, 0x54657d), // голубой
-    (0xd3f2d0, 0x56704f), // зелёный
-    (0xe6dcff, 0x665c80), // сиреневый
-    (0xffe4c7, 0x7d654a), // персиковый
-    (0xffdbe8, 0x80596a), // розовый
+// Палитра как у тёмного Telegram для macOS: нейтральный графит без синевы.
+pub const BACKDROP: u32 = 0x141414; // фон окна и ленты
+pub const PANEL: u32 = 0x1c1c1c; // боковая панель, карточки, меню
+pub const COMPOSE: u32 = 0x1f1f1f; // капсулы шапки и поля ввода
+pub const BORDER: u32 = 0x2e2e2e; // тонкая обводка панелей и капсул
+pub const SEARCH_BG: u32 = 0x222222;
+pub const FG: u32 = 0xf2f2f2;
+pub const SUB: u32 = 0x8b8b8b;
+pub const DIALOG_OVER: u32 = 0x262626;
+pub const DIALOG_ACTIVE: u32 = 0x3b3b3b;
+pub const DIALOG_TEXT: u32 = 0x9a9a9a;
+pub const IN_BG: u32 = 0x262626;
+/// Цвета своих сообщений и включённых кнопок: фон, мелкий текст на нём, основной текст.
+/// Первый — графит, как в macOS; остальные светлые, с тёмным текстом.
+pub const ACCENTS: [(u32, u32, u32); 7] = [
+    (0x303030, 0x8b8b8b, 0xf2f2f2), // графит
+    (0xcfe3ff, 0x54657d, OUT_FG), // голубой
+    (0xd3f2d0, 0x56704f, OUT_FG), // зелёный
+    (0xe6dcff, 0x665c80, OUT_FG), // сиреневый
+    (0xffe4c7, 0x7d654a, OUT_FG), // персиковый
+    (0xffdbe8, 0x80596a, OUT_FG), // розовый
+    (0xf5f6f9, 0x6e6f72, OUT_FG), // белый
 ];
 
-fn accent() -> (u32, u32) {
+fn accent() -> (u32, u32, u32) {
     ACCENTS.get(usize::from(crate::settings::accent())).copied().unwrap_or(ACCENTS[0])
 }
 pub fn out_bg() -> u32 {
@@ -37,15 +41,30 @@ pub fn out_bg() -> u32 {
 pub fn out_date() -> u32 {
     accent().1
 }
-pub const OUT_FG: u32 = 0x0d0e11; // historyTextOutFg
-pub const IN_DATE: u32 = 0x7b7c7f;
-pub const BADGE_MUTED: u32 = 0x505154;
-pub const RED: u32 = 0xe5484d;
+pub fn out_fg() -> u32 {
+    accent().2
+}
+/// Тёмный ли пузырь своих сообщений: от этого зависит оттенок ссылок.
+pub fn out_dark() -> bool {
+    out_fg() != OUT_FG
+}
+/// Фон и текст включённой кнопки: на графитовом акценте она должна отличаться от выключенной.
+pub fn on_colors() -> (u32, u32) {
+    if out_dark() { (FG, OUT_FG) } else { (out_bg(), out_fg()) }
+}
+/// Цвет упоминаний, хэштегов и карточек ссылок.
+pub fn link(outgoing: bool) -> u32 {
+    if outgoing && !out_dark() { 0x1d5fbf } else { 0x7ab3ff }
+}
+/// Тёмный текст на светлом: значки непрочитанного и светлые акценты.
+pub const OUT_FG: u32 = 0x0d0e11;
+pub const IN_DATE: u32 = 0x858585;
+pub const BADGE_MUTED: u32 = 0x505050;
+pub const RED: u32 = 0xe5675c;
 
-// Скругления I'Music
-pub const R_BUBBLE: f32 = 18.0;
-pub const R_BOX: f32 = 20.0;
-pub const R_PANEL: f32 = 22.0;
+pub const R_BUBBLE: f32 = 17.0;
+pub const R_BOX: f32 = 16.0;
+pub const R_PANEL: f32 = 20.0;
 pub const R_BUTTON: f32 = 17.0;
 
 // Длительности: старые значения Telegram → отложенные «плавные» из прошлого треда.

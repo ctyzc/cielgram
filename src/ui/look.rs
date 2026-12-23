@@ -51,7 +51,7 @@ impl Cielgram {
         let accents: Vec<_> = theme::ACCENTS
             .into_iter()
             .enumerate()
-            .map(|(i, (color, _))| {
+            .map(|(i, (color, ..))| {
                 div()
                     .id(("accent", i))
                     .size(px(24.))
