@@ -2,6 +2,7 @@
 // Первым: макрос `tf!` нужен всем модулям ниже.
 #[macro_use]
 mod lang;
+mod miniapp;
 mod account;
 mod me;
 mod atomic;

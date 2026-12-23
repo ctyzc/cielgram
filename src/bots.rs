@@ -48,6 +48,8 @@ pub enum Action {
     Callback(Vec<u8>),
     Url(String),
     Copy(String),
+    /// Открыть мини-приложение.
+    WebApp(String),
     /// Открыть переписку с человеком по его номеру.
     Profile(i64),
     /// Выключена самим ботом.
@@ -62,7 +64,6 @@ pub enum Why {
     Location,
     Poll,
     Peer,
-    WebApp,
     Payment,
     Game,
     Password,
@@ -117,6 +118,8 @@ impl Command {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BotChat {
     pub commands: Vec<Command>,
+    /// Кнопка меню с мини-приложением: подпись и адрес.
+    pub menu: Option<(String, String)>,
     /// «Что умеет этот бот?» — только в личной переписке.
     pub about: String,
 }
@@ -158,6 +161,11 @@ pub enum Request {
     /// Найти бота по имени.
     Resolve { username: String, start: Option<String> },
     Start { chat: i64, param: String },
+    /// Получить адрес мини-приложения.
+    App(crate::miniapp::Launch),
+    AppData { bot: i64, button: String, data: String },
+    AppInvoke { bot: i64, req: String, method: String, params: String },
+    AppKeep { chat: i64, bot: i64, query_id: i64 },
 }
 
 /// Ответ бота на нажатие кнопки.
@@ -172,6 +180,8 @@ pub struct Answer {
 pub enum Reply {
     Answer { chat: i64, id: i32, data: Vec<u8>, result: Result<Answer, String> },
     Info { chat: i64, info: Result<BotChat, String> },
+    App { launch: crate::miniapp::Launch, page: Result<crate::miniapp::Page, String> },
+    AppInvoked { bot: i64, req: String, result: Result<String, String> },
     /// Бот найден; `None` — это не бот или такого имени нет.
     Resolved { username: String, chat: Option<crate::model::Chat>, start: Option<String> },
 }

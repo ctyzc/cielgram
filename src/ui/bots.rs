@@ -9,6 +9,7 @@ use super::{Cielgram, mac, motion};
 use crate::{
     bots::{self, Action, BotChat, Button, Markup, Reply, Request, Tint, Why},
     lang::tr,
+    miniapp::{self, Launch, Source},
     model::{ChatKind, Cmd, Msg},
     theme::{self, c},
 };
@@ -21,6 +22,8 @@ pub(super) type Pressed = (i64, i32, Vec<u8>);
 pub(super) enum Dialog {
     Link(String),
     Alert(String),
+    /// Первый запуск мини-приложения: имя бота и что открыть.
+    App(String, Launch),
 }
 
 #[derive(Default)]
@@ -44,7 +47,6 @@ fn why_text(why: Why) -> &'static str {
         Why::Location => tr("Бот просит геопозицию. cielgram не отправляет её ботам.", "The bot asks for your location. cielgram does not send it to bots."),
         Why::Poll => tr("Создать опрос по просьбе бота в cielgram пока нельзя.", "cielgram cannot create a poll for a bot yet."),
         Why::Peer => tr("Выбор чата или человека для бота пока не поддерживается.", "Choosing a chat or a person for a bot is not supported yet."),
-        Why::WebApp => tr("Мини-приложения в cielgram пока не открываются.", "cielgram cannot open mini apps yet."),
         Why::Payment => tr("Оплата в cielgram не поддерживается.", "Payments are not supported in cielgram."),
         Why::Game => tr("Игры в cielgram пока не открываются.", "cielgram cannot open games yet."),
         Why::Password => tr("Это действие требует облачный пароль и пока не поддерживается.", "This action needs your cloud password and is not supported yet."),
@@ -59,6 +61,7 @@ fn mark(action: &Action) -> Option<IconName> {
     match action {
         Action::Url(_) => Some(IconName::ExternalLink),
         Action::Copy(_) => Some(IconName::Copy),
+        Action::WebApp(_) => Some(IconName::AppWindow),
         Action::Unsupported(_) => Some(IconName::Lock),
         _ => None,
     }
@@ -135,6 +138,8 @@ impl Cielgram {
                     self.bots.asked.remove(&chat);
                 }
             },
+            Reply::App { launch, page } => self.mini_open(launch, page, window, cx),
+            Reply::AppInvoked { bot, req, result } => self.mini_invoked(bot, req, result),
             Reply::Answer { chat, id, data, result } => {
                 self.media.borrow_mut().pressed.remove(&(chat, id, data));
                 if self.selected == Some(chat) {
@@ -175,7 +180,7 @@ impl Cielgram {
         cx.notify();
     }
 
-    fn toast(&mut self, text: String, cx: &mut Context<Self>) {
+    pub(super) fn toast(&mut self, text: String, cx: &mut Context<Self>) {
         self.bots.toast = Some(text);
         self.bots.toast_run += 1;
         let run = self.bots.toast_run;
@@ -195,6 +200,11 @@ impl Cielgram {
 
     /// Ссылка `t.me/<бот>` открывается здесь же. `false` — это что-то другое.
     pub(super) fn open_bot_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some((username, source)) = miniapp::app_link(url) {
+            let chat = self.selected.unwrap_or(0);
+            self.mini_launch(Launch { username, chat, source }, cx);
+            return true;
+        }
         let Some((username, start)) = bots::bot_link(url) else { return false };
         match self.chats.iter().find(|c| c.username.eq_ignore_ascii_case(&username)).map(|c| c.id) {
             Some(id) => {
@@ -225,6 +235,7 @@ impl Cielgram {
                 }
             }
             Action::Url(url) => self.bots.dialog = Some(Dialog::Link(url)),
+            Action::WebApp(url) => self.mini_launch(Launch { username: String::new(), chat, source: Source::Inline { url } }, cx),
             Action::Copy(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 self.toast(tr("Скопировано", "Copied").into(), cx);
@@ -257,6 +268,9 @@ impl Cielgram {
                     self.bots.hidden.insert(chat, msg);
                 }
             }
+            Action::WebApp(url) => {
+                self.mini_launch(Launch { username: String::new(), chat, source: Source::Keyboard { url, button: label } }, cx);
+            }
             Action::Unsupported(why) => self.toast(why_text(why).into(), cx),
             _ => {}
         }
@@ -285,6 +299,35 @@ impl Cielgram {
     /// Команда, нажатая прямо в тексте сообщения.
     pub(super) fn tap_command(&mut self, line: String, window: &mut Window, cx: &mut Context<Self>) {
         self.send_command(line, window, cx);
+    }
+
+    /// Кнопка меню бота слева в поле ввода: открывает его мини-приложение.
+    pub(super) fn menu_app_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let chat = self.selected?;
+        if self.editing.is_some() {
+            return None;
+        }
+        let (text, url) = self.bots.info.get(&chat)?.menu.clone()?;
+        let button = div()
+            .id("bot-menu-app")
+            .flex_none()
+            .h(px(30.))
+            .max_w(px(140.))
+            .px_3()
+            .mr_1()
+            .flex()
+            .items_center()
+            .rounded_full()
+            .bg(c(theme::DIALOG_ACTIVE))
+            .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.85))
+            .child(div().min_w_0().truncate().child(text))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.mini_launch(Launch { username: String::new(), chat, source: Source::Menu { url: url.clone() } }, cx);
+            }));
+        Some(button)
     }
 
     /// Кнопка «/» в поле ввода: только там, где у ботов есть команды.
@@ -444,6 +487,17 @@ impl Cielgram {
             Dialog::Alert(text) => mac::sheet(340.)
                 .child(div().id("bot-alert-text").max_h(px(320.)).overflow_y_scroll().child(text))
                 .child(mac::primary("bot-ok", "OK").on_click(cx.listener(move |this, _, _, cx| close(this, cx)))),
+            Dialog::App(who, launch) => {
+                let (title, text) = Self::mini_question(&who);
+                mac::sheet(380.)
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(div().text_sm().child(text))
+                    .child(mac::primary("app-open", tr("Запустить", "Launch")).on_click(cx.listener(move |this, _, _, cx| {
+                        this.bots.dialog = None;
+                        this.mini_allow(launch.clone(), cx);
+                    })))
+                    .child(mac::link("app-cancel", tr("Отмена", "Cancel")).on_click(cx.listener(move |this, _, _, cx| close(this, cx))))
+            }
             Dialog::Link(url) => {
                 let open = url.clone();
                 mac::sheet(380.)
