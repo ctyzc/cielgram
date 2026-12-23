@@ -636,7 +636,7 @@ async fn run(
                 };
                 match cmd {
                     Cmd::Send { .. } | Cmd::Forward { .. } | Cmd::SendSticker { .. } => { let _ = texts.send(cmd); }
-                    Cmd::SendFiles { .. } => { let _ = files.send(cmd); }
+                    Cmd::SendFiles { .. } | Cmd::SendVoice { .. } => { let _ = files.send(cmd); }
                     Cmd::Group(request) => {
                         let (client, tx, refs, stale) = (client.clone(), tx.clone(), refs.clone(), stale.clone());
                         tokio::spawn(async move {
@@ -731,7 +731,15 @@ async fn run_cmd(client: &Client, tx: &Tx, refs: &Refs, cmd: Cmd) {
         Cmd::Download { chat, id } => Some((*chat, *id)),
         _ => None,
     };
+    let voice = match &cmd {
+        Cmd::SendVoice { chat, voice, reply_to } => Some((*chat, voice.clone(), *reply_to)),
+        _ => None,
+    };
     if let Err(e) = handle_cmd(client, tx, &mut known, cmd).await {
+        if let Some((chat, voice, reply_to)) = voice {
+            let _ = tx.send(Event::VoiceFailed { chat, voice, reply_to, error: format!("{e}") }).await;
+            return;
+        }
         let _ = match typed {
             Some((chat, text, reply_to, edit)) => {
                 tx.send(Event::SendFailed { chat, text, reply_to, edit, error: format!("{e}") }).await
@@ -1196,6 +1204,21 @@ async fn handle_cmd(
             if text.contains('.') && link_preview(&m).is_none() {
                 late_preview(client, tx, peer, chat, m.id());
             }
+        }
+        Cmd::SendVoice { chat, voice, reply_to } => {
+            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
+            let file = client.upload_file(&voice.path).await?;
+            let info = grammers_client::media::Attribute::Voice {
+                duration: std::time::Duration::from_secs(voice.seconds.into()),
+                waveform: Some(voice.waveform),
+            };
+            let msg = grammers_client::message::InputMessage::new().document(file).mime_type("audio/ogg").attribute(info).reply_to(reply_to);
+            let m = client.send_message(peer, msg).await?;
+            let _ = std::fs::remove_file(&voice.path);
+            if let Some(p) = previews() {
+                p.want(client, tx, chat, &m);
+            }
+            let _ = tx.send(Event::New(to_msg(&m))).await;
         }
         Cmd::Edit { chat, id, text } => {
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
@@ -1804,6 +1827,17 @@ pub fn demo() -> Handle {
                         let msg = Msg { id: 1001 + sent, chat_id: chat, outgoing: true, sender: String::new(), text: String::new(), date: now, reply_to, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: demo_media(from), forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0 };
                         sent += 1;
                         let ready = Event::MediaReady { chat, id: msg.id, path };
+                        let _ = ev_tx.send(Event::New(msg)).await;
+                        let _ = ev_tx.send(ready).await;
+                    }
+                    Cmd::SendVoice { chat, voice, reply_to } => {
+                        let media = demo_media(10).map(|mut m| {
+                            m.duration = voice.seconds as i32;
+                            m
+                        });
+                        let msg = Msg { id: 1001 + sent, chat_id: chat, outgoing: true, sender: String::new(), text: String::new(), date: now, reply_to, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0 };
+                        sent += 1;
+                        let ready = Event::MediaReady { chat, id: msg.id, path: voice.path };
                         let _ = ev_tx.send(Event::New(msg)).await;
                         let _ = ev_tx.send(ready).await;
                     }

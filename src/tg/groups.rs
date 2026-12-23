@@ -39,7 +39,7 @@ fn person(id: i64) -> anyhow::Result<PeerRef> {
 
 pub(super) async fn run(client: Client, tx: Tx, refs: Refs, request: Request) -> bool {
     let chat = match &request {
-        Request::Contacts | Request::Create { .. } => None,
+        Request::Contacts | Request::Create { .. } | Request::Open { .. } => None,
         Request::Members { chat }
         | Request::Add { chat, .. }
         | Request::Remove { chat, .. }
@@ -84,6 +84,13 @@ async fn handle(client: &Client, refs: &Refs, request: Request) -> anyhow::Resul
             let mut list: Vec<Person> = found.users.into_iter().filter_map(remember).filter(|(_, me)| !me).map(|(p, _)| p).collect();
             list.sort_by_key(|p| p.name.to_lowercase());
             Reply::Contacts(list)
+        }
+        Request::Open { user, name } => {
+            let found = person(user)?;
+            if let Ok(mut r) = refs.lock() {
+                r.entry(user).or_insert(found);
+            }
+            Reply::Opened { chat: contact_chat(user, name) }
         }
         Request::Create { channel, title, photo, members } => create(client, refs, channel, title, photo, members).await?,
         Request::Members { chat } => list(client, chat, peer(chat)?, None).await?,
@@ -248,6 +255,11 @@ async fn create(
     }
     let chat = new_chat(id, title, channel);
     Ok(Reply::Created { chat, note: (!notes.is_empty()).then(|| notes.join(" ")) })
+}
+
+/// Пустая переписка с контактом, которого нет в списке чатов.
+fn contact_chat(id: i64, name: String) -> Chat {
+    Chat { kind: ChatKind::Contact, last_date: 0, ..new_chat(id, name, false) }
 }
 
 /// Запись в списке чатов до того, как список перечитается.
@@ -520,6 +532,10 @@ impl Demo {
     pub fn handle(&mut self, request: Request) -> Reply {
         match request {
             Request::Contacts => Reply::Contacts(Self::contacts()),
+            Request::Open { user, name } => {
+                let known = self.chats.iter().find(|c| c.name == name).cloned();
+                Reply::Opened { chat: known.unwrap_or_else(|| contact_chat(user, name)) }
+            }
             Request::Create { channel, title, photo, members } => {
                 if let Some(Err(e)) = photo.as_deref().map(check_photo) {
                     return Reply::Failed { chat: None, error: e.to_string() };

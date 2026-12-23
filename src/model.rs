@@ -281,6 +281,7 @@ pub enum Cmd {
     /// Картинки стикеров для сетки.
     StickerThumbs { ids: Vec<i64> },
     SendSticker { chat: i64, id: i64, reply_to: Option<i32> },
+    SendVoice { chat: i64, voice: Voice, reply_to: Option<i32> },
     /// Группы и каналы: создание и участники.
     Group(crate::groups::Request),
     Translate { chat: i64, id: i32, lang: &'static str },
@@ -291,6 +292,16 @@ pub enum Cmd {
 pub struct Sticker {
     pub id: i64,
     pub emoji: String,
+}
+
+/// Записанное и готовое к отправке голосовое.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Voice {
+    /// Ogg/Opus во временной папке.
+    pub path: std::path::PathBuf,
+    pub seconds: u32,
+    /// Уровни громкости в упаковке Telegram.
+    pub waveform: Vec<u8>,
 }
 
 /// Сведения о чате для панели профиля.
@@ -330,6 +341,8 @@ pub enum Event {
     ChatFlags { chat: i64, muted: Option<bool>, archived: Option<bool>, unread_mark: Option<bool> },
     /// Сообщение не ушло: возвращаем набранное, чтобы оно не пропало.
     SendFailed { chat: i64, text: String, reply_to: Option<i32>, edit: Option<i32>, error: String },
+    /// Голосовое не ушло: запись остаётся для повтора.
+    VoiceFailed { chat: i64, voice: Voice, reply_to: Option<i32>, error: String },
     /// Не скачалось только это вложение; остальные загрузки идут дальше.
     DownloadFailed { chat: i64, id: i32, error: String },
     /// Сколько процентов вложения уже скачано.

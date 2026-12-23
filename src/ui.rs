@@ -1,6 +1,7 @@
 //! Окно: вход, список чатов с поиском, лента, ответы, правка, удаление, поле ввода.
 
 mod album;
+mod contacts;
 mod emoji_text;
 mod filters;
 mod forum;
@@ -13,6 +14,7 @@ mod settings_view;
 mod qr;
 mod sticker_tab;
 mod translate;
+mod voice;
 
 use crate::lang::tr;
 use crate::outgoing;
@@ -99,6 +101,11 @@ pub struct Cielgram {
     proxy_input: Entity<InputState>,
     proxy_note: Option<String>,
     info_open: bool,
+    contacts_open: bool,
+    contacts_search: Entity<InputState>,
+    contacts_error: Option<String>,
+    voice: Option<voice::Recording>,
+    unsent_voice: Option<voice::Unsent>,
     groups: groups::Groups,
     filters: filters::FilterUi,
     translations: Rc<RefCell<crate::translate::Translations>>,
@@ -220,6 +227,9 @@ impl Cielgram {
             }
         })
         .detach();
+        let contacts_search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Поиск по контактам", "Search contacts")));
+        // Список контактов отбирается по мере набора.
+        cx.subscribe_in(&contacts_search, window, |_, _, _: &InputEvent, _, cx| cx.notify()).detach();
         let msg_search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Поиск по сообщениям, Enter", "Search messages, Enter")));
         let scroller = cx.new(|cx| {
             MessageScrollerState::new(0, cx).with_alignment(ListAlignment::Bottom)
@@ -266,7 +276,11 @@ impl Cielgram {
         // Esc закрывает профиль. Слушаем нажатия всего окна: в профиле фокусу быть негде.
         cx.observe_keystrokes(|this, ev, _, cx| {
             if ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified() {
-                this.close_profile_on_esc(cx);
+                if this.voice.is_some() {
+                    this.cancel_voice(cx);
+                } else {
+                    this.close_profile_on_esc(cx);
+                }
             }
         })
         .detach();
@@ -292,6 +306,11 @@ impl Cielgram {
             proxy_input,
             proxy_note: None,
             info_open: false,
+            contacts_open: false,
+            contacts_search,
+            contacts_error: None,
+            voice: None,
+            unsent_voice: None,
             groups: groups::Groups::new(window, cx),
             filters: filters::FilterUi::new(window, cx),
             translations: Default::default(),
@@ -406,6 +425,10 @@ impl Cielgram {
                 }
                 self.phase = p;
                 self.error = None;
+            }
+            Event::VoiceFailed { chat, voice, reply_to, error } => {
+                self.error = Some(tf!("Не отправлено: {error}", "Not sent: {error}"));
+                self.unsent_voice = Some(voice::Unsent { chat, reply_to, voice });
             }
             Event::SendFailed { chat, text, reply_to, edit, error } => {
                 self.error = Some(tf!("Не отправлено: {error}", "Not sent: {error}"));
@@ -616,7 +639,11 @@ impl Cielgram {
                     let e = self.read_out.entry(ch.id).or_insert(0);
                     *e = (*e).max(ch.read_outbox);
                 }
+                // Открытая пустая переписка с контактом переживает перечитывание списка.
+                let blank = self.selected.filter(|id| !chats.iter().any(|c| c.id == *id));
+                let blank = blank.and_then(|id| self.chats.iter().find(|c| c.id == id && c.last_date == 0).cloned());
                 self.chats = chats;
+                self.chats.extend(blank);
                 let ids: Vec<i64> = self.read_out.keys().copied().collect();
                 for id in ids {
                     self.apply_read(id);
@@ -2180,6 +2207,8 @@ impl Cielgram {
                 div().absolute().inset_0().flex().items_center().justify_center().font_weight(FontWeight::SEMIBOLD).child(
                     if in_settings {
                         tr("Настройки", "Settings")
+                    } else if self.contacts_open {
+                        tr("Контакты", "Contacts")
                     } else if self.folder == ARCHIVE {
                         tr("Архив", "Archive")
                     } else {
@@ -2188,7 +2217,7 @@ impl Cielgram {
                 ),
             )
             .child(mac::traffic_lights())
-            .children((!in_settings).then(|| {
+            .children((!in_settings && !self.contacts_open).then(|| {
                 mac::icon_button("open-new-chat", IconName::SquarePen)
                     .on_click(cx.listener(|this, _, window, cx| this.open_new_chat(window, cx)))
             }));
@@ -2279,6 +2308,8 @@ impl Cielgram {
             .map(|d| {
                 if in_settings {
                     d.child(self.settings_sidebar(cx))
+                } else if self.contacts_open {
+                    d.child(self.contacts_sidebar(cx))
                 } else {
                     d.child(search)
                         .children(tabs)
@@ -2387,6 +2418,13 @@ impl Cielgram {
                 }));
         }
 
+        // Ушли из переписки, где писали голосовое: запись отменяется.
+        if let Some(rec) = &self.voice {
+            if self.selected != Some(rec.chat) || self.settings_open || self.info_open || self.topic_root() != rec.topic {
+                self.voice = None;
+            }
+        }
+
         let pane = match self.selected {
             _ if self.settings_open => self.settings_pane(cx),
             None => div()
@@ -2475,7 +2513,11 @@ impl Cielgram {
                     }))
                     .children((!self.staged.is_empty()).then(|| self.staged_view(cx)))
                     .children(self.emoji_open.then(|| self.emoji_view(cx)))
-                    .child(self.compose_bar(cx))
+                    .children(self.unsent_voice_strip(id, cx))
+                    .child(match &self.voice {
+                        Some(rec) => self.recording_bar(rec, cx),
+                        None => self.compose_bar(cx),
+                    })
             }
         };
 
@@ -2616,8 +2658,13 @@ impl Cielgram {
                         cx.notify();
                     }))),
             )
-            .child(mac::round_button("send", IconName::ArrowUp, lit)
-                .on_click(cx.listener(|this, _, window, cx| this.submit(3, window, cx))))
+            // Пока нечего отправлять, на месте стрелки микрофон.
+            .child(if lit || self.editing.is_some() {
+                mac::round_button("send", IconName::ArrowUp, lit)
+                    .on_click(cx.listener(|this, _, window, cx| this.submit(3, window, cx)))
+            } else {
+                mac::round_button("mic", IconName::Mic, false).on_click(cx.listener(|this, _, _, cx| this.start_voice(cx)))
+            })
     }
 }
 

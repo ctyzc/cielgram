@@ -148,8 +148,11 @@ impl Cielgram {
             .border_1()
             .border_color(c(0x383838))
             .occlude()
-            .child(item("tab-chats", IconName::MessagesSquare, !self.settings_open).on_click(cx.listener(
+            .child(item("tab-contacts", IconName::ContactRound, !self.settings_open && self.contacts_open)
+                .on_click(cx.listener(|this, _, _, cx| this.open_contacts(cx))))
+            .child(item("tab-chats", IconName::MessagesSquare, !self.settings_open && !self.contacts_open).on_click(cx.listener(
                 |this, _, _, cx| {
+                    this.contacts_open = false;
                     this.settings_open = false;
                     this.folder = 0;
                     cx.notify();

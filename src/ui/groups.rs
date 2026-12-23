@@ -76,6 +76,11 @@ impl Groups {
         self.members.get(&chat).is_some_and(|m| !m.list.is_empty())
     }
 
+    /// Последний полученный список контактов.
+    pub fn contacts(&self) -> Option<&[Person]> {
+        self.contacts.as_deref()
+    }
+
     /// Открыто окно группы поверх панели.
     pub fn covering(&self) -> bool {
         self.form.is_some() || self.confirm.is_some()
@@ -128,6 +133,13 @@ impl Cielgram {
     pub(super) fn group_event(&mut self, reply: Reply, window: &mut Window, cx: &mut Context<Self>) {
         match reply {
             Reply::Contacts(list) => self.groups.contacts = Some(list),
+            Reply::Opened { chat } => {
+                let id = chat.id;
+                if !self.chats.iter().any(|c| c.id == id) {
+                    self.chats.push(chat);
+                }
+                self.open_chat(id, window, cx);
+            }
             Reply::Created { chat, note } => {
                 self.groups.form = None;
                 let id = chat.id;
@@ -163,6 +175,7 @@ impl Cielgram {
                 (None, Some(chat)) => {
                     self.groups.notes.insert(chat, error);
                 }
+                (None, None) if self.contacts_open && self.groups.contacts.is_none() => self.contacts_error = Some(error),
                 (None, None) => self.error = Some(error),
             },
         }

@@ -24,6 +24,7 @@ mod ui;
 mod update;
 mod update_view;
 mod video;
+mod voice;
 mod vp9;
 
 use gpui_kit::*;

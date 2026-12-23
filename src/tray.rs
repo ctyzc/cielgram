@@ -51,6 +51,12 @@ pub fn set_capture_hidden(hide: bool) -> bool {
     own_window().is_some_and(|w| unsafe { SetWindowDisplayAffinity(w, if hide { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) != 0 })
 }
 
+/// Окно убрано в трей.
+pub fn hidden() -> bool {
+    let w = main_window();
+    !w.is_null() && unsafe { IsWindowVisible(w) } == 0
+}
+
 /// Прячет главное окно (значок в трее остаётся).
 pub fn hide_main() {
     let w = main_window();

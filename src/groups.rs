@@ -110,6 +110,8 @@ pub enum Request {
     Remove { chat: i64, user: i64 },
     Admin { chat: i64, user: i64, on: bool },
     Leave { chat: i64 },
+    /// Открыть переписку с контактом, которого нет в списке чатов.
+    Open { user: i64, name: String },
 }
 
 #[derive(Debug)]
@@ -119,6 +121,7 @@ pub enum Reply {
     Created { chat: Chat, note: Option<String> },
     Members { chat: i64, members: Members, note: Option<String> },
     Left { chat: i64 },
+    Opened { chat: Chat },
     /// `chat` — чей это был запрос; `None` — создание или контакты.
     Failed { chat: Option<i64>, error: String },
 }
