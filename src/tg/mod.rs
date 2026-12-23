@@ -14,8 +14,10 @@ use tokio::sync::mpsc;
 
 mod download;
 mod emoji;
+mod export;
 mod forum;
 mod groups;
+mod polls;
 mod qr;
 mod stickers;
 mod translate;
@@ -169,7 +171,7 @@ async fn latest_pinned(client: &Client, peer: PeerRef) -> Option<Msg> {
 fn media_info(m: &grammers_client::message::Message) -> Option<MediaInfo> {
     use grammers_client::media::Media;
     use grammers_client::tl::enums as e;
-    let mk = |kind, label: String, size: u64, w, h, duration, animated| MediaInfo { kind, label, size, w, h, duration, animated };
+    let mk = |kind, label: String, size: u64, w, h, duration, animated| MediaInfo { kind, label, size, w, h, duration, animated, poll: None };
     Some(match m.media()? {
         Media::Photo(p) => {
             let (mut w, mut h) = (0, 0);
@@ -233,13 +235,23 @@ fn media_info(m: &grammers_client::message::Message) -> Option<MediaInfo> {
             mk(kind, name, doc.size.max(0) as u64, w, h, dur, gif && kind == MediaKind::Video)
         }
         Media::Contact(_) => mk(MediaKind::Other, tr("👤 Контакт", "👤 Contact").into(), 0, 0, 0, 0, false),
-        Media::Poll(_) => mk(MediaKind::Other, tr("📊 Опрос", "📊 Poll").into(), 0, 0, 0, 0, false),
+        Media::Poll(p) => poll_media(polls::from_media(&p)),
         Media::Geo(_) | Media::Venue(_) | Media::GeoLive(_) => {
             mk(MediaKind::Other, tr("📍 Геопозиция", "📍 Location").into(), 0, 0, 0, 0, false)
         }
         Media::Dice(_) => mk(MediaKind::Other, tr("🎲 Кубик", "🎲 Dice").into(), 0, 0, 0, 0, false),
         _ => return None,
     })
+}
+
+/// Опрос как вложение: подпись идёт в список чатов, сам опрос рисуется в пузыре.
+fn poll_media(poll: crate::poll::Poll) -> MediaInfo {
+    MediaInfo { kind: MediaKind::Other, label: poll.preview(), size: 0, w: 0, h: 0, duration: 0, animated: false, poll: Some(Box::new(poll)) }
+}
+
+/// Пустое демо-сообщение.
+fn demo_msg(chat: i64, id: i32) -> Msg {
+    Msg { id, chat_id: chat, outgoing: false, sender: String::new(), text: String::new(), date: 1_790_000_000, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0 }
 }
 
 /// Картинки-файлы крупнее этого сами не скачиваются.
@@ -736,6 +748,10 @@ async fn run(
                             }
                         });
                     }
+                    Cmd::Poll(request) => {
+                        let (client, tx, refs) = (client.clone(), tx.clone(), refs.clone());
+                        tokio::spawn(async move { polls::run(&client, &tx, &refs, request).await });
+                    }
                     cmd => {
                         let (client, tx, refs) = (client.clone(), tx.clone(), refs.clone());
                         tokio::spawn(async move { run_cmd(&client, &tx, &refs, cmd).await });
@@ -1220,6 +1236,7 @@ fn raw_event(u: &grammers_client::tl::enums::Update) -> Option<Event> {
         e::Peer::Channel(x) => id(PeerId::channel_unchecked(x.channel_id)),
     };
     match u {
+        e::Update::MessagePoll(_) => polls::event(u),
         e::Update::UserStatus(x) => Some(Event::Seen { chat: id(PeerId::user_unchecked(x.user_id)), seen: seen_of(&x.status) }),
         e::Update::UserTyping(x) => Some(Event::Typing { chat: id(PeerId::user_unchecked(x.user_id)), on: typing(&x.action) }),
         e::Update::ChatUserTyping(x) => Some(Event::Typing { chat: id(PeerId::chat_unchecked(x.chat_id)), on: typing(&x.action) }),
@@ -1345,6 +1362,7 @@ async fn handle_cmd(
             }
         }
         Cmd::CancelDownload { chat, id } => download::cancel((chat, id)),
+        Cmd::Export(request) => export::run(client, tx, refs, request).await,
         Cmd::Download { chat, id } => {
             let ticket = download::Ticket::new((chat, id));
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
@@ -1693,7 +1711,7 @@ async fn history(
 
 fn demo_media(i: i32) -> Option<MediaInfo> {
     let mk = |kind, label: &str, size, w, h, duration, animated| {
-        Some(MediaInfo { kind, label: label.into(), size, w, h, duration, animated })
+        Some(MediaInfo { kind, label: label.into(), size, w, h, duration, animated, poll: None })
     };
     match i {
         9 => mk(MediaKind::File, "отчёт-за-квартал.pdf", 1_300_000, 0, 0, 0, false),
@@ -1778,6 +1796,7 @@ pub fn demo() -> Handle {
             }
             let _ = ev_tx.send(Event::Phase(Phase::Ready { me: "demo".into() })).await;
             let mut demo_groups = groups::Demo::new(&chats);
+            let mut demo_polls = polls::Demo::default();
             let _ = ev_tx.send(Event::Chats(chats)).await;
             let folders = vec![
                 Folder { id: 1, title: "Личные".into(), contacts: true, ..Default::default() },
@@ -1828,6 +1847,15 @@ pub fn demo() -> Handle {
                     }
                     Cmd::Group(request) => {
                         let _ = ev_tx.send(Event::Group(demo_groups.handle(request))).await;
+                    }
+                    // Отдельной задачей: выгрузка долгая, а отмена должна проходить.
+                    Cmd::Export(request) => {
+                        tokio::spawn(export::demo(ev_tx.clone(), request));
+                    }
+                    Cmd::Poll(request) => {
+                        for event in demo_polls.handle(request) {
+                            let _ = ev_tx.send(event).await;
+                        }
                     }
                     Cmd::Search { chat, query } => {
                         let q = query.to_lowercase();
@@ -1903,6 +1931,16 @@ pub fn demo() -> Handle {
                                 .zip(1..)
                                 .flat_map(|(w, n)| found(w).into_iter().map(move |range| Span { range, kind: SpanKind::CustomEmoji(n) }))
                                 .collect();
+                        }
+                        // CIEL_DEMO_POLLS=1: в конце переписки опросы: обычный, открытый с выбором нескольких, викторина, завершённый.
+                        if std::env::var_os("CIEL_DEMO_POLLS").is_some() {
+                            for m in msgs.iter_mut().filter(|m| polls::DEMO_IDS.contains(&m.id)) {
+                                (m.outgoing, m.reply_to, m.forwarded, m.link, m.service, m.edited) = (m.id == 30, None, None, None, None, false);
+                                m.text.clear();
+                                m.spans.clear();
+                                m.reactions.clear();
+                                m.media = Some(poll_media(demo_polls.poll(id, m.id)));
+                            }
                         }
                         // CIEL_DEMO_ALBUM=1: сообщения 24–27 становятся альбомом из трёх фото и видео.
                         let album = std::env::var_os("CIEL_DEMO_ALBUM").is_some();

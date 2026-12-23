@@ -63,6 +63,12 @@ GPUI window (ui.rs)  --Cmd-->  network thread (tg/mod.rs)  --Telegram-->  server
 
 `CIEL_DEMO=1` starts with fake chats and messages. Extra switches used for screenshots: `CIEL_DEMO_OPEN=1` (open the first chat), `CIEL_DEMO_MENU=1`, `CIEL_DEMO_INFO=1`, `CIEL_DEMO_SETTINGS=1`, `CIEL_DEMO_SEARCH=1`, `CIEL_DEMO_MEDIA=1`, `CIEL_DEMO_DRAFT=1` (type text, switch chat and back), `CIEL_DEMO_AUDIO=1` (play the demo voice message), `CIEL_DEMO_PASTE=1`, `CIEL_DEMO_JUMP=1`, `CIEL_DEMO_FORWARD=1`, `CIEL_DEMO_KEPT=1`, `CIEL_DEMO_CHATMENU=1`, `CIEL_DEMO_EMOJI=1`, `CIEL_DEMO_DOWNLOAD=1`, `CIEL_DEMO_ALBUM=1`, `CIEL_DEMO_FAIL=1`, `CIEL_DEMO_KEYS=1`, `CIEL_DEMO_QR=1` (the sign-in screens with a fake QR code), `CIEL_DEMO_FORUM=1` (the second chat is a group with topics).
 
+## Chat export / Экспорт чата
+
+`src/export/` (engine, journal, HTML and JSON), `src/tg/export.rs` (Telegram and demo sources), `src/ui/export.rs` (dialog). Content with a saving ban is never written. Demo: `CIEL_DEMO_EXPORT=<chat>` opens the dialog once a chat is opened, `CIEL_DEMO_EXPORT_SLOW=ms` slows it down.
+
+Движок и журнал продолжения в `src/export/`, источники в `src/tg/export.rs`, окно в `src/ui/export.rs`. Содержимое с запретом на сохранение не записывается.
+
 ## Data on disk / Данные на диске
 
 | What | Where |
