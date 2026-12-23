@@ -467,7 +467,10 @@ impl Cielgram {
                 let id = p.id;
                 mac::row()
                     .child(mac::label(&privacy::person(privacy::on(), id, &p.name), ""))
-                    .child(small(("acc-unblock", i), tr("Разблокировать", "Unblock"), theme::SUB).on_click(cx.listener(move |this, _, _, cx| {
+                    .child(small(("acc-unblock", i), tr("Разблокировать", "Unblock"), theme::SUB).on_click(cx.listener(move |this, click, _, cx| {
+                        if motion::repeated(click) {
+                            return;
+                        }
                         this.account_request(Request::Unblock { id });
                         cx.notify();
                     })))

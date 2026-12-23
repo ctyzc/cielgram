@@ -152,6 +152,12 @@ pub(super) fn shield(closing: AnyElement) -> AnyElement {
         .into_any_element()
 }
 
+/// Второй щелчок двойного. Строка после первого уходит из списка, и под курсором уже другая:
+/// действия, которые нельзя отменить, на такой щелчок не отвечают.
+pub(super) fn repeated(click: &ClickEvent) -> bool {
+    click.click_count() > 1
+}
+
 /// Слой окна или меню: закрывающийся уже не принимает щелчки.
 pub(super) fn layer(view: AnyElement, open: bool) -> AnyElement {
     if open { view } else { shield(view) }
