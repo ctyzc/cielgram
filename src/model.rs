@@ -286,7 +286,6 @@ pub enum Cmd {
     LoadOlder { chat: i64, before_id: i32 },
     Send { chat: i64, text: String, reply_to: Option<i32> },
     Edit { chat: i64, id: i32, text: String },
-    Delete { chat: i64, id: i32 },
     React { chat: i64, id: i32, emoji: String, remove: bool },
     MarkRead { chat: i64 },
     /// Свои `api_id` и `api_hash` с my.telegram.org.

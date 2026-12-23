@@ -52,6 +52,10 @@ pub trait Source: Send {
     fn page(&mut self, after: i32) -> impl Future<Output = Result<Vec<Item>, Halt>> + Send;
     /// Скачивает вложение сообщения в `to`, отдаёт размер.
     fn fetch(&mut self, id: i32, to: &Path, on: &mut (dyn FnMut(u8) + Send)) -> impl Future<Output = Result<u64, Halt>> + Send;
+    /// Часть переписки (старая группа) осталась недоступной.
+    fn old_missed(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -255,6 +259,7 @@ async fn collect<S: Source>(src: &mut S, job: &mut Job, stop: &Stop, tell: &mut 
     'pages: loop {
         tell.progress(&job.state.stat, Now::Messages, false);
         let items = page(src, job.state.cursor, stop, &job.state.stat, tell).await?;
+        job.state.stat.old_missed |= src.old_missed();
         let before = job.state.cursor;
         for item in items {
             if stop.load(Ordering::Relaxed) {
@@ -400,7 +405,7 @@ pub mod index {
             if let Some(parent) = file().parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            let _ = std::fs::write(file(), bytes);
+            let _ = crate::atomic::write(&file(), bytes);
         }
     }
 }
@@ -418,6 +423,7 @@ mod tests {
         cancel_at: Option<(i32, Stop)>,
         wait_once: bool,
         forbid_after: Option<i32>,
+        missed: bool,
     }
 
     fn msg(id: i32) -> Msg {
@@ -426,6 +432,10 @@ mod tests {
     }
 
     impl Source for Fake {
+        fn old_missed(&self) -> bool {
+            self.missed
+        }
+
         async fn page(&mut self, after: i32) -> Result<Vec<Item>, Halt> {
             if std::mem::take(&mut self.wait_once) {
                 return Err(Halt::Wait(Duration::from_millis(50)));
@@ -455,7 +465,7 @@ mod tests {
     }
 
     fn fake() -> Fake {
-        Fake { total: 60, old: 0, cancel_at: None, wait_once: false, forbid_after: None }
+        Fake { total: 60, old: 0, cancel_at: None, wait_once: false, forbid_after: None, missed: false }
     }
 
     fn job(tag: &str) -> Job {
@@ -473,6 +483,23 @@ mod tests {
     fn drive(src: &mut Fake, job: Job, stop: &Stop) -> Outcome {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(run(src, job, stop, &mut |_| {}))
+    }
+
+    #[test]
+    fn a_missing_old_history_is_reported() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        for missed in [false, true] {
+            let job = job(if missed { "missed" } else { "whole" });
+            let parent = job.dir.parent().unwrap().to_path_buf();
+            let mut told = None;
+            rt.block_on(run(&mut Fake { missed, ..fake() }, job, &Stop::default(), &mut |r| {
+                if let Reply::Done { stat, .. } = r {
+                    told = Some(stat.old_missed);
+                }
+            }));
+            assert_eq!(told, Some(missed));
+            let _ = std::fs::remove_dir_all(parent);
+        }
     }
 
     #[test]

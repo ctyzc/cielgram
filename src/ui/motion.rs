@@ -54,11 +54,43 @@ pub(super) fn enter<E: IntoElement + 'static>(
 }
 
 /// То, что закрывают, ещё дорисовывается, пока гаснет.
-pub(super) struct Leaving<T>(Option<T>);
+pub(super) struct Leaving<T> {
+    shown: Option<T>,
+    focus: FocusTrail<FocusHandle>,
+}
 
 impl<T> Default for Leaving<T> {
     fn default() -> Self {
-        Self(None)
+        Self { shown: None, focus: FocusTrail::default() }
+    }
+}
+
+/// Где был фокус, пока окно было закрыто и открыто: закрывающееся не должно принимать клавиши.
+struct FocusTrail<F> {
+    open: bool,
+    before: Option<F>,
+    inside: Option<F>,
+}
+
+impl<F> Default for FocusTrail<F> {
+    fn default() -> Self {
+        Self { open: false, before: None, inside: None }
+    }
+}
+
+impl<F: Clone + PartialEq> FocusTrail<F> {
+    /// `Some(куда)` — окно только что закрыли, а фокус остался в нём: вернуть его туда (`None` — снять).
+    fn step(&mut self, open: bool, now: Option<F>) -> Option<Option<F>> {
+        if open {
+            self.open = true;
+            self.inside = now;
+        } else if std::mem::take(&mut self.open) {
+            let stuck = now.is_some() && now == self.inside && now != self.before;
+            return stuck.then(|| self.before.clone());
+        } else {
+            self.before = now;
+        }
+        None
     }
 }
 
@@ -74,15 +106,20 @@ impl<T: Clone> Leaving<T> {
         cx: &mut App,
     ) -> Option<(T, f32, bool)> {
         let open = now.is_some();
+        match self.focus.step(open, window.focused(cx)) {
+            Some(Some(back)) => back.focus(window, cx),
+            Some(None) => window.blur(cx),
+            None => {}
+        }
         if let Some(v) = now {
-            self.0 = Some(v);
+            self.shown = Some(v);
         }
         let p = Presence::new(id, open).transition(policy(time, open)).sample(window, cx);
         if !p.should_render() {
-            self.0 = None;
+            self.shown = None;
             return None;
         }
-        self.0.clone().map(|v| (v, p.progress, open))
+        self.shown.clone().map(|v| (v, p.progress, open))
     }
 }
 
@@ -99,6 +136,11 @@ pub(super) fn shield(closing: AnyElement) -> AnyElement {
         .child(closing)
         .child(deferred(div().absolute().top_0().left_0().size_full().occlude()).with_priority(SHIELD_PRIORITY))
         .into_any_element()
+}
+
+/// Слой окна или меню: закрывающийся уже не принимает щелчки.
+pub(super) fn layer(view: AnyElement, open: bool) -> AnyElement {
+    if open { view } else { shield(view) }
 }
 
 /// Подсветка выбранного варианта, проявляется и гаснет. Кладётся первым ребёнком.
@@ -337,7 +379,7 @@ pub(super) fn list_key(folder: usize, search: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     // Не `super::*`: вместе с ним приедет макрос `test` из gpui.
-    use super::{MAX_TRAVEL, Reorder, SHIELD_PRIORITY, spring, wheel_step};
+    use super::{FocusTrail, MAX_TRAVEL, Reorder, SHIELD_PRIORITY, spring, wheel_step};
     use std::time::{Duration, Instant};
 
     /// Закрывающееся окно не должно принимать щелчки: щит выше всех окон (кроме замера `bench`).
@@ -356,6 +398,38 @@ mod tests {
             }
         }
         assert!(seen > 10);
+    }
+
+    /// Всё, что закрывается с анимацией, проходит через `layer`.
+    #[test]
+    fn every_closing_layer_is_shielded() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![src.join("ui.rs")];
+        files.extend(std::fs::read_dir(src.join("ui")).unwrap().map(|e| e.unwrap().path()));
+        let mut seen = 0;
+        for path in files.iter().filter(|p| p.file_name().is_some_and(|n| n != "motion.rs")) {
+            let text = std::fs::read_to_string(path).unwrap();
+            let closing = text.matches(".sample(\"").count();
+            assert_eq!(closing, text.matches("motion::layer(").count(), "{}", path.display());
+            seen += closing;
+        }
+        assert!(seen >= 12);
+    }
+
+    #[test]
+    fn a_closing_window_gives_up_the_keys() {
+        let mut t = FocusTrail::default();
+        t.step(false, Some("compose"));
+        t.step(true, Some("dialog input"));
+        assert_eq!(t.step(false, Some("dialog input")), Some(Some("compose")));
+        // Меню фокус не берёт, а закрытие само могло его куда-то перенести.
+        t.step(true, Some("compose"));
+        assert_eq!(t.step(false, Some("compose")), None);
+        t.step(true, Some("dialog input"));
+        assert_eq!(t.step(false, Some("search")), None);
+        let mut t = FocusTrail::default();
+        t.step(true, Some("dialog input"));
+        assert_eq!(t.step(false, Some("dialog input")), Some(None));
     }
 
     #[test]

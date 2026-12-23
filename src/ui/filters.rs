@@ -28,7 +28,9 @@ impl FilterUi {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Слово или /шаблон/, Enter", "Word or /pattern/, Enter")));
         cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
             if matches!(ev, InputEvent::PressEnter { .. }) {
-                this.add_filter(window, cx);
+                if this.filters.open {
+                    this.add_filter(window, cx);
+                }
             }
         })
         .detach();
@@ -146,6 +148,6 @@ impl Cielgram {
                     .children((!empty).then(|| mac::card(rows))),
             );
         let backdrop = deferred(mac::overlay_at(card, shown)).with_priority(20).into_any_element();
-        Some(if open { backdrop } else { motion::shield(backdrop) })
+        Some(motion::layer(backdrop, open))
     }
 }

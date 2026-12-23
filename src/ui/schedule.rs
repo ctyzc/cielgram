@@ -304,11 +304,10 @@ impl Cielgram {
         let menu = s.menu_shown.sample("send-menu", s.menu, theme::MENU, window, cx);
         let list = s.list_shown.sample("scheduled-list", s.open, theme::BOX, window, cx);
         let picker = s.picker_shown.sample("schedule-picker", s.picker.clone(), theme::BOX, window, cx);
-        let layer = |view: AnyElement, open: bool| if open { view } else { motion::shield(view) };
         let mut out = Vec::new();
-        out.extend(menu.map(|((chat, at), shown, open)| layer(self.send_menu_view(chat, at, shown, cx), open)));
-        out.extend(list.map(|(chat, shown, open)| layer(self.scheduled_list_view(chat, shown, cx), open)));
-        out.extend(picker.map(|(p, shown, open)| layer(self.picker_view(&p, shown, cx), open)));
+        out.extend(menu.map(|((chat, at), shown, open)| motion::layer(self.send_menu_view(chat, at, shown, cx), open)));
+        out.extend(list.map(|(chat, shown, open)| motion::layer(self.scheduled_list_view(chat, shown, cx), open)));
+        out.extend(picker.map(|(p, shown, open)| motion::layer(self.picker_view(&p, shown, cx), open)));
         out
     }
 

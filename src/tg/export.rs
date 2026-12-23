@@ -134,6 +134,9 @@ struct Telegram {
     /// Группа, из которой получилась эта супергруппа: её переписка идёт первой.
     old: Option<Old>,
     in_old: bool,
+    /// Старая группа есть, но читать её нельзя.
+    unreadable: bool,
+    missed: bool,
     checked: Instant,
     /// Вложения последней страницы.
     media: HashMap<i32, Media>,
@@ -235,6 +238,10 @@ impl Telegram {
 }
 
 impl Source for Telegram {
+    fn old_missed(&self) -> bool {
+        self.missed
+    }
+
     async fn page(&mut self, after: i32) -> Result<Vec<Item>, Halt> {
         // Запрет могли включить, пока идёт выгрузка.
         if self.checked.elapsed() > Duration::from_secs(120) {
@@ -244,6 +251,8 @@ impl Source for Telegram {
             self.checked = Instant::now();
         }
         if self.iter.is_none() {
+            // Положительный номер значит, что старая часть уже позади.
+            self.missed |= self.unreadable && after <= 0;
             let (in_old, offset) = crate::migrated::resume(after, self.old.is_some());
             self.open(in_old, offset)?;
         } else {
@@ -260,7 +269,10 @@ impl Source for Telegram {
                 Ok(_) if self.in_old => self.open(false, 0)?,
                 Ok(_) => break,
                 // Старую группу прочитать нельзя (например, в ней не состояли).
-                Err(InvocationError::Rpc(r)) if self.in_old && matches!(r.code, 400 | 403) => self.open(false, 0)?,
+                Err(InvocationError::Rpc(r)) if self.in_old && matches!(r.code, 400 | 403) => {
+                    self.missed = true;
+                    self.open(false, 0)?
+                }
                 Err(e) => {
                     // Начнём заново с того же места.
                     self.iter = None;
@@ -349,6 +361,7 @@ pub async fn run(client: &Client, tx: &Tx, refs: &HashMap<i64, PeerRef>, request
             return failed(tx, chat, tf!("Не удалось проверить чат: {e}", "Could not check the chat: {e}"));
         }
     };
+    let joined = old.is_some();
     let old = match old {
         Some(old) => match migrated::peer_of(old) {
             Ok(peer) => match allowed(client, peer).await {
@@ -366,7 +379,7 @@ pub async fn run(client: &Client, tx: &Tx, refs: &HashMap<i64, PeerRef>, request
     };
     if let Some(job) = job_for(tx, chat, request) {
         let options = job.options();
-        let mut src = Telegram { client: client.clone(), peer, title: options.title.clone(), options, iter: None, old, in_old: false, checked: Instant::now(), media: HashMap::new() };
+        let mut src = Telegram { client: client.clone(), peer, title: options.title.clone(), options, iter: None, old, in_old: false, unreadable: joined && old.is_none(), missed: false, checked: Instant::now(), media: HashMap::new() };
         drive(&mut src, job, &stop, tx).await;
     }
     release();

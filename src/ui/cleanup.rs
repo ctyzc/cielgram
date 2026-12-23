@@ -47,7 +47,11 @@ impl Confirm {
         match &self.what {
             What::Messages(ids) => {
                 let count = ids.len();
-                tf!("Удалить выбранные сообщения ({count}) в чате «{name}»?", "Delete the selected messages ({count}) in “{name}”?")
+                if count == 1 {
+                    tf!("Удалить сообщение в чате «{name}»?", "Delete the message in “{name}”?")
+                } else {
+                    tf!("Удалить выбранные сообщения ({count}) в чате «{name}»?", "Delete the selected messages ({count}) in “{name}”?")
+                }
             }
             What::Clear => tf!("Стереть всю переписку в чате «{name}»? Вернуть её будет нельзя.", "Erase all messages in “{name}”? This cannot be undone."),
             What::Remove => match ch.kind {
@@ -113,9 +117,14 @@ impl Cielgram {
         let Some(chat) = self.selected else { return };
         let ids: Vec<i32> = self.selected_msgs().iter().filter(|m| !m.deleted).map(|m| m.id).collect();
         if !ids.is_empty() {
-            self.confirm_cleanup = Some(Confirm { chat, what: What::Messages(ids), revoke: false });
+            self.ask_delete(chat, ids);
             cx.notify();
         }
+    }
+
+    /// Вопрос перед удалением; «также у собеседника» сначала не отмечено.
+    pub(super) fn ask_delete(&mut self, chat: i64, ids: Vec<i32>) {
+        self.confirm_cleanup = Some(Confirm { chat, what: What::Messages(ids), revoke: false });
     }
 
     fn do_cleanup(&mut self, cx: &mut Context<Self>) {

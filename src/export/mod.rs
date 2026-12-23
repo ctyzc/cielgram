@@ -55,6 +55,9 @@ pub struct Stat {
     pub files: u64,
     pub bytes: u64,
     pub skipped: u64,
+    /// Старую переписку группы прочитать нельзя, выгрузка идёт без неё.
+    #[serde(default)]
+    pub old_missed: bool,
     /// Чем занят сейчас.
     #[serde(skip)]
     pub now: Now,

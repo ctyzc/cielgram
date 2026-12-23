@@ -536,6 +536,6 @@ impl Cielgram {
                 cx.notify();
             })));
         let dialog = deferred(mac::overlay_at(card, shown)).with_priority(8).into_any_element();
-        Some(if open { dialog } else { motion::shield(dialog) })
+        Some(motion::layer(dialog, open))
     }
 }

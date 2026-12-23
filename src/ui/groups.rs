@@ -345,7 +345,7 @@ impl Cielgram {
             .child(mac::primary("form-submit", if busy { tr("Подождите…", "Please wait…") } else { button })
                 .on_click(cx.listener(|this, _, _, cx| this.submit_form(cx))));
         let window = modal(card, shown);
-        Some(if open { window } else { motion::shield(window) })
+        Some(motion::layer(window, open))
     }
 
     /// Участники и действия в панели профиля группы или канала.
@@ -472,6 +472,6 @@ impl Cielgram {
                 cx.notify();
             })));
         let window = modal(card, shown);
-        Some(if open { window } else { motion::shield(window) })
+        Some(motion::layer(window, open))
     }
 }

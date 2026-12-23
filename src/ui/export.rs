@@ -91,6 +91,9 @@ fn size_line(stat: &Stat) -> String {
     if stat.skipped > 0 {
         line.push_str(&tf!(", пропущено: {}", ", skipped: {}", stat.skipped));
     }
+    if stat.old_missed {
+        line.push_str(tr(". Старая переписка группы (до преобразования) недоступна и в экспорт не вошла", ". The history of the old group (before the upgrade) is unavailable and is not included"));
+    }
     line
 }
 

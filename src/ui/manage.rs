@@ -452,7 +452,7 @@ impl Cielgram {
                 cx.notify();
             })));
         let view = deferred(mac::overlay_at(card, shown)).with_priority(8).into_any_element();
-        Some(if open { view } else { motion::shield(view) })
+        Some(motion::layer(view, open))
     }
 
     pub(super) fn manage_pane(&mut self, chat: i64, cx: &mut Context<Self>) -> Div {

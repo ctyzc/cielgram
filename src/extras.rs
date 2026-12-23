@@ -144,7 +144,7 @@ pub fn change(edit: impl FnOnce(&mut Extras)) {
             if let Some(parent) = file.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            let _ = std::fs::write(file, bytes);
+            let _ = crate::atomic::write(file, bytes);
         }
     }
     if let Ok(mut current) = CURRENT.write() {

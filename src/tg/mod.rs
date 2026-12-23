@@ -664,7 +664,7 @@ async fn run(
                 continue;
             }
             std::fs::create_dir_all(&dir)?;
-            std::fs::write(dir.join("config.txt"), format!("TG_ID={id}\nTG_HASH={hash}\n"))?;
+            crate::atomic::write(&dir.join("config.txt"), format!("TG_ID={id}\nTG_HASH={hash}\n"))?;
             break;
         }
         // Читаем только что сохранённые значения.
@@ -1767,12 +1767,6 @@ async fn handle_cmd(
             if pin { client.pin_message(target, real).await?; } else { client.unpin_message(target, real).await?; }
             let msg = latest_pinned(client, peer).await;
             let _ = tx.send(Event::Pinned { chat, msg }).await;
-        }
-        Cmd::Delete { chat, id } => {
-            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
-            let (peer, real) = migrated::route(client, chat, peer, id).await?;
-            client.delete_messages(peer, &[real]).await?;
-            let _ = tx.send(Event::Deleted { chat: Some(chat), ids: vec![id] }).await;
         }
         cmd @ (Cmd::Stickers | Cmd::StickerSet { .. } | Cmd::StickerThumbs { .. } | Cmd::SendSticker { .. }) => {
             stickers::run(client, tx, refs, cmd).await?

@@ -2241,8 +2241,7 @@ impl Cielgram {
             list = list
                 .child(item("m-del", tr("Удалить", "Delete"), true, cx, Box::new(move |this, _, _| {
                     if let Some(chat) = this.selected {
-                        this.own_deleted.insert((chat, id));
-                    let _ = this.tg.cmds.send(Cmd::Delete { chat, id });
+                        this.ask_delete(chat, vec![id]);
                     }
                 })));
         }
@@ -2920,7 +2919,7 @@ impl Cielgram {
 
         let menu = self.motion.menu.sample("menu", self.menu, theme::MENU, window, cx).map(|((id, pos), shown, open)| {
             let menu = self.menu_view(id, pos, shown, cx);
-            if open { menu } else { motion::shield(menu) }
+            motion::layer(menu, open)
         });
         if !self.info_open {
             self.stories.profile_closed();
@@ -2945,7 +2944,7 @@ impl Cielgram {
         let scheduled = self.schedule_layers(window, cx);
         let chat_menu = self.motion.chat_menu.sample("chat-menu", self.chat_menu, theme::MENU, window, cx).map(|((chat, pos), shown, open)| {
             let menu = self.chat_menu_view(chat, pos, shown, cx);
-            if open { menu } else { motion::shield(menu) }
+            motion::layer(menu, open)
         });
         let bot_dialog = self.bot_dialog(cx);
         let link = self.link_dialog(cx);
@@ -2953,7 +2952,7 @@ impl Cielgram {
         let story_menu = self.story_menu(cx);
         let forward = self.motion.forward.sample("forward", self.forwarding, theme::BOX, window, cx).map(|((from, id), shown, open)| {
             let view = self.forward_view(from, id, shown, cx);
-            if open { view } else { motion::shield(view) }
+            motion::layer(view, open)
         });
         div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(confirm).children(manage_confirm).children(account_confirm).children(me_confirm).children(filters).children(export).children(polls).children(scheduled).children(bot_dialog).children(story_menu).children(link).children(cleanup)
     }

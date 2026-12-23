@@ -4,6 +4,7 @@
 mod lang;
 mod account;
 mod me;
+mod atomic;
 mod audio;
 mod bots;
 mod calc;
