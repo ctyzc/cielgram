@@ -725,6 +725,7 @@ impl Cielgram {
                         }
                         if std::env::var_os("CIEL_DEMO_FORWARD").is_some() {
                             self.forwarding = Some((chat, 29));
+                            self.forward_search.update(cx, |s, cx| s.focus(window, cx));
                         }
                         if std::env::var_os("CIEL_DEMO_PASTE").is_some() {
                             self.stage(demo_paste().into_iter().collect(), cx);
@@ -1165,7 +1166,7 @@ impl Cielgram {
                     col = col.child(row(tr("О себе", "Bio"), i.about.clone()));
                 }
                 if i.members > 0 && !self.groups.lists(chat) {
-                    col = col.child(row(tr("Участников", "Members"), i.members.to_string()));
+                    col = col.child(row(tr("Участников", "Member count"), i.members.to_string()));
                 }
                 if !i.list.is_empty() && members.is_none() {
                     col = col.child(div().text_xs().text_color(c(theme::SUB)).pt_2().child(tr("Участники", "Members")));
@@ -1216,27 +1217,9 @@ impl Cielgram {
                 )
         };
         let card = div()
-            .w(px(460.))
-            .p_4()
             .flex()
             .flex_col()
             .gap_1()
-            .rounded(px(theme::R_PANEL))
-            .bg(c(theme::PANEL))
-            .border_1()
-            .border_color(c(0x2a2c33))
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .pb_2()
-                    .child(div().text_lg().text_color(c(theme::FG)).child(tr("Настройки", "Settings")))
-                    .child(self.pill("settings-close", "✕", cx, |this, _, cx| {
-                        this.settings_open = false;
-                        cx.notify();
-                    })),
-            )
             .child(toggle(self, "set-notify", tr("Уведомления", "Notifications"), tr("Всплывающее окно о новом сообщении, когда окно не в фокусе", "A popup for a new message while the window is not focused"), crate::settings::notify(), cx, crate::settings::set_notify))
             .child(toggle(self, "set-flash", tr("Мигание на панели задач", "Taskbar flashing"), tr("Кнопка окна мигает при новом сообщении", "The window button flashes on a new message"), crate::settings::flash(), cx, crate::settings::set_flash))
             .child(toggle(self, "set-tray", tr("Сворачивать в трей", "Close to tray"), tr("Крестик прячет окно в трей, выйти можно из меню значка", "The close button hides the window in the tray; quit from the icon menu"), crate::settings::close_to_tray(), cx, crate::settings::set_close_to_tray))
@@ -1274,6 +1257,30 @@ impl Cielgram {
             .child(div().flex().px_3().pt_2().child(self.pill("check-updates", &tf!("Проверить сейчас (версия {})", "Check now (version {})", crate::update::CURRENT), cx, |this, _, cx| {
                 this.updates.update(cx, |u, cx| u.check(true, cx));
             })));
+        // Шапка с крестиком стоит на месте, прокручивается только то, что под ней.
+        let header =
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .pb_2()
+                    .child(div().text_lg().text_color(c(theme::FG)).child(tr("Настройки", "Settings")))
+                    .child(self.pill("settings-close", "✕", cx, |this, _, cx| {
+                        this.settings_open = false;
+                        cx.notify();
+                    }));
+        let panel = div()
+            .w(px(460.))
+            .p_4()
+            .flex()
+            .flex_col()
+            .rounded(px(theme::R_PANEL))
+            .bg(c(theme::PANEL))
+            .border_1()
+            .border_color(c(0x2a2c33))
+            .min_h_0()
+            .child(header)
+            .child(card.id("settings-card").min_h_0().overflow_y_scroll());
         deferred(
             div()
                 .absolute()
@@ -1289,7 +1296,7 @@ impl Cielgram {
                     this.settings_open = false;
                     cx.notify();
                 }))
-                .child(div().max_h_full().min_h_0().flex().flex_col().py_2().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(card.id("settings-card").min_h_0().overflow_y_scroll())),
+                .child(div().max_h_full().min_h_0().flex().flex_col().py_2().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(panel)),
         )
         .with_priority(20)
         .into_any_element()
@@ -1358,6 +1365,11 @@ impl Cielgram {
                 .items_center()
                 .justify_center()
                 .bg(hsla(0., 0., 0., 0.55))
+                .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, _, cx| {
+                    this.forwarding = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                     this.forwarding = None;
                     cx.notify();
@@ -1924,7 +1936,11 @@ impl Cielgram {
         list = list.child(item("m-forward", tr("Переслать", "Forward"), false, cx, Box::new(move |this, window, cx| {
             if let Some(chat) = this.selected {
                 this.forwarding = Some((chat, id));
-                this.forward_search.update(cx, |s, cx| s.set_value("", window, cx));
+                this.forward_search.update(cx, |s, cx| {
+                    s.set_value("", window, cx);
+                    // Фокус в поиск: сразу можно набирать, и Esc доходит до окна.
+                    s.focus(window, cx);
+                });
             }
         })));
         if !m.text.is_empty() {
@@ -2007,7 +2023,7 @@ impl Cielgram {
                 .child(Input::new(input))
                 .children(extra)
                 .children(
-                    self.error.clone().map(|e| div().text_sm().text_color(c(theme::RED)).child(e)),
+                    self.error.as_deref().map(|e| div().text_sm().text_color(c(theme::RED)).child(friendly_error(e))),
                 ),
         )
     }
@@ -2273,6 +2289,9 @@ impl Cielgram {
         let this = cx.entity().downgrade();
         let list = MessageScroller::new("history", self.scroller.clone(), move |ix, _, _| {
             let all = shown.borrow();
+            // Просвет между сообщениями ставим сами: у пустой строки альбома его быть не должно.
+            let last = ix + 1 == all.len();
+            let spaced = move |el: AnyElement| if last { el } else { div().w_full().pb_8().child(el).into_any_element() };
             let Some(mut m) = all.get(ix).cloned() else { return div().into_any_element() };
             // Альбом рисуется целиком в строке своего последнего сообщения, остальные строки пустые.
             let mut members = Vec::new();
@@ -2288,7 +2307,7 @@ impl Cielgram {
                 let filters = filter_list.borrow();
                 let hidden = |x: &&Msg| filters.hides(x.chat_id, x.id, x.outgoing, &x.text);
                 if let Some(x) = members.iter().chain([&m]).find(hidden) {
-                    return filters::placeholder(x.chat_id, x.id, &this).into_any_element();
+                    return spaced(filters::placeholder(x.chat_id, x.id, &this).into_any_element());
                 }
             }
             privacy::message(privacy::on(), &mut m);
@@ -2314,7 +2333,7 @@ impl Cielgram {
             let card = link_card(&m, &media_state.borrow());
             let card = translate::under(&translations.borrow(), &m, card);
             let text = (!m.text.is_empty()).then(|| message_text(&m, &media_state.borrow(), &weak));
-            bubble(&m, quote, picked.get() == Some(id), extra, card, &weak, text)
+            let row = bubble(&m, quote, picked.get() == Some(id), extra, card, &weak, text)
                 .id(("msg", id as usize))
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     w_close.update(cx, |this, cx| this.close_menu(cx)).ok();
@@ -2323,8 +2342,10 @@ impl Cielgram {
                     let pos = ev.position;
                     w_open.update(cx, |this, cx| this.open_menu(id, pos, cx)).ok();
                 })
-                .into_any_element()
-        });
+                .into_any_element();
+            spaced(row)
+        })
+        .with_row_style(StyleRefinement::default().pb_0());
 
         // Панель действий над полем ввода.
         let mut strip = div().px_4().flex().flex_wrap().gap_2().items_center();
@@ -2533,6 +2554,15 @@ impl Cielgram {
         let chat_menu = self.chat_menu.map(|(chat, pos)| self.chat_menu_view(chat, pos, cx));
         let forward = self.forwarding.map(|(from, id)| self.forward_view(from, id, cx));
         div().size_full().relative().flex().gap_2().p_2().child(sidebar).child(pane).children(menu).children(settings).children(forward).children(chat_menu).children(new_chat).children(confirm).children(filters)
+    }
+}
+
+/// Ошибка связи словами вместо внутреннего «request error…». Отказы Telegram (`rpc error`) не трогаем.
+fn friendly_error(error: &str) -> String {
+    if error.contains("request error") && !error.contains("rpc error") {
+        tr("Нет связи с Telegram. Проверьте интернет или прокси.", "No connection to Telegram. Check your internet or proxy.").to_string()
+    } else {
+        error.to_string()
     }
 }
 
@@ -2985,7 +3015,16 @@ impl Render for Cielgram {
                 .items_center()
                 .justify_center()
                 .text_color(c(theme::SUB))
-                .child(self.error.clone().unwrap_or_else(|| tr("Подключение…", "Connecting…").into())),
+                .flex_col()
+                .gap_3()
+                .child(self.error.as_deref().map_or_else(|| tr("Подключение…", "Connecting…").to_string(), friendly_error))
+                // Поток Telegram после такой ошибки уже не работает: начинаем заново.
+                .children(self.error.is_some().then(|| {
+                    self.pill("retry", tr("Повторить", "Retry"), cx, |_, _, cx| {
+                        crate::RESTART.store(true, std::sync::atomic::Ordering::Relaxed);
+                        cx.quit();
+                    })
+                })),
             Phase::NeedKeys => div().size_full().flex().items_center().justify_center().child(
                 div()
                     .w(px(440.))

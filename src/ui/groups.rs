@@ -437,7 +437,12 @@ impl Cielgram {
         if members.can_leave {
             let mut text = tf!("Выйти из {} «{name}»?", "Leave the {} “{name}”?", if channel { tr("канала", "channel") } else { tr("группы", "group") });
             if members.owner {
-                text.push_str(tr(" Вы его владелец: после выхода полноценно управлять им будет некому.", " You own it: after you leave nobody will be able to manage it fully."));
+                // Канал мужского рода, группа женского.
+                text.push_str(if channel {
+                    tr(" Вы его владелец: после выхода полноценно управлять им будет некому.", " You own it: after you leave nobody will be able to manage it fully.")
+                } else {
+                    tr(" Вы её владелец: после выхода полноценно управлять ею будет некому.", " You own it: after you leave nobody will be able to manage it fully.")
+                });
             }
             let label = if channel { tr("Покинуть канал", "Leave channel") } else { tr("Покинуть группу", "Leave group") };
             col = col.child(div().flex().pt_2().child(
