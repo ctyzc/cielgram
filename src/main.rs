@@ -3,6 +3,7 @@
 #[macro_use]
 mod lang;
 mod account;
+mod me;
 mod audio;
 mod bots;
 mod calc;

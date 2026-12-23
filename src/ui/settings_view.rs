@@ -26,9 +26,10 @@ const SECTIONS: [(IconName, u32, &str, &str); 8] = [
 
 impl Cielgram {
     /// Список разделов вместо списка чатов.
-    pub(super) fn settings_sidebar(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn settings_sidebar(&mut self, cx: &mut Context<Self>) -> Div {
+        let me = self.me_row(cx);
         let rows = SECTIONS.iter().enumerate().map(|(i, (icon, tile, ru, en))| {
-            let on = self.settings_section == i;
+            let on = self.settings_section == i && !self.me.open;
             let ink = if on { theme::OUT_FG } else { theme::FG };
             // Цветной акцент красит плитку значка; на выбранной (светлой) строке — сам значок.
             let (tile_bg, tile_ink) = match (theme::tinted(), on) {
@@ -53,6 +54,7 @@ impl Cielgram {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.settings_section = i;
                     this.account.page = None;
+                    this.me.open = false;
                     cx.notify();
                 }))
                 .child(
@@ -69,11 +71,14 @@ impl Cielgram {
                 .child(div().flex_1().min_w_0().truncate().child(tr(ru, en)))
                 .child(mac::icon(IconName::ChevronRight, 15., if on { theme::OUT_FG } else { theme::SUB }))
         });
-        div().flex_1().min_h_0().flex().flex_col().gap_1().pt_2().children(rows)
+        div().flex_1().min_h_0().flex().flex_col().gap_1().pt_2().children(me).children(rows)
     }
 
     /// Правая часть: кнопка назад, заголовок и карточки раздела.
     pub(super) fn settings_pane(&mut self, cx: &mut Context<Self>) -> Div {
+        if self.me.open {
+            return self.me_pane(cx);
+        }
         let section = self.settings_section.min(SECTIONS.len() - 1);
         if section == account::SECTION {
             if let Some(page) = self.account.page {

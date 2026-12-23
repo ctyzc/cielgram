@@ -14,6 +14,7 @@ mod gifs;
 mod groups;
 mod look;
 mod mac;
+mod me;
 mod manage;
 mod motion;
 mod photo_viewer;
@@ -136,6 +137,8 @@ pub struct Cielgram {
     manage: manage::ManageUi,
     /// Устройства, приватность и чёрный список, см. `ui/account.rs`.
     account: account::Account,
+    /// Свой профиль, см. `ui/me.rs`.
+    me: me::Me,
     export: export::ExportUi,
     filters: filters::FilterUi,
     bots: bots::Bots,
@@ -332,7 +335,7 @@ impl Cielgram {
             } else if this.photo_viewer.is_some() {
                 this.photo_key(&ev.keystroke, window, cx);
             } else if ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified() {
-                if this.account.dismiss() || this.bots.dialog.take().is_some() {
+                if this.account.dismiss() || this.me.dismiss() || this.bots.dialog.take().is_some() {
                     cx.notify();
                 } else if this.voice.is_some() {
                     this.cancel_voice(cx);
@@ -374,6 +377,7 @@ impl Cielgram {
             groups: groups::Groups::new(window, cx),
             manage: manage::ManageUi::new(window, cx),
             account: account::Account::new(window, cx),
+            me: me::Me::new(window, cx),
             export: export::ExportUi::new(window, cx),
             filters: filters::FilterUi::new(window, cx),
             bots: Default::default(),
@@ -553,6 +557,7 @@ impl Cielgram {
             }
             Event::Group(reply) => self.group_event(reply, window, cx),
             Event::Manage { chat, reply } => self.manage_event(chat, reply, window, cx),
+            Event::Me(reply) => self.me_event(reply, window, cx),
             Event::Account(reply) => {
                 self.account.state.apply(reply);
                 cx.notify();
@@ -1535,6 +1540,7 @@ impl Cielgram {
             || self.groups.covering()
             || self.manage.covering()
             || self.account.covering()
+            || self.me.covering()
             || self.export.covering();
         if self.info_open && !covered {
             self.info_open = false;
@@ -2856,11 +2862,13 @@ impl Cielgram {
         let manage_confirm = self.manage_confirm(window, cx);
         if !self.settings_open {
             self.account.settings_closed();
+            self.me.settings_closed();
         }
         if !self.info_open {
             self.account.state.status.clear();
         }
         let account_confirm = self.account_confirm(window, cx);
+        let me_confirm = self.me_confirm(window, cx);
         let export = self.export_view(cx);
         let filters = self.filters_view(window, cx);
         let polls = self.poll_layers(cx);
@@ -2875,7 +2883,7 @@ impl Cielgram {
             let view = self.forward_view(from, id, shown, cx);
             if open { view } else { motion::shield(view) }
         });
-        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(confirm).children(manage_confirm).children(account_confirm).children(filters).children(export).children(polls).children(scheduled).children(bot_dialog).children(story_menu)
+        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(confirm).children(manage_confirm).children(account_confirm).children(me_confirm).children(filters).children(export).children(polls).children(scheduled).children(bot_dialog).children(story_menu)
     }
 
     /// Шапка открытого чата: капсула с собеседником и капсула с кнопками.

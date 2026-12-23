@@ -106,6 +106,10 @@ fn input_key(key: Key) -> tl::enums::InputPrivacyKey {
         Key::Forwards => K::Forwards,
         Key::Calls => K::PhoneCall,
         Key::Groups => K::ChatInvite,
+        Key::Voice => K::VoiceMessages,
+        Key::About => K::About,
+        Key::Birthday => K::Birthday,
+        Key::FindByPhone => K::AddedByPhone,
     }
 }
 
@@ -317,6 +321,10 @@ impl Default for Demo {
                 (Key::Forwards, rules(Audience::Nobody, &[Who::User(101), Who::Chat(2)], &[])),
                 (Key::Calls, rules(Audience::Contacts, &[], &[])),
                 (Key::Groups, rules(Audience::Contacts, &[Who::User(102)], &[])),
+                (Key::Voice, rules(Audience::Everybody, &[], &[])),
+                (Key::About, rules(Audience::Everybody, &[], &[])),
+                (Key::Birthday, rules(Audience::Contacts, &[], &[])),
+                (Key::FindByPhone, rules(Audience::Everybody, &[], &[])),
             ]),
             blocked: vec![person(201, "Спамер"), person(202, "Незнакомец")],
             contacts: vec![person(101, "Анна"), person(102, "Борис"), person(103, "Вера"), person(104, "Глеб")],

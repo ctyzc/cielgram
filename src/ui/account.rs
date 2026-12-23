@@ -144,7 +144,12 @@ impl Cielgram {
         self.account.page = Some(page);
         match page {
             Page::Devices => self.account_request(Request::Sessions),
-            Page::Key(key) => self.account_request(Request::Privacy { key }),
+            Page::Key(key) => {
+                self.account_request(Request::Privacy { key });
+                if key == Key::Phone {
+                    self.account_request(Request::Privacy { key: Key::FindByPhone });
+                }
+            }
             Page::Pick(..) => {
                 self.account.search.update(cx, |s, cx| s.set_value("", window, cx));
                 self.account_request(Request::Contacts);
@@ -169,7 +174,7 @@ impl Cielgram {
             self.account.asked = true;
             self.account_request(Request::Sessions);
             self.account_request(Request::Blocked);
-            for key in Key::ALL {
+            for key in Key::ALL.into_iter().chain([Key::FindByPhone]) {
                 self.account_request(Request::Privacy { key });
             }
         }
@@ -314,28 +319,19 @@ impl Cielgram {
         };
         let busy = state.pending.contains_key(&key);
         out.push(mac::section_title(key.question()).into_any_element());
-        let choices = Audience::ALL
-            .into_iter()
-            .enumerate()
-            .map(|(i, audience)| {
-                let mut row = mac::row().id(("acc-audience", i)).cursor_pointer().child(mac::label(audience.title(), ""));
-                if rules.audience == audience {
-                    row = row.child(mac::icon(IconName::Check, 16., theme::FG));
-                }
-                let next = account::Rules { audience, ..rules.clone() };
-                row.on_click(cx.listener(move |this, _, _, cx| {
-                    let state = &this.account.state;
-                    if !state.pending.contains_key(&key) && state.rules.get(&key) != Some(&next) {
-                        this.account_request(Request::SetPrivacy { key, rules: next.clone() });
-                        cx.notify();
-                    }
-                }))
-                .into_any_element()
-            })
-            .collect();
-        out.push(mac::card(choices).into_any_element());
+        out.push(self.choices_card(key, &rules, cx));
         if busy {
             out.push(mac::note(tr("Сохраняется…", "Saving…")).into_any_element());
+        }
+        // Пока номер не виден никому, отдельно решается, кто найдёт по нему.
+        if key == Key::Phone && rules.audience == Audience::Nobody {
+            let state = &self.account.state;
+            out.push(mac::section_title(Key::FindByPhone.question()).into_any_element());
+            out.extend(refusal(state, Area::Privacy(Key::FindByPhone)));
+            match state.shown(Key::FindByPhone).cloned() {
+                Some(find) => out.push(self.choices_card(Key::FindByPhone, &find, cx)),
+                None => out.push(loading()),
+            }
         }
         // Имеют смысл только те исключения, что расходятся с общим выбором.
         for allow in [true, false] {
@@ -373,6 +369,31 @@ impl Cielgram {
             out.push(mac::card(rows).into_any_element());
         }
         out
+    }
+
+    /// Варианты «кто» с отметкой у нынешнего.
+    fn choices_card(&self, key: Key, rules: &account::Rules, cx: &mut Context<Self>) -> AnyElement {
+        let choices = key
+            .choices()
+            .iter()
+            .enumerate()
+            .map(|(i, &audience)| {
+                let mut row = mac::row().id((if key == Key::FindByPhone { "acc-find" } else { "acc-audience" }, i)).cursor_pointer().child(mac::label(audience.title(), ""));
+                if rules.audience == audience {
+                    row = row.child(mac::icon(IconName::Check, 16., theme::FG));
+                }
+                let next = account::Rules { audience, ..rules.clone() };
+                row.on_click(cx.listener(move |this, _, _, cx| {
+                    let state = &this.account.state;
+                    if !state.pending.contains_key(&key) && state.rules.get(&key) != Some(&next) {
+                        this.account_request(Request::SetPrivacy { key, rules: next.clone() });
+                        cx.notify();
+                    }
+                }))
+                .into_any_element()
+            })
+            .collect();
+        mac::card(choices).into_any_element()
     }
 
     /// Контакты и группы, которых в этом списке ещё нет.

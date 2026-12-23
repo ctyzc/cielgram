@@ -50,10 +50,24 @@ pub enum Key {
     Forwards,
     Calls,
     Groups,
+    Voice,
+    About,
+    Birthday,
+    /// «Кто может найти меня по номеру»: спрашивается на странице номера, без исключений.
+    FindByPhone,
 }
 
 impl Key {
-    pub const ALL: [Key; 6] = [Key::Phone, Key::LastSeen, Key::Photo, Key::Forwards, Key::Calls, Key::Groups];
+    /// Строки раздела «Приватность».
+    pub const ALL: [Key; 9] = [Key::Phone, Key::LastSeen, Key::Photo, Key::Forwards, Key::Calls, Key::Voice, Key::About, Key::Birthday, Key::Groups];
+
+    /// Из чего выбирают.
+    pub fn choices(self) -> &'static [Audience] {
+        match self {
+            Key::FindByPhone => &[Audience::Everybody, Audience::Contacts],
+            _ => &Audience::ALL,
+        }
+    }
 
     pub fn title(self) -> &'static str {
         match self {
@@ -63,6 +77,10 @@ impl Key {
             Key::Forwards => tr("Ссылка при пересылке", "Forwarded messages"),
             Key::Calls => tr("Звонки", "Calls"),
             Key::Groups => tr("Группы и каналы", "Groups and channels"),
+            Key::Voice => tr("Голосовые сообщения", "Voice messages"),
+            Key::About => tr("О себе", "Bio"),
+            Key::Birthday => tr("День рождения", "Date of birth"),
+            Key::FindByPhone => tr("Поиск по номеру", "Find by number"),
         }
     }
 
@@ -74,6 +92,10 @@ impl Key {
             Key::Forwards => tr("Кто может перейти в мой профиль из пересланных сообщений", "Who can link to my account when forwarding my messages"),
             Key::Calls => tr("Кто может мне звонить", "Who can call me"),
             Key::Groups => tr("Кто может добавлять меня в группы и каналы", "Who can add me to groups and channels"),
+            Key::Voice => tr("Кто может присылать мне голосовые и видеосообщения", "Who can send me voice and video messages"),
+            Key::About => tr("Кто видит «о себе» в моём профиле", "Who can see my bio"),
+            Key::Birthday => tr("Кто видит мой день рождения", "Who can see my date of birth"),
+            Key::FindByPhone => tr("Кто может найти меня по номеру", "Who can find me by my number"),
         }
     }
 }
@@ -292,6 +314,7 @@ pub fn confirm_block(name: &str) -> String {
 pub fn explain(error: &str) -> String {
     let known = [
         ("FRESH_RESET_AUTHORISATION_FORBIDDEN", tr("с недавнего входа нельзя завершать другие сеансы: Telegram разрешит через сутки", "a recent sign-in cannot terminate other sessions yet: Telegram allows it after a day")),
+        ("PREMIUM_ACCOUNT_REQUIRED", tr("это доступно только с Telegram Premium", "this needs Telegram Premium")),
         ("HASH_INVALID", tr("такого сеанса уже нет", "this session no longer exists")),
         ("PRIVACY_TOO_LONG", tr("слишком много исключений", "too many exceptions")),
         ("FLOOD_WAIT", tr("Telegram просит подождать: слишком много запросов", "Telegram asks to wait: too many requests")),

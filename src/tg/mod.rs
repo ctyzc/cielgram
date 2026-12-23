@@ -13,6 +13,7 @@ use grammers_session::{storages::SqliteSession, types::PeerRef};
 use tokio::sync::mpsc;
 
 mod account;
+mod me;
 mod bots;
 mod download;
 mod emoji;
@@ -771,6 +772,9 @@ async fn run(
                     }
                     Cmd::Account(request) => {
                         tokio::spawn(account::run(client.clone(), tx.clone(), refs.clone(), request));
+                    }
+                    Cmd::Me(request) => {
+                        tokio::spawn(me::run(client.clone(), tx.clone(), request));
                     }
                     Cmd::Poll(request) => {
                         let (client, tx, refs) = (client.clone(), tx.clone(), refs.clone());
@@ -1847,6 +1851,7 @@ pub fn demo() -> Handle {
             let mut demo_manage = manage::Demo::new(&chats);
             let mut demo_polls = polls::Demo::default();
             let mut demo_account = account::Demo::default();
+            let mut demo_me = me::Demo::default();
             let mut demo_scheduled = schedule::Demo::default();
             let _ = ev_tx.send(Event::Chats(chats)).await;
             let folders = vec![
@@ -1898,6 +1903,11 @@ pub fn demo() -> Handle {
                             Ok(format!("[{lang}] Демо-перевод сообщения {id}: так он выглядит под оригиналом."))
                         };
                         let _ = ev_tx.send(Event::Translated { chat, id, result }).await;
+                    }
+                    Cmd::Me(request) => {
+                        for reply in demo_me.handle(request) {
+                            let _ = ev_tx.send(Event::Me(reply)).await;
+                        }
                     }
                     Cmd::Account(request) => {
                         for reply in demo_account.handle(request) {

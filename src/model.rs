@@ -315,6 +315,7 @@ pub enum Cmd {
     /// Экран «Изменить» группы или канала.
     Manage { chat: i64, request: crate::manage::Request },
     Account(crate::account::Request),
+    Me(crate::me::Request),
     /// Общие медиа чата для профиля.
     Shared(crate::shared::Request),
     Export(crate::export::Request),
@@ -403,6 +404,7 @@ pub enum Event {
     Group(crate::groups::Reply),
     Manage { chat: i64, reply: crate::manage::Reply },
     Account(crate::account::Reply),
+    Me(crate::me::Reply),
     Shared(crate::shared::Reply),
     Export(crate::export::Reply),
     Poll(crate::poll::Reply),
