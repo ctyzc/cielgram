@@ -10,7 +10,7 @@ use gpui_kit::{
     *,
 };
 
-use super::Cielgram;
+use super::{Cielgram, motion};
 use crate::theme::{self, c};
 
 /// Значок из набора Lucide.
@@ -130,7 +130,6 @@ impl Cielgram {
                 .justify_center()
                 .rounded_full()
                 .cursor_pointer()
-                .when(on, |d| d.bg(hsla(0., 0., 1., 0.10)))
                 .hover(|s| s.bg(hsla(0., 0., 1., 0.07)))
                 .child(icon(name, 22., if on { theme::FG } else { theme::SUB }))
         };
@@ -141,13 +140,14 @@ impl Cielgram {
             .right(px(18.))
             .h(px(52.))
             .p(px(4.))
-            .flex()
-            .gap_1()
             .rounded_full()
             .bg(Hsla { a: 0.94, ..c(0x262626) })
             .border_1()
             .border_color(c(0x383838))
             .occlude()
+            .child(div().relative().size_full().flex()
+            // Пилюля под выбранным пунктом переезжает.
+            .child(motion::SlidingPill { index: if self.settings_open { 2 } else if self.contacts_open { 0 } else { 1 }, count: 3 })
             .child(item("tab-contacts", IconName::ContactRound, !self.settings_open && self.contacts_open)
                 .on_click(cx.listener(|this, _, _, cx| this.open_contacts(cx))))
             .child(item("tab-chats", IconName::MessagesSquare, !self.settings_open && !self.contacts_open).on_click(cx.listener(
@@ -163,7 +163,7 @@ impl Cielgram {
                     this.settings_open = true;
                     cx.notify();
                 },
-            )))
+            ))))
     }
 }
 
@@ -228,38 +228,71 @@ pub(super) fn note(text: &str) -> Div {
 }
 
 /// Переключатель, как в macOS.
-pub(super) fn switch(on: bool) -> Div {
-    let track = match (on, theme::out_dark()) {
-        (false, _) => 0x3a3a3c,
-        (true, true) => 0x8e8e93,
-        (true, false) => theme::out_bg(),
-    };
-    div()
-        .w(px(40.))
-        .h(px(22.))
-        .p(px(2.))
-        .flex_none()
-        .flex()
-        .rounded_full()
-        .bg(c(track))
-        .when(on, |d| d.justify_end())
-        // Светлый акцент: белая ручка на нём не видна, берём тёмную.
-        .child(div().w(px(22.)).h(px(18.)).rounded_full().bg(c(if on && !theme::out_dark() { theme::OUT_FG } else { 0xffffff })))
+pub(super) fn switch(on: bool) -> Switch {
+    Switch { on }
+}
+
+/// Ручка переезжает, дорожка перекрашивается. Строке с переключателем нужен свой `id`.
+#[derive(IntoElement)]
+pub(super) struct Switch {
+    on: bool,
+}
+
+impl RenderOnce for Switch {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let on = self.on;
+        let v = motion::value("switch", f32::from(u8::from(on)), theme::SHORT, window, cx);
+        let track = match theme::out_dark() {
+            true => 0x8e8e93,
+            false => theme::out_bg(),
+        };
+        div()
+            .relative()
+            .w(px(40.))
+            .h(px(22.))
+            .flex_none()
+            .rounded_full()
+            .bg(c(0x3a3a3c))
+            .child(div().absolute().top_0().left_0().size_full().rounded_full().bg(c(track)).opacity(v))
+            // Светлый акцент: белая ручка на нём не видна, берём тёмную.
+            .child(
+                div()
+                    .absolute()
+                    .top(px(2.))
+                    .left(px(2. + 14. * v))
+                    .w(px(22.))
+                    .h(px(18.))
+                    .rounded_full()
+                    .bg(c(if on && !theme::out_dark() { theme::OUT_FG } else { 0xffffff })),
+            )
+    }
 }
 
 /// Окно поверх затемнения. `priority` — кто кого перекрывает.
+/// Появляется само; у каждого места вызова своё появление.
+#[track_caller]
 pub(super) fn overlay(card: impl IntoElement) -> Div {
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .occlude()
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(hsla(0., 0., 0., 0.55))
-        .child(card)
+    let id = ElementId::CodeLocation(*std::panic::Location::caller());
+    let dim = motion::enter(shade(), ElementId::NamedChild(id.clone().into(), "dim".into()), theme::BOX, |el, t| el.opacity(t));
+    let card = motion::enter(div().relative().child(card), id, theme::BOX, rise);
+    overlay_base().child(dim).child(card)
+}
+
+/// Окно, чьё проявление `shown` (0..1) ведёт вызывающий: так оно может и уходить плавно.
+pub(super) fn overlay_at(card: impl IntoElement, shown: f32) -> Div {
+    overlay_base().child(shade().opacity(shown)).child(rise(div().relative().child(card), shown))
+}
+
+fn overlay_base() -> Div {
+    div().absolute().top_0().left_0().size_full().occlude().flex().items_center().justify_center()
+}
+
+fn shade() -> Div {
+    div().absolute().top_0().left_0().size_full().bg(hsla(0., 0., 0., 0.55))
+}
+
+fn rise(card: Div, t: f32) -> Div {
+    card.opacity(t).top(px((1.0 - t) * 14.0))
 }
 
 /// Листок диалога: тёмный, с тонкой обводкой; внутри карточки и капсулы.
@@ -339,8 +372,9 @@ pub(super) fn segment(id: &'static str, text: &str, on: bool) -> Stateful<Div> {
         .rounded_full()
         .text_sm()
         .cursor_pointer()
-        .when(on, |d| d.bg(c(theme::DIALOG_ACTIVE)))
-        .child(text.to_string())
+        .relative()
+        .child(motion::Highlight { on, color: theme::DIALOG_ACTIVE })
+        .child(div().relative().child(text.to_string()))
 }
 
 /// Значок программы на экранах входа.

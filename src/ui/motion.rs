@@ -1,0 +1,366 @@
+//! Движение интерфейса: длительности, смягчение и прерываемые переходы.
+//!
+//! Всё идёт от текущего значения к новой цели (можно перебить на полпути), кадры просит только
+//! пока что-то движется, а при выключенных в Windows «эффектах анимации» встаёт сразу на место.
+
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use gpui_kit::{
+    base::motion::{Presence, Transition, transition},
+    prelude::FluentBuilder as _,
+    *,
+};
+
+use crate::theme::{self, c};
+
+/// Значение, плавно идущее к `target`. Первый показ сразу на месте.
+pub(super) fn value(id: impl Into<ElementId>, target: f32, time: Duration, window: &mut Window, cx: &mut App) -> f32 {
+    transition(id.into(), target, Transition::new(time), window, cx)
+}
+
+/// Появление при первом показе: `t` от 0 к 1. Новый `id` — новое появление.
+pub(super) fn enter<E: IntoElement + 'static>(
+    el: E,
+    id: impl Into<ElementId>,
+    time: Duration,
+    apply: impl Fn(E, f32) -> E + 'static,
+) -> AnimationElement<E> {
+    el.with_animation(id, Animation::new(time).with_easing(theme::ease_out_cubic), apply)
+}
+
+/// То, что закрывают, ещё дорисовывается, пока гаснет.
+pub(super) struct Leaving<T>(Option<T>);
+
+impl<T> Default for Leaving<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T: Clone> Leaving<T> {
+    /// `now` — что открыто сейчас. Отдаёт: что рисовать, насколько оно проявлено и открыто ли ещё.
+    /// Вызывать в каждом кадре, в том числе когда закрыто.
+    pub(super) fn sample(
+        &mut self,
+        id: &'static str,
+        now: Option<T>,
+        time: Duration,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<(T, f32, bool)> {
+        let open = now.is_some();
+        if let Some(v) = now {
+            self.0 = Some(v);
+        }
+        let p = Presence::new(id, open).transition(Transition::new(time)).sample(window, cx);
+        if !p.should_render() {
+            self.0 = None;
+            return None;
+        }
+        self.0.clone().map(|v| (v, p.progress, open))
+    }
+}
+
+/// Щит поверх закрывающегося меню: пока оно гаснет, второй щелчок по пункту не проходит.
+pub(super) fn shield(closing: AnyElement) -> AnyElement {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .child(closing)
+        .child(deferred(div().absolute().top_0().left_0().size_full().occlude()).with_priority(19))
+        .into_any_element()
+}
+
+/// Подсветка выбранного варианта, проявляется и гаснет. Кладётся первым ребёнком.
+#[derive(IntoElement)]
+pub(super) struct Highlight {
+    pub on: bool,
+    pub color: u32,
+}
+
+impl RenderOnce for Highlight {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let v = value("highlight", f32::from(u8::from(self.on)), theme::SHORT, window, cx);
+        div().absolute().top_0().left_0().size_full().rounded_full().opacity(v).bg(c(self.color))
+    }
+}
+
+/// Пилюля, переезжающая между равными долями ширины (нижняя панель).
+#[derive(IntoElement)]
+pub(super) struct SlidingPill {
+    pub index: usize,
+    pub count: usize,
+}
+
+impl RenderOnce for SlidingPill {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let at = value("pill", self.index as f32, theme::WRAP, window, cx);
+        let share = 1.0 / self.count.max(1) as f32;
+        div()
+            .absolute()
+            .top_0()
+            .h_full()
+            .left(relative(at * share))
+            .w(relative(share))
+            .rounded_full()
+            .bg(hsla(0., 0., 1., 0.10))
+    }
+}
+
+/// Дальше стольких строк переезд не начинаем: чат из конца списка не летит через весь экран.
+const MAX_TRAVEL: f32 = 8.0;
+
+/// Переезд строк списка на новые места.
+#[derive(Default)]
+pub(super) struct Reorder {
+    /// Что это за список: сменились папка или поиск — переезжать нечему.
+    list: u64,
+    rows: HashMap<i64, Row>,
+}
+
+#[derive(Clone, Copy)]
+struct Row {
+    index: usize,
+    /// С какого смещения (в строках) и когда начали ехать.
+    moving: Option<(f32, Instant)>,
+}
+
+impl Row {
+    fn offset(&self, now: Instant, time: Duration) -> f32 {
+        let Some((from, at)) = self.moving else { return 0.0 };
+        let t = (now.saturating_duration_since(at).as_secs_f32() / time.as_secs_f32()).min(1.0);
+        from * (1.0 - theme::ease_out_cubic(t))
+    }
+}
+
+impl Reorder {
+    /// Смещения строк `ids` от их мест, в высотах строки.
+    pub(super) fn offsets(&mut self, list: u64, ids: &[i64], now: Instant, time: Duration) -> Vec<f32> {
+        if self.list != list {
+            self.list = list;
+            self.rows.clear();
+        }
+        let mut next = HashMap::with_capacity(ids.len());
+        let offsets = ids
+            .iter()
+            .enumerate()
+            .map(|(index, id)| {
+                let mut row = self.rows.get(id).copied().unwrap_or(Row { index, moving: None });
+                if row.index != index {
+                    let from = row.offset(now, time) + row.index as f32 - index as f32;
+                    row = Row { index, moving: Some((from.clamp(-MAX_TRAVEL, MAX_TRAVEL), now)) };
+                }
+                let offset = row.offset(now, time);
+                if offset == 0.0 {
+                    row.moving = None;
+                }
+                next.insert(*id, row);
+                offset
+            })
+            .collect();
+        self.rows = next;
+        offsets
+    }
+}
+
+/// Строки списка одной высоты на своих местах, с переездом. Поднимающиеся рисуются поверх.
+pub(super) fn moving_list(rows: Vec<(f32, AnyElement)>, height_rems: f32, backdrop: u32) -> Div {
+    let count = rows.len();
+    let mut placed: Vec<(f32, Div)> = rows
+        .into_iter()
+        .enumerate()
+        .map(|(i, (offset, row))| {
+            let at = div()
+                .absolute()
+                .left_0()
+                .w_full()
+                .top(rems((i as f32 + offset) * height_rems))
+                .h(rems(height_rems))
+                .when(offset > 0.0, |d| d.bg(c(backdrop)))
+                .child(row);
+            (offset, at)
+        })
+        .collect();
+    placed.sort_by_key(|(offset, _)| *offset > 0.0);
+    div().relative().w_full().flex_none().h(rems(count as f32 * height_rems)).children(placed.into_iter().map(|(_, d)| d))
+}
+
+/// За сколько проходится около двух третей оставшегося пути прокрутки.
+const WHEEL_TAU: f32 = 0.055;
+
+#[derive(Default)]
+struct Wheel {
+    left: Point<Pixels>,
+    last: Option<Instant>,
+    running: bool,
+}
+
+thread_local! {
+    static WHEEL: Rc<RefCell<Wheel>> = Rc::default();
+}
+
+/// Сколько пути пройти за кадр длиной `dt` секунд.
+fn wheel_step(left: f32, dt: f32) -> f32 {
+    let step = left * (1.0 - (-dt / WHEEL_TAU).exp());
+    if (left - step).abs() < 1.0 { left } else { step }
+}
+
+fn wheel_frame(window: &mut Window) {
+    window.on_next_frame(|window, cx| {
+        let step = WHEEL.with(|w| {
+            let mut w = w.borrow_mut();
+            let now = Instant::now();
+            let dt = w.last.replace(now).map_or(1.0 / 120.0, |l| now.duration_since(l).as_secs_f32().min(0.05));
+            let step = point(px(wheel_step(w.left.x.into(), dt)), px(wheel_step(w.left.y.into(), dt)));
+            w.left -= step;
+            step
+        });
+        let position = window.mouse_position();
+        window.dispatch_event(
+            PlatformInput::Scroll(ScrollEvent { position, delta: ScrollDelta::Pixels(step), ..Default::default() }),
+            cx,
+        );
+        let more = WHEEL.with(|w| {
+            let mut w = w.borrow_mut();
+            w.running = w.left != Point::default();
+            if !w.running {
+                w.last = None;
+            }
+            w.running
+        });
+        if more {
+            wheel_frame(window);
+        }
+    });
+}
+
+/// Плавная прокрутка колесом во всём окне: щелчок колеса не прыжком, а короткой доездкой.
+/// Тачпад шлёт точные смещения сам и сюда не попадает. Кладётся в корень окна.
+pub(super) fn smooth_wheel() -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        |_, _, window, _| {
+            window.on_mouse_event(|event: &ScrollEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture || cx.reduce_motion() || !matches!(event.delta, ScrollDelta::Lines(_)) {
+                    return;
+                }
+                cx.stop_propagation();
+                let delta = event.delta.pixel_delta(window.line_height());
+                let start = WHEEL.with(|w| {
+                    let mut w = w.borrow_mut();
+                    // Крутнули в другую сторону — старый путь бросаем.
+                    if f32::from(w.left.x) * f32::from(delta.x) < 0.0 {
+                        w.left.x = px(0.);
+                    }
+                    if f32::from(w.left.y) * f32::from(delta.y) < 0.0 {
+                        w.left.y = px(0.);
+                    }
+                    w.left += delta;
+                    !std::mem::replace(&mut w.running, true)
+                });
+                if start {
+                    wheel_frame(window);
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
+}
+
+/// Что сейчас движется в главном окне.
+#[derive(Default)]
+pub(super) struct State {
+    pub menu: Leaving<(i32, Point<Pixels>)>,
+    pub chat_menu: Leaving<(i64, Point<Pixels>)>,
+    pub forward: Leaving<(i64, i32)>,
+    pub chats: Reorder,
+    /// Открытый раздел боковой панели и откуда он въехал.
+    side: Option<(usize, f32)>,
+}
+
+impl State {
+    /// С какой стороны въезжает раздел боковой панели: -1 слева, 1 справа, 0 — первый показ.
+    pub(super) fn side(&mut self, now: usize) -> f32 {
+        let from = match self.side {
+            Some((was, from)) if was == now => from,
+            Some((was, _)) if now > was => 1.0,
+            Some(_) => -1.0,
+            None => 0.0,
+        };
+        self.side = Some((now, from));
+        from
+    }
+}
+
+/// Метка списка чатов: от папки и поиска.
+pub(super) fn list_key(folder: usize, search: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    (folder, search).hash(&mut h);
+    h.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    // Не `super::*`: вместе с ним приедет макрос `test` из gpui.
+    use super::{MAX_TRAVEL, Reorder, wheel_step};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_row_that_moves_up_starts_from_its_old_place_and_arrives() {
+        let time = Duration::from_millis(200);
+        let t0 = Instant::now();
+        let mut r = Reorder::default();
+        assert_eq!(r.offsets(1, &[1, 2, 3], t0, time), [0.0, 0.0, 0.0]);
+        assert_eq!(r.offsets(1, &[3, 1, 2], t0, time), [2.0, -1.0, -1.0]);
+        assert_eq!(r.offsets(1, &[3, 1, 2], t0 + time, time), [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn an_interrupted_move_continues_from_where_it_is() {
+        let time = Duration::from_millis(200);
+        let t0 = Instant::now();
+        let mut r = Reorder::default();
+        r.offsets(1, &[1, 2], t0, time);
+        r.offsets(1, &[2, 1], t0, time);
+        let half = t0 + time / 2;
+        let on_the_way = r.offsets(1, &[2, 1], half, time)[0];
+        assert!(on_the_way > 0.0 && on_the_way < 1.0);
+        let back = r.offsets(1, &[1, 2], half, time);
+        assert!((back[1] - (on_the_way - 1.0)).abs() < 1e-5, "{back:?}");
+    }
+
+    #[test]
+    fn another_list_does_not_animate_and_long_jumps_are_short() {
+        let time = Duration::from_millis(200);
+        let t0 = Instant::now();
+        let mut r = Reorder::default();
+        r.offsets(1, &[1, 2], t0, time);
+        assert_eq!(r.offsets(2, &[2, 1], t0, time), [0.0, 0.0]);
+        let ids: Vec<i64> = (0..40).collect();
+        r.offsets(3, &ids, t0, time);
+        let mut moved = ids.clone();
+        moved.rotate_right(1);
+        assert_eq!(r.offsets(3, &moved, t0, time)[0], MAX_TRAVEL);
+    }
+
+    #[test]
+    fn the_wheel_covers_the_whole_way() {
+        let (mut left, mut done) = (-120.0f32, 0.0f32);
+        for _ in 0..60 {
+            let step = wheel_step(left, 1.0 / 60.0);
+            left -= step;
+            done += step;
+        }
+        assert_eq!(left, 0.0);
+        assert!((done + 120.0).abs() < 0.01);
+    }
+}

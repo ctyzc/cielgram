@@ -1,0 +1,169 @@
+//! Замер кадров в демо: `CIEL_DEMO=1 CIEL_MOTION_BENCH=файл`.
+//! Окно само открывает чаты, меню и окна и прокручивает списки (мышь не трогается),
+//! пишет в файл время подготовки кадров и закрывается.
+
+use std::{
+    path::PathBuf,
+    sync::{
+        Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use gpui_kit::*;
+
+use super::Cielgram;
+
+static RENDERS: AtomicU32 = AtomicU32::new(0);
+static STARTED: Mutex<Option<Instant>> = Mutex::new(None);
+static FRAMES: Mutex<Option<Vec<f32>>> = Mutex::new(None);
+
+fn target() -> Option<PathBuf> {
+    std::env::var_os("CIEL_DEMO").and_then(|_| std::env::var_os("CIEL_MOTION_BENCH")).map(PathBuf::from)
+}
+
+/// Начало построения кадра.
+pub(super) fn frame_start() {
+    RENDERS.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut s) = STARTED.lock() {
+        *s = Some(Instant::now());
+    }
+}
+
+/// Последний элемент окна: к его отрисовке кадр собран, размещён и нарисован.
+pub(super) fn frame_end() -> Option<AnyElement> {
+    target()?;
+    Some(
+        deferred(canvas(
+            |_, _, _| {},
+            |_, _, _, _| {
+                let Some(at) = STARTED.lock().ok().and_then(|mut s| s.take()) else { return };
+                if let Ok(mut f) = FRAMES.lock()
+                    && let Some(f) = f.as_mut()
+                {
+                    f.push(at.elapsed().as_secs_f32() * 1000.0);
+                }
+            },
+        ))
+        .with_priority(1000)
+        .into_any_element(),
+    )
+}
+
+/// Пока идёт замер, окно перерисовывается каждый кадр: меряем полную перерисовку.
+fn drive(view: WeakEntity<Cielgram>, gaps: std::rc::Rc<std::cell::RefCell<(Option<Instant>, Vec<f32>)>>, window: &mut Window) {
+    window.on_next_frame(move |window, cx| {
+        if FRAMES.lock().map_or(true, |f| f.is_none()) {
+            return;
+        }
+        let now = Instant::now();
+        let mut g = gaps.borrow_mut();
+        if let Some(last) = g.0.replace(now) {
+            g.1.push(now.duration_since(last).as_secs_f32() * 1000.0);
+        }
+        drop(g);
+        view.update(cx, |_, cx| cx.notify()).ok();
+        drive(view, gaps, window);
+    });
+}
+
+fn summary(name: &str, v: &mut [f32]) -> String {
+    v.sort_by(f32::total_cmp);
+    let at = |p: f32| v.get(((v.len().saturating_sub(1)) as f32 * p) as usize).copied().unwrap_or(0.0);
+    let mean = v.iter().sum::<f32>() / v.len().max(1) as f32;
+    format!("{name}: n={} mean={mean:.2} median={:.2} p95={:.2} p99={:.2} max={:.2} ms\n", v.len(), at(0.5), at(0.95), at(0.99), at(1.0))
+}
+
+fn wheel(window: &mut Window, cx: &mut App, x: f32, y: f32, lines: f32) {
+    window.dispatch_event(
+        PlatformInput::Scroll(ScrollEvent {
+            position: point(px(x), px(y)),
+            delta: ScrollDelta::Lines(point(0., lines)),
+            ..Default::default()
+        }),
+        cx,
+    );
+}
+
+fn step(this: &mut Cielgram, n: usize, window: &mut Window, cx: &mut Context<Cielgram>) {
+    let chat = |this: &Cielgram, i: usize| this.chats.get(i).map(|c| c.id);
+    let last_msg = this.shown.borrow().last().map(|m| m.id);
+    let at = point(px(700.), px(300.));
+    match n {
+        0 | 2 => {
+            if let Some(id) = chat(this, 0) {
+                this.open_chat(id, window, cx);
+            }
+        }
+        1 => {
+            if let Some(id) = chat(this, 1) {
+                this.open_chat(id, window, cx);
+            }
+        }
+        3 => {
+            if let Some(id) = last_msg {
+                this.open_menu(id, at, cx);
+            }
+        }
+        4 => this.close_menu(cx),
+        5 => this.chat_menu = chat(this, 0).map(|id| (id, at)),
+        6 => this.chat_menu = None,
+        7 => this.open_filters(cx),
+        8 => this.filters.open = false,
+        9 => this.forwarding = chat(this, 0).zip(last_msg),
+        10 => this.forwarding = None,
+        11 => this.settings_open = true,
+        12 => this.open_contacts(cx),
+        13 => {
+            this.contacts_open = false;
+            this.settings_open = false;
+        }
+        14 => this.info_open = true,
+        15 => this.info_open = false,
+        // Последний чат переезжает наверх, как при новом сообщении.
+        16 | 17 => this.chats.rotate_right(1),
+        18 => (0..6).for_each(|_| wheel(window, cx, 700., 350., 1.)),
+        19 => (0..6).for_each(|_| wheel(window, cx, 700., 350., -1.)),
+        20 => wheel(window, cx, 150., 350., -3.),
+        _ => wheel(window, cx, 150., 350., 3.),
+    }
+    cx.notify();
+}
+
+const STEPS: usize = 22;
+
+pub(super) fn start(window: &mut Window, cx: &mut Context<Cielgram>) {
+    let Some(out) = target() else { return };
+    cx.spawn_in(window, async move |this, cx| {
+        let pause = |ms| cx.background_executor().timer(Duration::from_millis(ms));
+        pause(2000).await;
+        let gaps = std::rc::Rc::new(std::cell::RefCell::new((None, Vec::new())));
+        if let Ok(mut f) = FRAMES.lock() {
+            *f = Some(Vec::new());
+        }
+        let (view, g) = (this.clone(), gaps.clone());
+        if this.update_in(cx, |_, window, _| drive(view, g, window)).is_err() {
+            return;
+        }
+        for _round in 0..2 {
+            for n in 0..STEPS {
+                if this.update_in(cx, |this, window, cx| step(this, n, window, cx)).is_err() {
+                    return;
+                }
+                cx.background_executor().timer(Duration::from_millis(450)).await;
+            }
+        }
+        let mut frames = FRAMES.lock().ok().and_then(|mut f| f.take()).unwrap_or_default();
+        // Покой: ничего не происходит, перерисовок почти не должно быть.
+        cx.background_executor().timer(Duration::from_millis(1500)).await;
+        let before = RENDERS.load(Ordering::Relaxed);
+        cx.background_executor().timer(Duration::from_millis(3000)).await;
+        let idle = RENDERS.load(Ordering::Relaxed) - before;
+        let mut gaps = std::mem::take(&mut gaps.borrow_mut().1);
+        let report = summary("frame work", &mut frames) + &summary("frame interval", &mut gaps) + &format!("idle renders in 3 s: {idle}\n");
+        let _ = std::fs::write(out, report);
+        this.update(cx, |_, cx| cx.quit()).ok();
+    })
+    .detach();
+}

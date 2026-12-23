@@ -94,6 +94,7 @@ impl Groups {
 }
 
 /// Окно по центру поверх затемнения.
+#[track_caller]
 fn modal(card: Div) -> AnyElement {
     deferred(mac::overlay(card)).with_priority(8).into_any_element()
 }

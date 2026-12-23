@@ -67,12 +67,13 @@ pub const R_BOX: f32 = 16.0;
 pub const R_PANEL: f32 = 20.0;
 pub const R_BUTTON: f32 = 17.0;
 
-// Длительности: старые значения Telegram → отложенные «плавные» из прошлого треда.
-pub const SLIDE: Duration = Duration::from_millis(340); // slideDuration
-pub const BOX: Duration = Duration::from_millis(300); // boxDuration
-pub const WRAP: Duration = Duration::from_millis(240); // slideWrapDuration
-pub const FADE: Duration = Duration::from_millis(280); // fadeWrapDuration, emojiPan*
-pub const SHORT: Duration = Duration::from_millis(220); // universalDuration
+// Длительности: по Telegram для macOS — быстро и мягко.
+pub const SLIDE: Duration = Duration::from_millis(240); // смена экрана, профиль
+pub const BOX: Duration = Duration::from_millis(200); // окна поверх
+pub const WRAP: Duration = Duration::from_millis(220); // переезд строк, пилюля нижней панели
+pub const FADE: Duration = Duration::from_millis(180); // смена чата и боковой панели
+pub const SHORT: Duration = Duration::from_millis(160); // переключатели, вкладки
+pub const MENU: Duration = Duration::from_millis(130); // меню
 
 /// Плавное замедление к концу (anim::easeOutCubic в Telegram).
 pub fn ease_out_cubic(t: f32) -> f32 {
