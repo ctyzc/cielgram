@@ -28,6 +28,8 @@ pub struct Person {
     pub avatar: Option<PathBuf>,
     /// Это свои истории.
     pub me: bool,
+    /// Убраны из ряда: лежат в архиве.
+    pub hidden: bool,
     /// По какую историю включительно просмотрено.
     pub read: i32,
     /// От старых к новым.
@@ -52,7 +54,7 @@ pub fn arrange(people: &mut Vec<Person>, now: i64) {
         p.stories.sort_by_key(|s| s.id);
     }
     people.retain(|p| !p.stories.is_empty());
-    people.sort_by_key(|p| (!p.me, !p.unseen(), std::cmp::Reverse(p.stories.last().map_or(0, |s| s.date))));
+    people.sort_by_key(|p| (p.hidden, !p.me, !p.unseen(), std::cmp::Reverse(p.stories.last().map_or(0, |s| s.date))));
 }
 
 /// Соседняя история: внутри человека, дальше — у следующего или предыдущего. `None`: дальше некуда.
@@ -63,7 +65,8 @@ pub fn step(people: &[Person], (peer, id): (i64, i32), by: isize) -> Option<(i64
     if let Some(s) = index.checked_add_signed(by).and_then(|i| person.stories.get(i)) {
         return Some((peer, s.id));
     }
-    let next = at.checked_add_signed(by).and_then(|i| people.get(i))?;
+    // Из ряда в архив и обратно не переходим.
+    let next = at.checked_add_signed(by).and_then(|i| people.get(i)).filter(|p| p.hidden == person.hidden)?;
     let id = if by > 0 { next.start()? } else { next.stories.last()?.id };
     Some((next.id, id))
 }
@@ -71,7 +74,7 @@ pub fn step(people: &[Person], (peer, id): (i64, i32), by: isize) -> Option<(i64
 /// Первая история соседнего человека.
 pub fn step_person(people: &[Person], peer: i64, by: isize) -> Option<(i64, i32)> {
     let at = people.iter().position(|p| p.id == peer)?;
-    let next = at.checked_add_signed(by).and_then(|i| people.get(i))?;
+    let next = at.checked_add_signed(by).and_then(|i| people.get(i)).filter(|p| p.hidden == people[at].hidden)?;
     Some((next.id, next.start()?))
 }
 
@@ -98,7 +101,14 @@ pub enum Request {
     Seen { peer: i64, id: i32 },
     React { peer: i64, id: i32, emoji: Option<String> },
     Reply { peer: i64, id: i32, text: String },
-    Hide { peer: i64 },
+    /// Убрать человека из ряда или вернуть.
+    Hide { peer: i64, hidden: bool },
+    /// Опубликованные в профиле, старше истории `before` (0 — с самых новых).
+    Posted { peer: i64, before: i32 },
+    /// Маленькие картинки для профиля. Ничего не отмечает.
+    Thumbs { peer: i64, ids: Vec<i32> },
+    /// Историю из профиля показали на экране.
+    Viewed { peer: i64, id: i32 },
 }
 
 #[derive(Debug)]
@@ -116,6 +126,9 @@ pub enum Reply {
     /// Ответ или реакция не ушли.
     Error(String),
     Sent { peer: i64 },
+    /// Страница историй из профиля, от новых к старым. `total` — сколько их всего.
+    Posted { peer: i64, before: i32, total: i32, stories: Vec<Story> },
+    Thumb { peer: i64, id: i32, path: PathBuf },
 }
 
 #[cfg(test)]
@@ -146,6 +159,16 @@ mod tests {
         assert_eq!(step(&list, (1, 1), -1), None);
         assert_eq!(step_person(&list, 1, 1), Some((2, 3)));
         assert_eq!(step_person(&list, 2, -1), Some((1, 2)));
+    }
+
+    #[test]
+    fn hidden_people_are_a_separate_round() {
+        let mut list = vec![person(1, 0, &[1]), person(2, 0, &[3]), person(3, 0, &[5])];
+        list[2].hidden = true;
+        arrange(&mut list, 100);
+        assert_eq!(list.iter().map(|p| p.id).collect::<Vec<_>>(), [2, 1, 3]);
+        assert_eq!(step(&list, (1, 1), 1), None);
+        assert_eq!(step_person(&list, 3, -1), None);
     }
 
     #[test]

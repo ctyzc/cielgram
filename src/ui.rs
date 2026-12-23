@@ -968,7 +968,7 @@ impl Cielgram {
                     ch.archived = archived.unwrap_or(ch.archived);
                     ch.unread_mark = unread_mark.unwrap_or(ch.unread_mark);
                 }
-                if self.folder == ARCHIVE && !self.chats.iter().any(|c| c.archived) {
+                if self.folder == ARCHIVE && !self.chats.iter().any(|c| c.archived) && !self.stories.any_hidden() {
                     self.folder = 0;
                 }
             }
@@ -2479,7 +2479,7 @@ impl Cielgram {
         let archived = self.chats.iter().any(|c| c.archived);
         let in_settings = self.settings_open;
         // Ряд историй только над всеми чатами: не в папке и не в поиске.
-        let plain_list = !in_settings && !self.contacts_open && self.folder == 0 && q.is_empty();
+        let plain_list = !in_settings && !self.contacts_open && (self.folder == 0 || self.folder == ARCHIVE) && q.is_empty();
         let story_row = if plain_list { self.story_row(cx) } else { None };
         let story_stack = if story_row.is_some() { self.story_stack(cx) } else { None };
         let header = div()
@@ -2554,7 +2554,7 @@ impl Cielgram {
         });
         // Архив — отдельная строка над списком; внутри архива она ведёт назад.
         let inside = self.folder == ARCHIVE;
-        let archive = (inside || (archived && self.folder == 0)).then(|| {
+        let archive = (inside || ((archived || self.stories.any_hidden()) && self.folder == 0)).then(|| {
             div()
                 .id("archive-row")
                 .flex_none()
@@ -2901,6 +2901,7 @@ impl Cielgram {
             if open { menu } else { motion::shield(menu) }
         });
         if !self.info_open {
+            self.stories.profile_closed();
             self.groups.panel_closed();
             self.manage.panel_closed();
         }
