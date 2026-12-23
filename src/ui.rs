@@ -324,7 +324,7 @@ impl Cielgram {
                     cx.notify();
                 } else if this.voice.is_some() {
                     this.cancel_voice(cx);
-                } else {
+                } else if !this.close_top_layer(cx) {
                     this.close_profile_on_esc(cx);
                 }
             }
@@ -1498,6 +1498,20 @@ impl Cielgram {
         )
         .with_priority(20)
         .into_any_element()
+    }
+
+    /// Esc: закрывает одно меню или окно поверх чата. Формы с набранным так не закрываются.
+    fn close_top_layer(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.forwarding.take().is_some() || std::mem::take(&mut self.filters.open) || self.chat_menu.take().is_some() {
+        } else if self.menu.is_some() {
+            self.close_menu(cx);
+        } else if self.export.covering() {
+            self.close_export(cx);
+        } else if !self.polls.close_top() {
+            return false;
+        }
+        cx.notify();
+        true
     }
 
     /// Профиль закрывается, только если поверх него ничего нет.
@@ -3448,6 +3462,8 @@ fn bubble(
     let Some(visual) = visual else {
         return row.child(stack(
             shell
+                // В узком окне длинный текст переносится, а не уезжает за край.
+                .min_w_0()
                 .max_w(px(520.))
                 .px_3()
                 .py(px(6.))

@@ -1822,6 +1822,8 @@ pub fn demo() -> Handle {
             // Сколько стикеров отправлено в демо: для номеров сообщений.
             let mut sent = 0;
             let mut forum_sent = 0;
+            // Каждое набранное в демо сообщение — новое, а не повтор первого.
+            let mut typed = 1000;
             while let Some(cmd) = cmd_rx.recv().await {
                 if with_bots && bots::demo(&cmd, &ev_tx, &mut bot_sent).await {
                     continue;
@@ -2108,8 +2110,9 @@ pub fn demo() -> Handle {
                         let _ = ev_tx.send(ready).await;
                     }
                     Cmd::Send { chat, text, .. } => {
+                        typed += 1;
                         let _ = ev_tx
-                            .send(Event::New(Msg { id: 1000, chat_id: chat, outgoing: true, sender: String::new(), text, date: now, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, markup: None }))
+                            .send(Event::New(Msg { id: typed - 1, chat_id: chat, outgoing: true, sender: String::new(), text, date: now, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, markup: None }))
                             .await;
                     }
                     _ => {}

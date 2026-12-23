@@ -107,6 +107,8 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             display_id: aside.as_ref().map(|d| d.id()),
+            // Уже этого карточки опросов, фото и кнопки ботов обрезаются по краю.
+            window_min_size: Some(size(px(800.), px(480.))),
             focus: aside.is_none(),
             titlebar: Some(TitlebarOptions {
                 title: Some("ciel".into()),
