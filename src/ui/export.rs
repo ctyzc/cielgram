@@ -9,7 +9,7 @@ use gpui_kit::{
     *,
 };
 
-use super::{Cielgram, mac, open_path};
+use super::{Cielgram, mac, open_path, motion};
 use crate::{
     export::{Now, Options, Reply, Request, Stat, parse_day},
     lang::tr,
@@ -19,6 +19,7 @@ use crate::{
 
 const LIMITS: [Option<u64>; 4] = [Some(10 << 20), Some(50 << 20), Some(200 << 20), None];
 
+#[derive(Clone)]
 struct Form {
     /// `None`: ещё проверяем, можно ли выгружать.
     allowed: Option<bool>,
@@ -35,6 +36,7 @@ struct Form {
     folder: PathBuf,
 }
 
+#[derive(Clone)]
 enum State {
     Setup(Form),
     Running(Stat),
@@ -43,7 +45,8 @@ enum State {
     Failed(String),
 }
 
-struct Job {
+#[derive(Clone)]
+pub(super) struct Job {
     chat: i64,
     title: String,
     state: State,
@@ -355,9 +358,16 @@ impl Cielgram {
             .child(mac::primary("export-start", tr("Экспортировать", "Export")).on_click(cx.listener(|this, _, _, cx| this.start_export(cx))))
     }
 
-    pub(super) fn export_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let job = self.export.job.as_ref()?;
-        if !job.shown {
+    pub(super) fn export_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        // Лист гаснет по последнему виду; капсула с ходом выгрузки — отдельно.
+        let now = self.export.job.clone().filter(|j| j.shown);
+        let sheet = self.motion.export.sample("export-sheet", now, theme::BOX, window, cx);
+        let sheet = sheet.map(|(job, shown, open)| motion::layer(self.export_sheet(&job, shown, cx), open));
+        self.export_pill(cx).into_iter().chain(sheet).collect()
+    }
+
+    fn export_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let job = self.export.job.as_ref().filter(|j| !j.shown)?;
             let State::Running(stat) = &job.state else { return None };
             let text = tf!("Экспорт: {}", "Export: {}", stat.messages);
             let pill = mac::capsule()
@@ -374,8 +384,10 @@ impl Cielgram {
                         cx.notify();
                     }
                 }));
-            return Some(deferred(div().absolute().top(px(68.)).right(px(16.)).child(pill)).with_priority(5).into_any_element());
-        }
+        Some(deferred(div().absolute().top(px(68.)).right(px(16.)).child(pill)).with_priority(5).into_any_element())
+    }
+
+    fn export_sheet(&self, job: &Job, shown: f32, cx: &mut Context<Self>) -> AnyElement {
         let close = mac::icon_button("export-close", IconName::Close).on_click(cx.listener(|this, _, _, cx| this.close_export(cx)));
         let mut card = mac::sheet(400.)
             .child(mac::sheet_header(tr("Экспорт чата", "Export chat"), close))
@@ -415,6 +427,6 @@ impl Cielgram {
         card = card.when_some(self.export.error.clone(), |d, e| d.child(div().text_sm().text_color(c(theme::RED)).child(e)));
         // Лист выше окна не помещается целиком: прокручиваем.
         let card = div().id("export-scroll").max_h_full().overflow_y_scroll().py_2().child(card);
-        Some(deferred(mac::overlay(card)).with_priority(8).into_any_element())
+        deferred(mac::overlay_at(card, shown)).with_priority(8).into_any_element()
     }
 }

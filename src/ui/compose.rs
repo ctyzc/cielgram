@@ -334,8 +334,9 @@ impl Cielgram {
     }
 
     /// Окно «Ссылка для выделенного».
-    pub(super) fn link_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.composer.link.as_ref()?;
+    pub(super) fn link_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let now = self.composer.link.as_ref().map(|_| ());
+        let (_, shown, open) = self.motion.link.sample("link-dialog", now, theme::BOX, window, cx)?;
         let card = mac::sheet(360.)
             .child(mac::sheet_header(
                 tr("Ссылка", "Link"),
@@ -343,16 +344,15 @@ impl Cielgram {
             ))
             .child(mac::field(&self.composer.url))
             .child(mac::primary("link-apply", tr("Добавить ссылку", "Add link")).on_click(cx.listener(|this, _, window, cx| this.apply_link(window, cx))));
-        Some(
-            deferred(
-                mac::overlay(card).capture_action(cx.listener(|this, _: &input::Escape, window, cx| {
+        let view = deferred(
+                mac::overlay_at(card, shown).capture_action(cx.listener(|this, _: &input::Escape, window, cx| {
                     this.close_link(window, cx);
                     cx.stop_propagation();
                 })),
             )
             .with_priority(20)
-            .into_any_element(),
-        )
+            .into_any_element();
+        Some(motion::layer(view, open))
     }
 }
 

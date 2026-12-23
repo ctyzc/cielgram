@@ -433,12 +433,14 @@ impl Cielgram {
     }
 
     /// Окно бота или подтверждение ссылки.
-    pub(super) fn bot_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn bot_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let now = self.bots.dialog.clone();
+        let (dialog, shown, open) = self.motion.bot_dialog.sample("bot-dialog", now, theme::BOX, window, cx)?;
         let close = |this: &mut Self, cx: &mut Context<Self>| {
             this.bots.dialog = None;
             cx.notify();
         };
-        let sheet = match self.bots.dialog.clone()? {
+        let sheet = match dialog {
             Dialog::Alert(text) => mac::sheet(340.)
                 .child(div().id("bot-alert-text").max_h(px(320.)).overflow_y_scroll().child(text))
                 .child(mac::primary("bot-ok", "OK").on_click(cx.listener(move |this, _, _, cx| close(this, cx)))),
@@ -457,6 +459,6 @@ impl Cielgram {
                     .child(mac::link("bot-cancel", tr("Отмена", "Cancel")).on_click(cx.listener(move |this, _, _, cx| close(this, cx))))
             }
         };
-        Some(mac::overlay(sheet).into_any_element())
+        Some(motion::layer(mac::overlay_at(sheet, shown).into_any_element(), open))
     }
 }

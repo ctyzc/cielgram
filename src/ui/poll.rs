@@ -35,7 +35,8 @@ pub(super) struct Local {
     sending: HashSet<(i64, i32)>,
 }
 
-struct Form {
+#[derive(Clone)]
+pub(super) struct Form {
     chat: i64,
     channel: bool,
     question: Entity<InputState>,
@@ -47,7 +48,8 @@ struct Form {
 }
 
 /// Кто за что голосовал.
-struct Voters {
+#[derive(Clone)]
+pub(super) struct Voters {
     chat: i64,
     id: i32,
     poll: Poll,
@@ -279,9 +281,8 @@ pub(super) fn card(m: &Msg, p: &Poll, st: &MediaState, weak: &WeakEntity<Cielgra
 }
 
 /// Окно по центру поверх затемнения.
-#[track_caller]
-fn modal(card: Div) -> AnyElement {
-    deferred(mac::overlay(card)).with_priority(8).into_any_element()
+fn modal(card: Div, shown: f32) -> AnyElement {
+    deferred(mac::overlay_at(card, shown)).with_priority(8).into_any_element()
 }
 
 /// Строка с переключателем.
@@ -553,7 +554,7 @@ impl Cielgram {
     }
 
     /// Всё, что опросы рисуют поверх окна.
-    pub(super) fn poll_layers(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn poll_layers(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         // Чат сменили — окно и меню к нему не относятся.
         if self.polls.form.as_ref().is_some_and(|f| Some(f.chat) != self.selected) {
             self.polls.form = None;
@@ -563,19 +564,27 @@ impl Cielgram {
         }
         let mut out = Vec::new();
         out.extend(self.attach_view(cx));
-        out.extend(self.poll_form_view(cx));
-        out.extend(self.voters_view(cx));
-        out.extend(self.stop_view(cx));
+        let now = self.polls.form.clone();
+        if let Some((form, shown, open)) = self.motion.poll_form.sample("poll-form", now, theme::BOX, window, cx) {
+            out.push(motion::layer(self.poll_form_view(&form, shown, cx), open));
+        }
+        let now = self.polls.voters.clone();
+        if let Some((voters, shown, open)) = self.motion.poll_voters.sample("poll-voters", now, theme::BOX, window, cx) {
+            out.push(motion::layer(self.voters_view(&voters, shown, cx), open));
+        }
+        let now = self.polls.stop.filter(|s| Some(s.0) == self.selected);
+        if let Some((stop, shown, open)) = self.motion.poll_stop.sample("poll-stop", now, theme::BOX, window, cx) {
+            out.push(motion::layer(self.stop_view(stop, shown, cx), open));
+        }
         out
     }
 
-    fn stop_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (chat, id) = self.polls.stop.filter(|s| Some(s.0) == self.selected)?;
+    fn stop_view(&self, (chat, id): (i64, i32), shown: f32, cx: &mut Context<Self>) -> AnyElement {
         let close = mac::icon_button("stop-close", IconName::X).on_click(cx.listener(|this, _, _, cx| {
             this.polls.stop = None;
             cx.notify();
         }));
-        Some(modal(
+        modal(
             mac::sheet(340.)
                 .child(mac::sheet_header(tr("Остановить опрос?", "Stop the poll?"), close))
                 .child(div().text_sm().text_color(c(theme::DIALOG_TEXT)).child(tr(
@@ -586,8 +595,7 @@ impl Cielgram {
                     this.polls.stop = None;
                     this.poll_send(Request::Stop { chat, id });
                     cx.notify();
-                }))),
-        ))
+                }))), shown)
     }
 
     fn attach_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -652,8 +660,7 @@ impl Cielgram {
         )
     }
 
-    fn poll_form_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let form = self.polls.form.as_ref()?;
+    fn poll_form_view(&self, form: &Form, shown: f32, cx: &mut Context<Self>) -> AnyElement {
         let d = &form.draft;
         let mut options = div().flex().flex_col().gap_1();
         let last = form.options.len().saturating_sub(1);
@@ -739,7 +746,7 @@ impl Cielgram {
             cx.notify();
         }));
         let title = if d.quiz { tr("Новая викторина", "New quiz") } else { tr("Новый опрос", "New poll") };
-        Some(modal(
+        modal(
             mac::sheet(400.)
                 .child(mac::sheet_header(title, close))
                 .child(body)
@@ -747,12 +754,10 @@ impl Cielgram {
                 .child(
                     mac::primary("poll-create", if form.busy { tr("Отправка…", "Sending…") } else { tr("Создать", "Create") })
                         .on_click(cx.listener(|this, _, _, cx| this.submit_poll(cx))),
-                ),
-        ))
+                ), shown)
     }
 
-    fn voters_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let v = self.polls.voters.as_ref()?;
+    fn voters_view(&self, v: &Voters, shown: f32, cx: &mut Context<Self>) -> AnyElement {
         let hide = crate::privacy::on();
         let mut list = div().id("poll-voters").max_h(px(440.)).overflow_y_scroll().flex().flex_col().gap_2();
         match &v.votes {
@@ -782,12 +787,11 @@ impl Cielgram {
             this.polls.voters = None;
             cx.notify();
         }));
-        Some(modal(
+        modal(
             mac::sheet(380.)
                 .child(mac::sheet_header(tr("Кто голосовал", "Votes"), close))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(v.poll.question.clone()))
-                .child(list),
-        ))
+                .child(list), shown)
     }
 }
 

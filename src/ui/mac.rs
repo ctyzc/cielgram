@@ -275,6 +275,7 @@ impl RenderOnce for Switch {
 
 /// Окно поверх затемнения. `priority` — кто кого перекрывает.
 /// Появляется само; у каждого места вызова своё появление.
+#[allow(dead_code)] // окна, которым плавный уход не нужен
 #[track_caller]
 pub(super) fn overlay(card: impl IntoElement) -> Div {
     let id = ElementId::CodeLocation(*std::panic::Location::caller());

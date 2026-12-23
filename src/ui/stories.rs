@@ -670,7 +670,7 @@ impl Cielgram {
                         cx.notify();
                     }))
                     .child(
-                        anchored().position(pos).snap_to_window().child(
+                        anchored().position(pos).snap_to_window().child(motion::enter(
                             div()
                                 .id("story-hide")
                                 .px_3()
@@ -688,7 +688,10 @@ impl Cielgram {
                                     this.hide_stories(id, !hidden, window, cx);
                                 }))
                                 .child(text),
-                        ),
+                            "story-menu",
+                            theme::MENU,
+                            |el, t| el.opacity(t),
+                        )),
                     ),
             )
             .with_priority(10)

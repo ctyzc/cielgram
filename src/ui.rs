@@ -2205,7 +2205,7 @@ impl Cielgram {
                 .child(item("m-copy", tr("Копировать текст", "Copy text"), false, cx, Box::new(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                 })));
-            return deferred(anchored().position(pos).snap_to_window_with_margin(px(8.)).child(div().occlude().child(only)))
+            return deferred(anchored().position(pos).snap_to_window_with_margin(px(8.)).child(div().occlude().opacity(shown).child(only)))
                 .with_priority(10)
                 .into_any_element();
         }
@@ -3002,17 +3002,17 @@ impl Cielgram {
         }
         let account_confirm = self.account_confirm(window, cx);
         let me_confirm = self.me_confirm(window, cx);
-        let export = self.export_view(cx);
+        let export = self.export_view(window, cx);
         let filters = self.filters_view(window, cx);
-        let polls = self.poll_layers(cx);
+        let polls = self.poll_layers(window, cx);
         let scheduled = self.schedule_layers(window, cx);
         let chat_menu = self.motion.chat_menu.sample("chat-menu", self.chat_menu, theme::MENU, window, cx).map(|((chat, pos), shown, open)| {
             let menu = self.chat_menu_view(chat, pos, shown, cx);
             motion::layer(menu, open)
         });
-        let bot_dialog = self.bot_dialog(cx);
-        let link = self.link_dialog(cx);
-        let cleanup = self.cleanup_dialog(cx);
+        let bot_dialog = self.bot_dialog(window, cx);
+        let link = self.link_dialog(window, cx);
+        let cleanup = self.cleanup_dialog(window, cx);
         let story_menu = self.story_menu(cx);
         let forward = self.motion.forward.sample("forward", self.forwarding, theme::BOX, window, cx).map(|((from, id), shown, open)| {
             let view = self.forward_view(from, id, shown, cx);

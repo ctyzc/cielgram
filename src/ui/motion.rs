@@ -360,6 +360,13 @@ pub(super) struct State {
     pub filters: Leaving<()>,
     pub group_form: Leaving<super::groups::Form>,
     pub group_confirm: Leaving<super::groups::Confirm>,
+    pub bot_dialog: Leaving<super::bots::Dialog>,
+    pub cleanup: Leaving<super::cleanup::Confirm>,
+    pub link: Leaving<()>,
+    pub export: Leaving<super::export::Job>,
+    pub poll_form: Leaving<super::poll::Form>,
+    pub poll_voters: Leaving<super::poll::Voters>,
+    pub poll_stop: Leaving<(i64, i32)>,
     pub chats: Reorder,
     /// Открытый раздел боковой панели и откуда он въехал.
     side: Option<(usize, f32)>,

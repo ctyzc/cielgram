@@ -3,7 +3,7 @@
 
 use gpui_kit::{assets::IconName, prelude::FluentBuilder as _, *};
 
-use super::{Cielgram, mac};
+use super::{Cielgram, mac, motion};
 use crate::{
     lang::tr,
     model::{Chat, ChatKind, Cmd},
@@ -186,8 +186,9 @@ impl Cielgram {
         cx.notify();
     }
 
-    pub(super) fn cleanup_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let ask = self.confirm_cleanup.as_ref()?;
+    pub(super) fn cleanup_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let now = self.confirm_cleanup.clone();
+        let (ask, shown, open) = self.motion.cleanup.sample("cleanup", now, theme::BOX, window, cx)?;
         let ch = self.chats.iter().find(|c| c.id == ask.chat)?;
         let name = crate::privacy::chat_name(crate::privacy::on(), ch);
         let close = |this: &mut Self, cx: &mut Context<Self>| {
@@ -248,7 +249,7 @@ impl Cielgram {
                     .child(button)
                     .on_click(cx.listener(|this, _, _, cx| this.do_cleanup(cx))),
             );
-        Some(deferred(mac::overlay(card)).with_priority(21).into_any_element())
+        Some(motion::layer(deferred(mac::overlay_at(card, shown)).with_priority(21).into_any_element(), open))
     }
 
     /// Esc: сначала вопрос об удалении, потом само выделение.
