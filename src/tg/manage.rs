@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::Context as _;
 use grammers_client::{Client, tl};
-use grammers_session::types::{PeerKind, PeerRef};
+use grammers_session::types::{PeerAuth, PeerId, PeerKind, PeerRef};
 
 use super::{Refs, Tx, groups};
 use crate::{
@@ -26,6 +26,8 @@ fn refresh(request: &Request) -> Vec<Request> {
         R::AnswerJoin { .. } => vec![R::JoinRequests, R::Load],
         R::SetAdmin { .. } => vec![R::Admins],
         R::Restrict { .. } | R::Ban { .. } | R::Unban { .. } => vec![R::Restrictions],
+        // Удались эти два — перечитывать прежний чат уже незачем, поэтому только после отказа.
+        R::Upgrade | R::Delete => vec![R::Load],
         R::Load | R::Links | R::JoinRequests | R::Admins | R::Restrictions => Vec::new(),
     }
 }
@@ -40,7 +42,21 @@ pub(super) async fn run(client: Client, tx: Tx, refs: Refs, chat: i64, request: 
         return false;
     };
     let mut changed = false;
-    let reads = if request.reads() {
+    let reads = if matches!(request, Request::Upgrade | Request::Delete) {
+        let reads = refresh(&request);
+        let done = match request {
+            Request::Upgrade => upgrade(&client, &refs, peer).await.map(Reply::Upgraded),
+            _ => delete(&client, peer).await.map(|()| Reply::Deleted),
+        };
+        match done {
+            Ok(reply) => {
+                send(reply).await;
+                return true;
+            }
+            Err(e) => send(Reply::Failed(explain(&e.to_string()))).await,
+        }
+        reads
+    } else if request.reads() {
         vec![request]
     } else {
         let reads = refresh(&request);
@@ -67,6 +83,8 @@ pub(super) async fn run(client: Client, tx: Tx, refs: Refs, chat: i64, request: 
 
 fn explain(error: &str) -> String {
     let known = [
+        ("CHANNEL_TOO_LARGE", tr("такую большую группу или канал удаляет только поддержка Telegram", "a chat this large can only be deleted by Telegram support")),
+        ("CHAT_ID_INVALID", tr("эта группа уже преобразована или удалена", "this group is already upgraded or deleted")),
         ("USERNAME_OCCUPIED", tr("это имя уже занято", "this username is taken")),
         ("USERNAME_INVALID", tr("такое имя не подходит", "this username is invalid")),
         ("USERNAME_PURCHASE_AVAILABLE", tr("это имя можно только купить на Fragment", "this username can only be bought on Fragment")),
@@ -511,6 +529,40 @@ async fn edit_banned(client: &Client, peer: PeerRef, user: i64, rights: tl::type
     Ok(())
 }
 
+/// Супергруппа, в которую превратилась обычная группа.
+async fn upgrade(client: &Client, refs: &Refs, peer: PeerRef) -> anyhow::Result<Chat> {
+    let updates = client.invoke(&tl::functions::messages::MigrateChat { chat_id: chat_id(peer)? }).await?;
+    let chats = match updates {
+        tl::enums::Updates::Updates(u) => u.chats,
+        tl::enums::Updates::Combined(u) => u.chats,
+        _ => Vec::new(),
+    };
+    // В ответе есть и прежняя группа: нужна именно новая.
+    let new = chats.into_iter().find_map(|c| match c {
+        tl::enums::Chat::Channel(c) => Some((c.id, c.access_hash?, c.title)),
+        _ => None,
+    });
+    let (bare, hash, title) = new.context(tr("группа преобразована, но Telegram не прислал новую: она появится в списке чуть позже", "upgraded, but Telegram did not return the new group: it will appear in the list shortly"))?;
+    let found = PeerRef { id: PeerId::channel(bare).context(tr("чат не найден", "chat not found"))?, auth: PeerAuth::from_hash(hash) };
+    let id = found.id.bot_api_dialog_id_unchecked();
+    if let Ok(mut r) = refs.lock() {
+        r.insert(id, found);
+    }
+    Ok(groups::new_chat(id, title, false))
+}
+
+async fn delete(client: &Client, peer: PeerRef) -> anyhow::Result<()> {
+    if is_channel(peer) {
+        client.invoke(&tl::functions::channels::DeleteChannel { channel: peer.into() }).await?;
+        return Ok(());
+    }
+    client.invoke(&tl::functions::messages::DeleteChat { chat_id: chat_id(peer)? }).await?;
+    // Переписка может остаться в списке; группы уже нет, так что неудача здесь не важна.
+    let history = tl::functions::messages::DeleteHistory { just_clear: false, revoke: false, peer: peer.into(), max_id: 0, min_date: None, max_date: None };
+    let _ = client.invoke(&history).await;
+    Ok(())
+}
+
 async fn change(client: &Client, peer: PeerRef, request: Request) -> anyhow::Result<()> {
     match request {
         Request::SetInfo { title, about } => {
@@ -648,6 +700,8 @@ async fn change(client: &Client, peer: PeerRef, request: Request) -> anyhow::Res
             let tabs = full(client, peer).await?.forum_tabs;
             client.invoke(&tl::functions::channels::ToggleForum { channel: peer.into(), enabled: on, tabs, sidebar: false }).await?;
         }
+        // Их выполняют `upgrade` и `delete`.
+        Request::Upgrade | Request::Delete => {}
         Request::Load | Request::Links | Request::JoinRequests | Request::Admins | Request::Restrictions => {}
     }
     Ok(())
@@ -725,10 +779,30 @@ impl Demo {
     }
 
     pub fn handle(&mut self, chat: i64, request: Request) -> Vec<Reply> {
+        if matches!(request, Request::Delete) {
+            self.rooms.remove(&chat);
+            self.chats.retain(|c| c.id != chat);
+            return vec![Reply::Deleted];
+        }
         let found = self.chats.iter().find(|c| c.id == chat);
         let channel = found.is_some_and(|c| c.kind == ChatKind::Channel);
         let title = found.map_or_else(|| "Демо".to_string(), |c| c.name.clone());
-        let room = self.rooms.entry(chat).or_insert_with(|| demo_room(chat, channel, title));
+        let room = self.rooms.entry(chat).or_insert_with(|| {
+            let mut room = demo_room(chat, channel, title);
+            // CIEL_DEMO_BASIC=1: вторая группа обычная, её можно преобразовать.
+            if chat == 2 && std::env::var_os("CIEL_DEMO_BASIC").is_some() {
+                room.info.kind = Kind::Basic;
+            }
+            room
+        });
+        if matches!(request, Request::Upgrade) && room.info.kind == Kind::Basic {
+            let Some(mut room) = self.rooms.remove(&chat) else { return Vec::new() };
+            room.info.kind = Kind::Supergroup;
+            let new = groups::new_chat(2000 + chat, room.info.title.clone(), false);
+            self.rooms.insert(new.id, room);
+            self.chats.push(new.clone());
+            return vec![Reply::Upgraded(new)];
+        }
         if request.reads() {
             return vec![answer(room, request)];
         }
@@ -836,6 +910,8 @@ fn apply(room: &mut Room, request: Request) -> Result<(), &'static str> {
         Request::Unban { user } => room.restricted.retain(|r| r.person.id != user),
         Request::SetReactions(chosen) => room.info.reactions = chosen,
         Request::SetTopics(on) => room.info.forum = on,
+        Request::Upgrade => return Err("CHAT_ID_INVALID"),
+        Request::Delete => {}
         Request::Load | Request::Links | Request::JoinRequests | Request::Admins | Request::Restrictions => {}
     }
     Ok(())
@@ -896,6 +972,20 @@ mod tests {
         let Reply::Links(links) = &replies[1] else { panic!() };
         assert!(links.iter().any(|l| l.permanent && !l.revoked));
         assert!(links.iter().any(|l| l.permanent && l.revoked));
+    }
+
+    #[test]
+    fn upgrading_moves_the_group_to_a_new_chat() {
+        let mut demo = demo();
+        demo.handle(2, Request::Load);
+        demo.rooms.get_mut(&2).unwrap().info.kind = Kind::Basic;
+        let replies = demo.handle(2, Request::Upgrade);
+        let [Reply::Upgraded(new)] = &replies[..] else { panic!() };
+        assert!(new.id != 2);
+        assert!(matches!(&demo.handle(new.id, Request::Load)[0], Reply::Info(i) if i.kind == Kind::Supergroup));
+        // Супергруппу второй раз не преобразовать: отказ и прежние сведения.
+        assert!(matches!(&demo.handle(new.id, Request::Upgrade)[..], [Reply::Failed(_), Reply::Info(_)]));
+        assert!(matches!(&demo.handle(new.id, Request::Delete)[..], [Reply::Deleted]));
     }
 
     #[test]

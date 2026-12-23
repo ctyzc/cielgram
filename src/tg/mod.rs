@@ -1137,6 +1137,12 @@ async fn send_dialogs(
             grammers_client::peer::Peer::Channel(_) => ChatKind::Channel,
             _ => ChatKind::Group,
         };
+        // Преобразованная в супергруппу обычная группа остаётся в ответе Telegram пустой оболочкой.
+        if matches!(d.peer(), grammers_client::peer::Peer::Group(g)
+            if matches!(&g.raw, grammers_client::tl::enums::Chat::Chat(c) if c.migrated_to.is_some()))
+        {
+            continue;
+        }
         if let Ok(mut n) = NAMES.lock() {
             n.insert(id, name_of(d.peer()));
         }
@@ -1225,7 +1231,7 @@ async fn archived_dialogs(client: &Client, refs: &Refs, have: &[Chat]) -> anyhow
     let mut forums = HashSet::new();
     for g in groups {
         match g {
-            tl::enums::Chat::Chat(c) => {
+            tl::enums::Chat::Chat(c) if c.migrated_to.is_none() => {
                 let pid = PeerId::chat_unchecked(c.id);
                 peers.insert(pid.bot_api_dialog_id_unchecked(), (pid, c.title, ChatKind::Group, String::new(), 0));
             }

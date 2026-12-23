@@ -280,6 +280,10 @@ pub enum Request {
     Unban { user: i64 },
     SetReactions(Reactions),
     SetTopics(bool),
+    /// Обычную группу сделать супергруппой. Назад дороги нет.
+    Upgrade,
+    /// Удалить группу или канал у всех. Только владелец.
+    Delete,
 }
 
 impl Request {
@@ -304,6 +308,9 @@ pub enum Reply {
     Restrictions { list: Vec<Restricted>, others: Vec<Person> },
     /// Изменение принято.
     Done,
+    /// Группа стала супергруппой: это уже другой чат.
+    Upgraded(crate::model::Chat),
+    Deleted,
     Failed(String),
 }
 

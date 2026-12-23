@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use gpui_kit::{
     assets::IconName,
-    component::input::{Input, InputState},
+    component::input::{Input, InputEvent, InputState},
     prelude::FluentBuilder as _,
     *,
 };
@@ -16,7 +16,7 @@ use crate::{
     manage::{
         self, Admin, Info, Link, LinkForm, Reactions, Reply, Request, Restricted, Section, admin, allow,
     },
-    model::{ChatKind, Cmd},
+    model::{Chat, ChatKind, Cmd},
     privacy,
     theme::{self, c},
 };
@@ -37,6 +37,7 @@ pub(super) enum Page {
     Banned,
     Reactions,
     Pick(Pick),
+    Delete,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -71,6 +72,8 @@ struct Screen {
     admins: Option<(Vec<Admin>, Vec<Person>)>,
     restricted: Option<(Vec<Restricted>, Vec<Person>)>,
     draft: Draft,
+    /// Куда перейти, когда группа станет супергруппой.
+    then: Option<Page>,
 }
 
 #[derive(Clone)]
@@ -92,12 +95,14 @@ pub(super) struct ManageUi {
     username: Entity<InputState>,
     link_title: Entity<InputState>,
     rank: Entity<InputState>,
+    /// Название, набранное перед удалением.
+    typed: Entity<InputState>,
 }
 
 impl ManageUi {
     pub fn new(window: &mut Window, cx: &mut Context<Cielgram>) -> Self {
         let mut input = |ru, en| cx.new(|cx| InputState::new(window, cx).placeholder(tr(ru, en)));
-        Self {
+        let this = Self {
             info: HashMap::new(),
             asked: HashSet::new(),
             screen: None,
@@ -108,7 +113,11 @@ impl ManageUi {
             username: input("имя_ссылки", "link_name"),
             link_title: input("Название ссылки (видно только админам)", "Link name (admins only)"),
             rank: input("Подпись, например «модератор»", "Title, for example “moderator”"),
-        }
+            typed: input("Название", "Name"),
+        };
+        // Кнопка удаления загорается по мере набора.
+        cx.subscribe_in(&this.typed, window, |_, _, _: &InputEvent, _, cx| cx.notify()).detach();
+        this
     }
 
     pub fn open(&self, chat: i64) -> bool {
@@ -216,6 +225,7 @@ impl Cielgram {
             admins: None,
             restricted: None,
             draft: Draft::default(),
+            then: None,
         });
         self.manage_send(Request::Load);
         self.manage_fill(window, cx);
@@ -267,6 +277,7 @@ impl Cielgram {
                 draft.perms = old.map_or(info.perms, |r| r.allowed);
             }
             Page::Reactions => draft.reactions = info.reactions.clone(),
+            Page::Delete => texts.push((&self.manage.typed, String::new())),
             _ => {}
         }
         for (input, text) in texts {
@@ -318,7 +329,42 @@ impl Cielgram {
         false
     }
 
+    /// Группа стала супергруппой: в списке и на экране вместо прежней — новая.
+    fn manage_upgraded(&mut self, old: i64, new: Chat, window: &mut Window, cx: &mut Context<Self>) {
+        let id = new.id;
+        self.manage.info.remove(&old);
+        let screen = self.manage.screen.as_mut().filter(|s| s.chat == old);
+        let (here, then) = (screen.is_some() && self.info_open && self.selected == Some(old), screen.and_then(|s| s.then.take()));
+        self.chats.retain(|c| c.id != old && c.id != id);
+        self.chats.insert(0, new);
+        // Ушли в другой чат, пока ждали ответа: туда не возвращаем.
+        if self.selected != Some(old) {
+            return;
+        }
+        self.open_chat(id, window, cx);
+        if here {
+            self.info_open = true;
+            let _ = self.tg.cmds.send(Cmd::Info { chat: id });
+            self.manage.asked.insert(id);
+            self.manage_open(id, window, cx);
+            if let Some(page) = then {
+                self.manage_go(page, window, cx);
+            }
+        }
+    }
+
     pub(super) fn manage_event(&mut self, chat: i64, reply: Reply, window: &mut Window, cx: &mut Context<Self>) {
+        let reply = match reply {
+            Reply::Upgraded(new) => return self.manage_upgraded(chat, new, window, cx),
+            Reply::Deleted => {
+                self.manage.info.remove(&chat);
+                if self.manage.open(chat) {
+                    (self.manage.screen, self.manage.confirm) = (None, None);
+                }
+                return self.chat_gone(chat, cx);
+            }
+            reply => reply,
+        };
         if let Reply::Info(info) = &reply {
             if let Some(found) = self.chats.iter_mut().find(|c| c.id == chat) {
                 found.name = info.title.clone();
@@ -341,6 +387,8 @@ impl Cielgram {
                     | (Reply::Links(_), Some(Page::Link(_)))
             );
         match reply {
+            // Разобраны выше.
+            Reply::Upgraded(_) | Reply::Deleted => {}
             Reply::Info(info) => {
                 // Права забрали, пока экран был открыт.
                 if !info.mine.manages() {
@@ -428,6 +476,8 @@ impl Cielgram {
             (Page::Banned, _) => tr("Чёрный список", "Banned users"),
             (Page::Reactions, _) => tr("Реакции", "Reactions"),
             (Page::Pick(_), _) => tr("Выберите участника", "Pick a member"),
+            (Page::Delete, Some(Kind::Channel)) => tr("Удалить канал", "Delete channel"),
+            (Page::Delete, _) => tr("Удалить группу", "Delete group"),
         };
         let mut content = Vec::new();
         if let Some(error) = error {
@@ -468,6 +518,7 @@ impl Cielgram {
             Page::Exception(user) => self.manage_exception(*user, info, content, cx),
             Page::Reactions => self.manage_reactions(info, content, cx),
             Page::Pick(purpose) => self.manage_pick(*purpose, content, cx),
+            Page::Delete => self.manage_delete(info, content, cx),
         }
     }
 
@@ -571,11 +622,85 @@ impl Cielgram {
             .into_any_element());
         }
         if info.kind == Kind::Basic && info.mine.owner {
-            content.push(mac::note(tr(
-                "Публичная ссылка, медленный режим, исключения и чёрный список есть только у супергрупп.",
-                "Public links, slow mode, exceptions and the ban list exist only in supergroups.",
-            )).into_any_element());
+            self.manage_locked(content, cx);
         }
+        if info.mine.owner {
+            let text = if channel { tr("Удалить канал", "Delete channel") } else { tr("Удалить группу", "Delete group") };
+            content.push(
+                mac::card(vec![entry("manage-delete", text, String::new())
+                    .text_color(c(theme::RED))
+                    .on_click(cx.listener(|this, _, window, cx| this.manage_go(Page::Delete, window, cx)))
+                    .into_any_element()])
+                .into_any_element(),
+            );
+        }
+    }
+
+    /// То, что есть только у супергрупп: по нажатию предлагает преобразовать и ведёт дальше.
+    fn manage_locked(&mut self, content: &mut Vec<AnyElement>, cx: &mut Context<Self>) {
+        content.push(mac::section_title(tr("Только в супергруппе", "Supergroups only")).into_any_element());
+        let rows = [
+            ("upgrade-type", tr("Публичная ссылка", "Public link"), Some(Page::Type)),
+            ("upgrade-slow", tr("Медленный режим", "Slow mode"), Some(Page::Permissions)),
+            ("upgrade-except", tr("Исключения", "Exceptions"), Some(Page::Exceptions)),
+            ("upgrade-banned", tr("Чёрный список", "Banned users"), Some(Page::Banned)),
+            ("upgrade-now", tr("Преобразовать в супергруппу", "Upgrade to a supergroup"), None),
+        ]
+        .into_iter()
+        .map(|(id, text, page)| {
+            entry(id, text, String::new())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let name = this.manage_name();
+                    if let Some(screen) = &mut this.manage.screen {
+                        screen.then = page.clone();
+                    }
+                    let question = tf!("«{name}»: преобразовать в супергруппу? Отменить это нельзя. Прошлые сообщения останутся в Telegram, но здесь лента новой группы начнётся заново.", "“{name}”: upgrade to a supergroup? This cannot be undone. Old messages stay in Telegram, but here the new group starts with an empty feed.");
+                    this.manage_ask(question, tr("Преобразовать", "Upgrade"), Request::Upgrade);
+                    cx.notify();
+                }))
+                .into_any_element()
+        })
+        .collect();
+        content.push(mac::card(rows).into_any_element());
+    }
+
+    /// Удаление у всех: кнопка загорается, только когда набрано название.
+    fn manage_delete(&mut self, info: &Info, content: &mut Vec<AnyElement>, cx: &mut Context<Self>) {
+        if !info.mine.owner {
+            return;
+        }
+        let name = self.manage_name();
+        let warning = if info.kind == Kind::Channel {
+            tf!("Канал «{name}» и все его публикации будут удалены у всех подписчиков. Вернуть его будет нельзя.", "The channel “{name}” and all its posts will be deleted for every subscriber. This cannot be undone.")
+        } else {
+            tf!("Группа «{name}» и вся переписка будут удалены у всех участников. Вернуть её будет нельзя.", "The group “{name}” and its history will be deleted for every member. This cannot be undone.")
+        };
+        content.push(div().flex_none().px_3().text_sm().child(warning).into_any_element());
+        content.push(mac::note(&tf!("Чтобы подтвердить, введите название: {name}", "To confirm, type the name: {name}")).into_any_element());
+        content.push(mac::field(&self.manage.typed).into_any_element());
+        let ready = !name.is_empty() && self.manage.typed.read(cx).value().trim() == name.trim();
+        content.push(
+            div()
+                .id("delete-yes")
+                .h(px(40.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(c(theme::RED))
+                .text_color(c(0xffffff))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(tr("Удалить навсегда", "Delete forever"))
+                .when(!ready, |d| d.opacity(0.35))
+                .when(ready, |d| {
+                    d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                        this.manage_send(Request::Delete);
+                        cx.notify();
+                    }))
+                })
+                .into_any_element(),
+        );
     }
 
     fn manage_photo(&mut self, cx: &mut Context<Self>) {
@@ -1208,6 +1333,7 @@ impl Cielgram {
             "exceptions" => Page::Exceptions,
             "banned" => Page::Banned,
             "reactions" => Page::Reactions,
+            "delete" => Page::Delete,
             "profile" => {
                 self.manage.screen = None;
                 return;
