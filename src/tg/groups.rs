@@ -33,6 +33,19 @@ fn remember(user: tl::enums::User) -> Option<(Person, bool)> {
     Some((Person { id: u.id, name }, u.is_self))
 }
 
+/// Фото всех контактов, а не только тех, с кем есть переписка.
+fn want_photos(client: &Client, tx: &Tx, users: &[tl::enums::User]) {
+    let Some(mut avatars) = super::DATA.get().map(|d| super::Avatars::new(d)) else { return };
+    for raw in users {
+        let tl::enums::User::User(u) = raw else { continue };
+        if u.is_self || !matches!(u.photo, Some(tl::enums::UserProfilePhoto::Photo(_))) {
+            continue;
+        }
+        let user = grammers_client::peer::User::from_raw(client, raw.clone());
+        avatars.want(client, tx, u.id, &grammers_client::peer::Peer::User(user));
+    }
+}
+
 fn person(id: i64) -> anyhow::Result<PeerRef> {
     people().get(&id).copied().context(tr("человек не найден, откройте список ещё раз", "person not found, open the list again"))
 }
@@ -48,7 +61,7 @@ pub(super) async fn run(client: Client, tx: Tx, refs: Refs, request: Request) ->
     };
     // Список чатов перечитывают только после того, что его меняет.
     let changes = matches!(request, Request::Create { .. } | Request::Leave { .. });
-    match handle(&client, &refs, request).await {
+    match handle(&client, &tx, &refs, request).await {
         Ok(reply) => {
             let _ = tx.send(Event::Group(reply)).await;
             changes
@@ -75,12 +88,13 @@ fn explain(error: &str) -> String {
     known.iter().find(|(code, _)| error.contains(code)).map_or_else(|| error.to_string(), |(_, text)| text.to_string())
 }
 
-async fn handle(client: &Client, refs: &Refs, request: Request) -> anyhow::Result<Reply> {
+async fn handle(client: &Client, tx: &Tx, refs: &Refs, request: Request) -> anyhow::Result<Reply> {
     let peer = |chat: i64| refs.lock().ok().and_then(|r| r.get(&chat).copied()).context(tr("чат не найден", "chat not found"));
     Ok(match request {
         Request::Contacts => {
             let found = client.invoke(&tl::functions::contacts::GetContacts { hash: 0 }).await?;
             let tl::enums::contacts::Contacts::Contacts(found) = found else { return Ok(Reply::Contacts(Vec::new())) };
+            want_photos(client, tx, &found.users);
             let mut list: Vec<Person> = found.users.into_iter().filter_map(remember).filter(|(_, me)| !me).map(|(p, _)| p).collect();
             list.sort_by_key(|p| p.name.to_lowercase());
             Reply::Contacts(list)

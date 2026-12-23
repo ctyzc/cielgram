@@ -26,12 +26,16 @@ use crate::model::{ChatInfo, MediaInfo, MediaKind, Chat, ChatKind, Cmd, Event, F
 pub struct Handle {
     pub cmds: mpsc::UnboundedSender<Cmd>,
     pub events: async_channel::Receiver<Event>,
+    /// Список с прошлого запуска: окно показывает его с первого же кадра.
+    pub cached: Vec<Event>,
 }
 
 /// Запускает поток Telegram. `api_id`/`api_hash` берутся из TG_ID/TG_HASH.
 pub fn spawn(data_dir: PathBuf) -> Handle {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (ev_tx, ev_rx) = async_channel::unbounded();
+    // Читаем сразу, в потоке окна: иначе первые кадры пустые.
+    let cached = cached_events(&data_dir);
     std::thread::Builder::new()
         .name("tg".into())
         .spawn(move || {
@@ -47,7 +51,7 @@ pub fn spawn(data_dir: PathBuf) -> Handle {
             });
         })
         .expect("tg thread");
-    Handle { cmds: cmd_tx, events: ev_rx }
+    Handle { cmds: cmd_tx, events: ev_rx, cached }
 }
 
 type Tx = async_channel::Sender<Event>;
@@ -451,6 +455,23 @@ fn save_json<T: serde::Serialize>(path: &std::path::Path, v: &T) {
     }
 }
 
+/// Что показать до ответа Telegram: список чатов, папки и аватарки прошлого запуска.
+fn cached_events(dir: &std::path::Path) -> Vec<Event> {
+    let chats = load_json::<Vec<Chat>>(&dir.join("chats.json")).unwrap_or_default();
+    // Без файла входа впереди экран входа, а не чаты.
+    if chats.is_empty() || !dir.join("cielgram.session").exists() {
+        return Vec::new();
+    }
+    let mut out = vec![Event::Phase(Phase::Ready { me: String::new() })];
+    out.extend(chats.iter().filter_map(|ch| {
+        let path = dir.join("avatars").join(format!("{}.jpg", ch.id));
+        path.exists().then_some(Event::Avatar { chat: ch.id, path })
+    }));
+    out.push(Event::Chats(chats));
+    out.extend(load_json::<Vec<Folder>>(&dir.join("folders.json")).map(Event::Folders));
+    out
+}
+
 fn load_json<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Option<T> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
@@ -591,6 +612,7 @@ async fn run(
     let mut avatars = Avatars::new(&dir);
     send_dialogs(&client, &tx, &refs, &mut avatars).await?;
     if let Ok(f) = load_folders(&client).await {
+        save_json(&dir.join("folders.json"), &f);
         let _ = tx.send(Event::Folders(f)).await;
     }
 
@@ -1851,5 +1873,26 @@ pub fn demo() -> Handle {
             }
         });
     });
-    Handle { cmds: cmd_tx, events: ev_rx }
+    Handle { cmds: cmd_tx, events: ev_rx, cached: Vec::new() }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn the_last_list_is_ready_before_telegram_answers() {
+        let dir = std::env::temp_dir().join(format!("ciel-cache-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("avatars")).unwrap();
+        let chat = Chat { id: 5, name: "Анна".into(), last_text: String::new(), last_date: 1, unread: 0, kind: ChatKind::Contact, read_outbox: 0, username: String::new(), pinned: false, muted: false, archived: false, unread_mark: false, forum: false, top: 0 };
+        save_json(&dir.join("chats.json"), &vec![chat]);
+        save_json(&dir.join("folders.json"), &vec![Folder { id: 2, title: "Личные".into(), ..Default::default() }]);
+        std::fs::write(dir.join("avatars/5.jpg"), b"x").unwrap();
+        // Без файла входа впереди экран входа.
+        assert!(cached_events(&dir).is_empty());
+        std::fs::write(dir.join("cielgram.session"), b"x").unwrap();
+        let events = cached_events(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(matches!(&events[..], [Event::Phase(Phase::Ready { .. }), Event::Avatar { chat: 5, .. }, Event::Chats(c), Event::Folders(f)] if c.len() == 1 && f.len() == 1));
+    }
 }

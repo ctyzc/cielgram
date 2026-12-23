@@ -13,8 +13,9 @@ async-channel = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
-rodio = { version = "0.23", default-features = false, features = ["playback", "recording", "mp3", "mp4", "flac", "vorbis", "wav"] }
+rodio = { version = "0.23", default-features = false, features = ["playback", "mp3", "mp4", "flac", "vorbis", "wav"] }
 opus-pure = "0.2"
+cpal = "0.18"
 velato = { version = "0.13", default-features = false }
 vello_cpu = { version = "0.5", default-features = false, features = ["std", "u8_pipeline"] }
 flate2 = "1"
@@ -22,6 +23,7 @@ ureq = { version = "3", features = ["socks-proxy"] }
 sha2 = "0.11"
 image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg"] }
 qrcode = { version = "0.15.0", default-features = false }
+phonenumber = "0.3.10"
 
 [dependencies.windows]
 version = "0.62"

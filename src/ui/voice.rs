@@ -1,6 +1,6 @@
 //! Голосовое в строке ввода: запись, отмена, отправка.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::{assets::IconName, *};
 
@@ -16,7 +16,12 @@ pub(super) struct Recording {
     /// Тема форума, в которой начали запись.
     pub topic: Option<i32>,
     recorder: Recorder,
+    /// Кнопка микрофона ещё зажата: с какого момента.
+    pub held: Option<Instant>,
 }
+
+/// Отпустили раньше — это щелчок, запись идёт дальше; позже — отправляем.
+const HOLD: Duration = Duration::from_millis(500);
 
 /// Голосовое, которое не ушло: ждёт повтора или удаления.
 pub(super) struct Unsent {
@@ -32,7 +37,7 @@ impl Cielgram {
         self.emoji_open = false;
         // В демо-режиме настоящий микрофон не открывается никогда.
         let recorder = Recorder::start(std::env::var_os("CIEL_DEMO").is_some());
-        self.voice = Some(Recording { chat, topic: self.topic_root(), recorder });
+        self.voice = Some(Recording { chat, topic: self.topic_root(), recorder, held: Some(Instant::now()) });
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(100)).await;
@@ -60,6 +65,14 @@ impl Cielgram {
     pub(super) fn cancel_voice(&mut self, cx: &mut Context<Self>) {
         self.voice = None;
         cx.notify();
+    }
+
+    /// Отпустили кнопку мыши после нажатия на микрофон.
+    fn release_voice(&mut self, cx: &mut Context<Self>) {
+        let held = self.voice.as_mut().and_then(|r| r.held.take());
+        if held.is_some_and(|since| since.elapsed() >= HOLD) {
+            self.send_voice(cx);
+        }
     }
 
     fn send_voice(&mut self, cx: &mut Context<Self>) {
@@ -98,7 +111,20 @@ impl Cielgram {
             .flex()
             .items_center()
             .gap_2()
-            .child(mac::round_button("voice-cancel", IconName::Trash, false).on_click(cx.listener(|this, _, _, cx| this.cancel_voice(cx))))
+            // Отпустить зажатую кнопку можно где угодно: внутри строки или мимо неё.
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.release_voice(cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.release_voice(cx)))
+            .child(
+                mac::round_button("voice-cancel", IconName::Trash, false)
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel_voice(cx)))
+                    // Зажали микрофон и отпустили на корзине: запись не нужна.
+                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                        if this.voice.as_ref().is_some_and(|r| r.held.is_some()) {
+                            cx.stop_propagation();
+                            this.cancel_voice(cx);
+                        }
+                    })),
+            )
             .child(
                 mac::capsule()
                     .flex_1()
