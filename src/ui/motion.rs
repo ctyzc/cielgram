@@ -381,6 +381,7 @@ pub(super) struct State {
     pub group_form: Leaving<super::groups::Form>,
     pub group_confirm: Leaving<super::groups::Confirm>,
     pub bot_dialog: Leaving<super::bots::Dialog>,
+    pub proxy_offer: Leaving<crate::mtproxy::Server>,
     pub cleanup: Leaving<super::cleanup::Confirm>,
     pub link: Leaving<()>,
     pub export: Leaving<super::export::Job>,

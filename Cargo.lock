@@ -1012,14 +1012,19 @@ dependencies = [
 name = "cielgram"
 version = "0.1.0"
 dependencies = [
+ "aes",
  "anyhow",
  "async-channel",
  "cpal",
+ "ctr",
  "flate2",
+ "getrandom 0.3.4",
  "gpui-kit",
  "grammers-client",
+ "grammers-mtproto",
  "grammers-mtsender",
  "grammers-session",
+ "hmac",
  "image",
  "mime_guess",
  "opus-pure",

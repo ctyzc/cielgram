@@ -700,7 +700,20 @@ async fn run(
     let session = Arc::new(SqliteSession::open(dir.join("cielgram.session")).await?);
     // Прокси берётся из настроек при запуске. Мимо него не ходим, даже если он не отвечает.
     let mut params = ConnectionParams::default();
-    params.proxy_url = Some(crate::settings::proxy()).filter(|p| !p.is_empty());
+    let proxy = crate::settings::proxy();
+    if crate::mtproxy::is_link(&proxy) {
+        // MTProxy: grammers ходит к переходнику на этом компьютере, а тот — к прокси.
+        let server = crate::mtproxy::parse(&proxy).map_err(|e| anyhow::anyhow!(e))?;
+        use grammers_session::Session as _;
+        let known = Arc::clone(&session);
+        let dc_of: crate::mtproxy::Lookup = Arc::new(move |ip| {
+            (1..=5).find(|id| known.dc_option(*id).ok().flatten().is_some_and(|d| ip == std::net::IpAddr::V4(*d.ipv4.ip()) || ip == std::net::IpAddr::V6(*d.ipv6.ip()))).map(|id| id as i16)
+        });
+        params.proxy_url = Some(crate::mtproxy::start(server, dc_of).await?);
+        params.transport = Box::new(|| Box::new(grammers_mtproto::transport::Intermediate::new()));
+    } else {
+        params.proxy_url = Some(proxy).filter(|p| !p.is_empty());
+    }
     let SenderPool { runner, updates, handle } = SenderPool::with_configuration(Arc::clone(&session), api_id, params);
     let mut updates = updates;
     let client = Client::new(handle.clone());

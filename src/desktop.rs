@@ -3,7 +3,11 @@
 
 use std::{future::Future, path::PathBuf};
 
-use gpui_kit::{App, PathPromptOptions};
+use gpui_kit::{App, Global, PathPromptOptions};
+
+/// Нажали ссылку на прокси: окно программы спросит, подключать ли его.
+pub struct ProxyOffer(pub crate::mtproxy::Server);
+impl Global for ProxyOffer {}
 
 /// Идёт демо без аккаунта.
 pub fn demo() -> bool {
@@ -16,9 +20,14 @@ pub fn pick(cx: &App, options: PathPromptOptions) -> impl Future<Output = Option
     async move { asked?.await.ok()?.ok()? }
 }
 
-/// Ссылка в браузере.
-pub fn open_url(cx: &App, url: &str) {
-    if !demo() {
+/// Ссылка в браузере. Ссылка на MTProxy браузеру не отдаётся: предлагаем подключить здесь.
+pub fn open_url(cx: &mut App, url: &str) {
+    if crate::mtproxy::is_link(url) {
+        match crate::mtproxy::parse(url) {
+            Ok(server) => cx.set_global(ProxyOffer(server)),
+            Err(e) => eprintln!("{e}"),
+        }
+    } else if !demo() {
         cx.open_url(url);
     }
 }

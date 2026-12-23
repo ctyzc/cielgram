@@ -246,7 +246,7 @@ impl Cielgram {
             7 => self.custom_cards(cx),
             _ => {
                 let mut list = vec![
-                    mac::section_title("SOCKS5").into_any_element(),
+                    mac::section_title("SOCKS5 · MTProxy").into_any_element(),
                     mac::card(vec![
                         div().px_3().py_2().child(Input::new(&self.proxy_input).appearance(false).bordered(false)).into_any_element(),
                         mac::row()
@@ -266,7 +266,7 @@ impl Cielgram {
                             .into_any_element(),
                     ])
                     .into_any_element(),
-                    mac::note(tr("Пусто — без прокси. Пароль хранится на этом компьютере без шифрования.", "Empty means no proxy. The password is stored on this computer unencrypted.")).into_any_element(),
+                    mac::note(tr("SOCKS5: адрес:порт или имя:пароль@адрес:порт. MTProxy: вставьте ссылку tg://proxy или t.me/proxy. Пусто — без прокси. Пароль и секрет хранятся на этом компьютере без шифрования. Через MTProxy работает только Telegram: курсы валют и обновления не проверяются.", "SOCKS5: host:port or user:password@host:port. MTProxy: paste a tg://proxy or t.me/proxy link. Empty means no proxy. The password and secret are stored on this computer unencrypted. Only Telegram works through MTProxy: exchange rates and updates are not checked.")).into_any_element(),
                 ];
                 if let Some(note) = self.proxy_note.clone() {
                     list.push(mac::note(&note).into_any_element());

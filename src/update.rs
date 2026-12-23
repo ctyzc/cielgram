@@ -93,6 +93,10 @@ fn agent(src: &Source) -> Result<ureq::Agent> {
         .timeout_global(Some(Duration::from_secs(15 * 60)))
         .user_agent("cielgram");
     let proxy = crate::settings::proxy();
+    // MTProxy пропускает только Telegram, а мимо прокси не ходим.
+    if crate::mtproxy::is_link(&proxy) {
+        anyhow::bail!(tr("через MTProxy доступен только Telegram", "only Telegram is reachable through MTProxy"));
+    }
     if !proxy.is_empty() {
         // `socks5h`: имя GitHub узнаёт прокси, а не этот компьютер.
         let proxy = proxy.replacen("socks5://", "socks5h://", 1);

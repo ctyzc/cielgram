@@ -72,6 +72,10 @@ fn read(body: &str, now: i64) -> Result<Rate> {
 pub fn fetch(from: &str, to: &str, now: i64) -> Result<Rate> {
     let mut config = ureq::Agent::config_builder().https_only(true).timeout_global(Some(Duration::from_secs(20))).user_agent("cielgram");
     let proxy = crate::settings::proxy();
+    // MTProxy пропускает только Telegram, а мимо прокси не ходим.
+    if crate::mtproxy::is_link(&proxy) {
+        anyhow::bail!(crate::lang::tr("через MTProxy доступен только Telegram", "only Telegram is reachable through MTProxy"));
+    }
     if !proxy.is_empty() {
         let proxy = proxy.replacen("socks5://", "socks5h://", 1);
         config = config.proxy(Some(ureq::Proxy::new(&proxy)?));

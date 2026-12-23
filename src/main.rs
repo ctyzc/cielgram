@@ -24,6 +24,7 @@ mod translate;
 mod kept;
 mod manage;
 mod migrated;
+mod mtproxy;
 mod markup;
 mod model;
 mod outgoing;

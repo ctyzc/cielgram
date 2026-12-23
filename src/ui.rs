@@ -22,6 +22,7 @@ mod manage;
 mod motion;
 mod perf;
 mod photo_viewer;
+mod proxy;
 mod poll;
 mod rows;
 mod profile;
@@ -139,6 +140,8 @@ pub struct Cielgram {
     staged: Vec<PathBuf>,
     proxy_input: Entity<InputState>,
     proxy_note: Option<String>,
+    /// Прокси из нажатой ссылки, ждёт согласия.
+    proxy_offer: Option<crate::mtproxy::Server>,
     info_open: bool,
     contacts_open: bool,
     contacts_search: Entity<InputState>,
@@ -290,7 +293,7 @@ impl Cielgram {
         let key_hash = cx.new(|cx| InputState::new(window, cx).placeholder(tr("api_hash, длинная строка", "api_hash, a long string")));
         let forward_search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Кому переслать", "Forward to")));
         cx.subscribe_in(&forward_search, window, |_, _, _: &InputEvent, _, cx| cx.notify()).detach();
-        let proxy_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("адрес:порт или имя:пароль@адрес:порт", "host:port or user:password@host:port")));
+        let proxy_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("адрес:порт или ссылка MTProxy", "host:port or an MTProxy link")));
         proxy_input.update(cx, |s, cx| s.set_value(crate::settings::proxy(), window, cx));
         cx.subscribe_in(&proxy_input, window, |this, _, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::PressEnter { .. }) {
@@ -354,6 +357,11 @@ impl Cielgram {
             }
         })
         .detach();
+        cx.observe_global::<crate::desktop::ProxyOffer>(|this, cx| {
+            this.proxy_offer = Some(cx.global::<crate::desktop::ProxyOffer>().0.clone());
+            cx.notify();
+        })
+        .detach();
         // Esc закрывает профиль. Слушаем нажатия всего окна: в профиле фокусу быть негде.
         cx.observe_keystrokes(|this, ev, window, cx| {
             if this.stories.open() {
@@ -361,7 +369,7 @@ impl Cielgram {
             } else if this.photo_viewer.is_some() {
                 this.photo_key(&ev.keystroke, window, cx);
             } else if ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified() {
-                if this.account.dismiss() || this.me.dismiss() || this.bots.dialog.take().is_some() {
+                if this.proxy_offer.take().is_some() || this.account.dismiss() || this.me.dismiss() || this.bots.dialog.take().is_some() {
                     cx.notify();
                 } else if this.voice.is_some() {
                     this.cancel_voice(cx);
@@ -395,6 +403,7 @@ impl Cielgram {
             staged: Vec::new(),
             proxy_input,
             proxy_note: None,
+            proxy_offer: None,
             info_open: false,
             contacts_open: false,
             contacts_search,
@@ -1647,6 +1656,7 @@ impl Cielgram {
             || self.composer.covering()
             || self.confirm_cleanup.is_some()
             || self.manage.covering()
+            || self.proxy_offer.is_some()
             || self.account.covering()
             || self.me.covering()
             || self.export.covering();
@@ -3018,6 +3028,7 @@ impl Cielgram {
         });
         let bot_dialog = self.bot_dialog(window, cx);
         let link = self.link_dialog(window, cx);
+        let proxy_confirm = self.proxy_confirm(window, cx);
         let cleanup = self.cleanup_dialog(window, cx);
         let story_menu = self.story_menu(cx);
         let forward = self.motion.forward.sample("forward", self.forwarding, theme::BOX, window, cx).map(|((from, id), shown, open)| {
@@ -3034,13 +3045,14 @@ impl Cielgram {
             || filters.is_some()
             || bot_dialog.is_some()
             || link.is_some()
+            || proxy_confirm.is_some()
             || cleanup.is_some()
             || !polls.is_empty()
             || !scheduled.is_empty()
             || self.export.sheet_open();
         let taken = self.covered || self.photo_viewer.is_some() || self.stories.open() || self.video.is_some();
         self.window_keys.step(taken, window, cx);
-        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(confirm).children(manage_confirm).children(account_confirm).children(me_confirm).children(filters).children(export).children(polls).children(scheduled).children(bot_dialog).children(story_menu).children(link).children(cleanup)
+        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(confirm).children(manage_confirm).children(account_confirm).children(me_confirm).children(filters).children(export).children(polls).children(scheduled).children(bot_dialog).children(story_menu).children(link).children(cleanup).children(proxy_confirm)
     }
 
     /// Шапка открытого чата: капсула с собеседником и капсула с кнопками.
@@ -3278,7 +3290,7 @@ fn rich_text(m: &Msg, open: bool, weak: &WeakEntity<Cielgram>) -> (AnyElement, O
                     .ok();
                 }
                 // Открываем только обычные веб-ссылки.
-                SpanKind::Link(u) if u.starts_with("http://") || u.starts_with("https://") => {
+                SpanKind::Link(u) if u.starts_with("http://") || u.starts_with("https://") || crate::mtproxy::is_link(u) => {
                     if !weak.update(cx, |this, cx| this.open_bot_link(u, window, cx)).unwrap_or(false) {
                         crate::desktop::open_url(cx, u);
                     }
@@ -3350,7 +3362,7 @@ fn link_card(m: &Msg, st: &MediaState) -> Option<AnyElement> {
             .gap_3()
             .cursor_pointer()
             .on_click(move |_, _, cx| {
-                if url.starts_with("http://") || url.starts_with("https://") {
+                if url.starts_with("http://") || url.starts_with("https://") || crate::mtproxy::is_link(&url) {
                     crate::desktop::open_url(cx, &url);
                 }
             })

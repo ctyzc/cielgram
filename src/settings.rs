@@ -106,8 +106,8 @@ pub fn parse_proxy(input: &str) -> Result<String, &'static str> {
     if s.is_empty() {
         return Ok(String::new());
     }
-    if s.contains("t.me/proxy") || s.starts_with("tg://proxy") || s.starts_with("mtproxy:") {
-        return Err(tr("MTProxy пока не поддерживается, только SOCKS5", "MTProxy is not supported yet, only SOCKS5"));
+    if crate::mtproxy::is_link(s) {
+        return crate::mtproxy::parse(s).map(|server| server.link());
     }
     let rest = s.strip_prefix("socks5://").unwrap_or(s);
     if rest.contains("://") {
@@ -233,7 +233,7 @@ mod tests {
         assert_eq!(parse_proxy("127.0.0.1:1080"), Ok("socks5://127.0.0.1:1080".into()));
         assert_eq!(parse_proxy("socks5://bob:pw1@host.example:5678/"), Ok("socks5://bob:pw1@host.example:5678".into()));
         assert!(parse_proxy("[::1]:1080").is_ok());
-        for bad in ["host", "host:0", "host:99999", "http://h:1", "bob:p@ss@h:1", "bob:p ss@h:1", "tg://proxy?server=a", ":1080"] {
+        for bad in ["host", "host:0", "host:99999", "http://h:1", "bob:p@ss@h:1", "bob:p ss@h:1", "tg://proxy?server=a", "tg://socks?server=a&port=1", ":1080"] {
             assert!(parse_proxy(bad).is_err(), "{bad}");
         }
     }
