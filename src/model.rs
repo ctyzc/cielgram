@@ -312,16 +312,20 @@ pub enum Cmd {
     SendVoice { chat: i64, voice: Voice, reply_to: Option<i32> },
     /// Группы и каналы: создание и участники.
     Group(crate::groups::Request),
+    Account(crate::account::Request),
     /// Общие медиа чата для профиля.
     Shared(crate::shared::Request),
     Export(crate::export::Request),
     Poll(crate::poll::Request),
+    /// Без звука, по расписанию и список запланированных, см. `schedule.rs`.
+    Scheduled(crate::schedule::Request),
     Bot(crate::bots::Request),
     Translate { chat: i64, id: i32, lang: &'static str },
     /// Перевести набранный, ещё не отправленный текст.
     TranslateText { ticket: u64, text: String, lang: &'static str },
     /// Когда собеседник был в сети.
     Seen { chat: i64 },
+    Stories(crate::stories::Request),
 }
 
 /// Стикер в панели: номер его файла у Telegram и эмодзи, которому он соответствует.
@@ -395,10 +399,13 @@ pub enum Event {
     StickerSet { set: i64, stickers: Vec<Sticker> },
     StickerThumb { id: i64, path: std::path::PathBuf },
     Group(crate::groups::Reply),
+    Account(crate::account::Reply),
     Shared(crate::shared::Reply),
     Export(crate::export::Reply),
     Poll(crate::poll::Reply),
+    Scheduled(crate::schedule::Reply),
     Bot(crate::bots::Reply),
+    Stories(crate::stories::Reply),
     Translated { chat: i64, id: i32, result: Result<String, String> },
     TextTranslated { ticket: u64, result: Result<String, String> },
     Seen { chat: i64, seen: crate::seen::Seen },

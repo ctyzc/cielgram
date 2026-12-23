@@ -2,6 +2,7 @@
 // Первым: макрос `tf!` нужен всем модулям ниже.
 #[macro_use]
 mod lang;
+mod account;
 mod audio;
 mod bots;
 mod calc;
@@ -23,12 +24,14 @@ mod outgoing;
 mod phone;
 mod photo;
 mod poll;
+mod schedule;
 mod settings;
 mod shared;
 mod sticker;
 mod sticker_check;
 mod sticker_fix;
 mod sticker_lottie;
+mod stories;
 mod tg;
 mod tray;
 mod theme;
