@@ -3,7 +3,7 @@
 use gpui_kit::{
     assets::IconName,
     component::{
-        Icon,
+        Icon, IconNamed as _,
         input::{Input, InputState},
     },
     prelude::FluentBuilder as _,
@@ -15,7 +15,11 @@ use crate::theme::{self, c};
 
 /// Значок из набора Lucide.
 pub(super) fn icon(name: IconName, size: f32, color: u32) -> Icon {
-    Icon::new(name).size(px(size)).text_color(c(color))
+    let drawing = match crate::icons::variant(crate::extras::icons()) {
+        Some((prefix, _)) => Icon::default().path(format!("{prefix}{}", name.path())),
+        None => Icon::new(name),
+    };
+    drawing.size(px(size)).text_color(c(color))
 }
 
 /// Три кружка вместо шапки окна: закрыть, свернуть, развернуть.
@@ -99,16 +103,17 @@ pub(super) fn avatar(id: i64, name: &str, picture: Option<std::path::PathBuf>, s
     ];
     let (top, bottom) = COLORS[id.unsigned_abs() as usize % COLORS.len()];
     let initial = name.chars().next().map(|ch| ch.to_uppercase().to_string()).unwrap_or_default();
+    let radius = crate::extras::avatar_shape().radius(size);
     div()
         .size(px(size))
         .flex_none()
-        .rounded_full()
+        .rounded(px(radius))
         .overflow_hidden()
         .flex()
         .items_center()
         .justify_center()
         .map(|d| match picture {
-            Some(path) => d.child(img(path).size(px(size)).rounded_full().object_fit(ObjectFit::Cover)),
+            Some(path) => d.child(img(path).size(px(size)).rounded(px(radius)).object_fit(ObjectFit::Cover)),
             None => d
                 .bg(linear_gradient(180., linear_color_stop(c(top), 0.), linear_color_stop(c(bottom), 1.)))
                 .text_size(px(size * 0.4))

@@ -3123,7 +3123,7 @@ fn bubble(
             .max_w(px(520.))
             .px_3()
             .py(px(6.))
-            .rounded(px(theme::R_BUBBLE))
+            .rounded(px(crate::extras::bubble_radius()))
             // «Хвостик»: угол со стороны отправителя чуть острее.
             .map(|d| if m.outgoing { d.rounded_br(px(6.)) } else { d.rounded_bl(px(6.)) })
             .bg(c(bg))

@@ -8,7 +8,7 @@ use gpui_kit::{assets::IconName, prelude::FluentBuilder as _, *};
 use super::{Cielgram, mac};
 use crate::{
     calc::{self, Found},
-    extras::{self, DoubleClick},
+    extras::{self, AvatarShape, DoubleClick, IconSet},
     lang::tr,
     model::{ChatKind, Cmd, Msg},
     rates,
@@ -210,6 +210,69 @@ impl Cielgram {
                     cx,
                 ),
             ])
+            .into_any_element(),
+        ]
+    }
+
+    pub(super) fn custom_cards(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let now = extras::get();
+        let shapes = [(AvatarShape::Circle, tr("Круг", "Circle")), (AvatarShape::Rounded, tr("Скруглённые", "Rounded")), (AvatarShape::Square, tr("Квадрат", "Square"))]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (shape, name))| {
+                pill(("x-shape", i), name, now.avatar_shape == shape).on_click(cx.listener(move |this, _, _, cx| {
+                    extras::change(|e| e.avatar_shape = shape);
+                    this.extras_changed(cx);
+                }))
+            })
+            .collect();
+        let radii = extras::BUBBLE_RADII
+            .into_iter()
+            .enumerate()
+            .map(|(i, radius)| {
+                pill(("x-radius", i), &radius.to_string(), now.bubble_radius == radius).on_click(cx.listener(move |this, _, _, cx| {
+                    extras::change(|e| e.bubble_radius = radius);
+                    this.extras_changed(cx);
+                }))
+            })
+            .collect();
+        let sets = [(IconSet::Thin, tr("Тонкие", "Thin")), (IconSet::Regular, tr("Обычные", "Regular")), (IconSet::Bold, tr("Жирные", "Bold"))]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (set, name))| {
+                pill(("x-icons", i), name, now.icons == set).on_click(cx.listener(move |this, _, _, cx| {
+                    extras::change(|e| e.icons = set);
+                    this.extras_changed(cx);
+                }))
+            })
+            .collect();
+        // Образец: аватарка, пузырь и несколько значков с выбранными настройками.
+        let sample = div()
+            .px_3()
+            .py_3()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(mac::avatar(3, "Анна", None, 44.))
+            .child(div().px_3().py(px(6.)).rounded(px(extras::bubble_radius())).bg(c(theme::IN_BG)).child(tr("Привет!", "Hello!")))
+            .child(div().flex_1())
+            .children([IconName::Bell, IconName::Search, IconName::Send, IconName::Settings].map(|name| mac::icon(name, 20., theme::FG)))
+            .into_any_element();
+        vec![
+            mac::card(vec![sample]).into_any_element(),
+            mac::section_title(tr("Форма", "Shape")).into_any_element(),
+            mac::card(vec![choice(tr("Аватарки", "Avatars"), shapes), choice(tr("Скругление сообщений", "Message corners"), radii)]).into_any_element(),
+            mac::section_title(tr("Значки", "Icons")).into_any_element(),
+            mac::card(vec![choice(tr("Набор", "Set"), sets)]).into_any_element(),
+            mac::section_title(tr("Движение", "Motion")).into_any_element(),
+            mac::card(vec![self.extra_toggle(
+                "x-springs",
+                tr("Пружинные анимации", "Spring animations"),
+                tr("Заработают вместе с плавными анимациями", "Take effect together with the smooth animations"),
+                now.springs,
+                |e, v| e.springs = v,
+                cx,
+            )])
             .into_any_element(),
         ]
     }
