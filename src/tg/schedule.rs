@@ -173,7 +173,7 @@ async fn send_album(
     }
     if ups.len() == 1 {
         let Some((_, u)) = ups.pop() else { return Ok(()) };
-        let msg = InputMessage::new().text(caption).reply_to(reply_to);
+        let msg = super::formatted(caption).reply_to(reply_to);
         let msg = match (u.kind, u.video) {
             (outgoing::Kind::Photo, _) => msg.photo(u.file),
             (_, Some((info, cover))) => msg.document(u.file).attribute(info).thumbnail(cover),
@@ -194,11 +194,13 @@ async fn send_album(
             Some(grammers_client::media::Media::Document(d)) => d.to_raw_input_media().into(),
             _ => anyhow::bail!(tr("Telegram не принял файл", "Telegram did not accept a file")),
         };
+        let (message, spans) = crate::markup::parse(if i == 0 { caption } else { "" });
+        let marks = super::entities(&message, &spans);
         multi.push(tl::enums::InputSingleMedia::Media(tl::types::InputSingleMedia {
             media,
             random_id: first.wrapping_add(i as i64),
-            message: if i == 0 { caption.to_string() } else { String::new() },
-            entities: None,
+            message,
+            entities: (!marks.is_empty()).then_some(marks),
         }));
     }
     let schedule_date = match how.at {

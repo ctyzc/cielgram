@@ -513,7 +513,7 @@ impl Cielgram {
             DoubleClick::Edit => {
                 self.editing = Some(id);
                 self.reply = None;
-                let text = m.text.clone();
+                let text = crate::markup::unparse(&m.text, &m.spans);
                 self.compose.update(cx, |s, cx| {
                     s.set_value(text, window, cx);
                     s.focus(window, cx);
