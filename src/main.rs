@@ -21,6 +21,7 @@ mod privacy;
 mod translate;
 mod kept;
 mod manage;
+mod migrated;
 mod markup;
 mod model;
 mod outgoing;

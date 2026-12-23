@@ -2161,10 +2161,11 @@ impl Cielgram {
             .border_1()
             .border_color(c(0x2a2c33))
             .overflow_hidden()
-            .child(item("m-reply", tr("Ответить", "Reply"), false, cx, Box::new(move |this, _, _| {
+            // На сообщения из старой группы (до преобразования в супергруппу) ответить нельзя.
+            .children((!crate::migrated::is_old(id)).then(|| item("m-reply", tr("Ответить", "Reply"), false, cx, Box::new(move |this, _, _| {
                 this.reply = Some(id);
                 this.editing = None;
-            })))
+            }))))
             .child(item("m-pin", if is_pinned { tr("Открепить", "Unpin") } else { tr("Закрепить", "Pin") }, false, cx, Box::new(move |this, _, _| {
                 if let Some(chat) = this.selected {
                     let _ = this.tg.cmds.send(Cmd::Pin { chat, id, pin: !is_pinned });

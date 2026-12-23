@@ -133,6 +133,7 @@ pub(super) async fn run(client: Client, tx: Tx, refs: Refs, request: Request) {
 
 async fn press(client: &Client, refs: &Refs, chat: i64, id: i32, data: Vec<u8>) -> anyhow::Result<Answer> {
     let peer = found(refs, chat)?;
+    let (peer, id) = super::migrated::route(client, chat, peer, id).await?;
     let tl::enums::messages::BotCallbackAnswer::Answer(a) = client
         .invoke(&tl::functions::messages::GetBotCallbackAnswer {
             game: false,

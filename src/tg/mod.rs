@@ -22,6 +22,7 @@ mod export;
 mod forum;
 mod groups;
 mod manage;
+mod migrated;
 mod polls;
 mod qr;
 mod schedule;
@@ -73,17 +74,18 @@ fn name_of(p: &grammers_client::peer::Peer) -> String {
 }
 
 fn to_msg(m: &grammers_client::message::Message) -> Msg {
-    let (topic, reply_to) = forum::place(&m.raw);
+    let (topic, _) = forum::place(&m.raw);
+    let shown = migrated::shown(m);
     Msg {
         markup: bots::markup(m),
         topic,
-        id: m.id(),
-        chat_id: m.peer_id().bot_api_dialog_id_unchecked(),
+        id: shown.id,
+        chat_id: shown.chat,
         outgoing: m.outgoing(),
         sender: m.sender().map(name_of).unwrap_or_default(),
         text: m.text().to_string(),
         date: m.date().as_second(),
-        reply_to,
+        reply_to: shown.reply_to,
         edited: m.edit_date().is_some() && !m.edit_hide(),
         spans: spans(m.text(), m.fmt_entities()),
         reactions: reactions(m),
@@ -332,15 +334,17 @@ struct Previews {
 static PREVIEWS: std::sync::OnceLock<Previews> = std::sync::OnceLock::new();
 
 impl Previews {
-    fn want(&self, client: &Client, tx: &Tx, chat: i64, m: &grammers_client::message::Message) {
+    fn want(&self, client: &Client, tx: &Tx, _chat: i64, m: &grammers_client::message::Message) {
         use grammers_client::media::Media;
         emoji::want(self, client, tx, m);
         let Some(media) = m.media() else { return };
+        let shown = migrated::shown(m);
+        let (chat, id) = (shown.chat, shown.id);
         if let Media::Document(d) = &media {
             if media_info(m).is_some_and(|i| i.kind == MediaKind::Video) {
-                self.want_thumb(client, tx, chat, m.id(), d);
+                self.want_thumb(client, tx, chat, id, d);
                 if media_info(m).is_some_and(|i| i.animated && i.size <= GIF_AUTO) && d.mime_type() == Some("video/mp4") {
-                    self.want_gif(client, tx, chat, m.id(), d);
+                    self.want_gif(client, tx, chat, id, d);
                 }
                 return;
             }
@@ -857,6 +861,14 @@ async fn run(
                         let chat = d.channel_id().map(|id| {
                             grammers_session::types::PeerId::channel_unchecked(id).bot_api_dialog_id_unchecked()
                         });
+                        if chat.is_none() {
+                            // Среди них могут быть сообщения старых групп, показанные в супергруппах.
+                            let joined = crate::migrated::links().joined();
+                            for new in joined {
+                                let ids = d.messages().iter().map(|id| crate::migrated::old_id(*id)).collect();
+                                let _ = tx.send(Event::Deleted { chat: Some(new), ids }).await;
+                            }
+                        }
                         let _ = tx.send(Event::Deleted { chat, ids: d.messages().to_vec() }).await;
                     }
                     Ok(Update::Raw(r)) => {
@@ -1397,6 +1409,13 @@ async fn handle_cmd(
     cmd: Cmd,
 ) -> anyhow::Result<()> {
     use grammers_client::tl;
+    // Ответу некуда записать, из какого чата сообщение: лучше отказ, чем ответ на чужое с тем же номером.
+    if let Cmd::Send { reply_to, .. } | Cmd::SendFiles { reply_to, .. } | Cmd::SendVoice { reply_to, .. } | Cmd::SendSticker { reply_to, .. } = &cmd {
+        anyhow::ensure!(
+            !reply_to.is_some_and(crate::migrated::is_old),
+            tr("на сообщения из старой группы ответить пока нельзя", "replying to messages of the old group is not possible yet")
+        );
+    }
     match cmd {
         Cmd::OpenChat(id) => history(client, tx, refs, id, 0, false).await?,
         Cmd::LoadOlder { chat, before_id } => history(client, tx, refs, chat, before_id, true).await?,
@@ -1425,6 +1444,7 @@ async fn handle_cmd(
         }
         Cmd::Edit { chat, id, text } => {
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
+            let (peer, id) = migrated::route(client, chat, peer, id).await?;
             client.edit_message(peer, id, text_message(&text)).await?;
             if let Some(m) = client.get_messages_by_id(peer, &[id]).await?.into_iter().flatten().next() {
                 let _ = tx.send(Event::Edited(to_msg(&m))).await;
@@ -1436,6 +1456,7 @@ async fn handle_cmd(
         Cmd::React { chat, id, emoji, remove } => {
             use grammers_client::message::InputReactions;
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
+            let (peer, id) = migrated::route(client, chat, peer, id).await?;
             let r = if remove { InputReactions::remove() } else { InputReactions::emoticon(emoji) };
             client.send_reactions(peer, id, r).await?;
             if let Some(m) = client.get_messages_by_id(peer, &[id]).await?.into_iter().flatten().next() {
@@ -1457,8 +1478,9 @@ async fn handle_cmd(
         Cmd::Download { chat, id } => {
             let ticket = download::Ticket::new((chat, id));
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
+            let (peer, real) = migrated::route(client, chat, peer, id).await?;
             let m = client
-                .get_messages_by_id(peer, &[id])
+                .get_messages_by_id(peer, &[real])
                 .await?
                 .into_iter()
                 .flatten()
@@ -1587,11 +1609,22 @@ async fn handle_cmd(
                     break;
                 }
             }
+            // Затем то же в старой группе: всё найденное там старше.
+            if let Some(old) = migrated::old(client, chat, peer).await.ok().flatten().filter(|_| msgs.len() < 50) {
+                let mut it = client.search_messages(migrated::peer_of(old)?).query(&query);
+                while let Some(m) = it.next().await? {
+                    msgs.push(to_msg(&m));
+                    if msgs.len() >= 50 {
+                        break;
+                    }
+                }
+            }
             let _ = tx.send(Event::SearchResults { chat, query, msgs }).await;
         }
         Cmd::Jump { chat, id } => {
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
-            let mut it = client.iter_messages(peer).offset_id(id + 21).limit(41);
+            let (peer, real) = migrated::route(client, chat, peer, id).await?;
+            let mut it = client.iter_messages(peer).offset_id(real.saturating_add(21)).limit(41);
             let mut msgs = Vec::new();
             while let Some(m) = it.next().await? {
                 if let Some(p) = previews() {
@@ -1667,6 +1700,7 @@ async fn handle_cmd(
         Cmd::Forward { from, to, id } => {
             let source = *refs.get(&from).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
             let target = *refs.get(&to).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
+            let (source, id) = migrated::route(client, from, source, id).await?;
             for m in client.forward_messages(target, &[id], source).await?.into_iter().flatten() {
                 if let Some(p) = previews() {
                     p.want(client, tx, to, &m);
@@ -1729,13 +1763,15 @@ async fn handle_cmd(
         }
         Cmd::Pin { chat, id, pin } => {
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
-            if pin { client.pin_message(peer, id).await?; } else { client.unpin_message(peer, id).await?; }
+            let (target, real) = migrated::route(client, chat, peer, id).await?;
+            if pin { client.pin_message(target, real).await?; } else { client.unpin_message(target, real).await?; }
             let msg = latest_pinned(client, peer).await;
             let _ = tx.send(Event::Pinned { chat, msg }).await;
         }
         Cmd::Delete { chat, id } => {
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
-            client.delete_messages(peer, &[id]).await?;
+            let (peer, real) = migrated::route(client, chat, peer, id).await?;
+            client.delete_messages(peer, &[real]).await?;
             let _ = tx.send(Event::Deleted { chat: Some(chat), ids: vec![id] }).await;
         }
         cmd @ (Cmd::Stickers | Cmd::StickerSet { .. } | Cmd::StickerThumbs { .. } | Cmd::SendSticker { .. }) => {
@@ -1771,6 +1807,18 @@ async fn handle_cmd(
     Ok(())
 }
 
+/// Добирает сообщения от новых к старым.
+async fn fill(client: &Client, tx: &Tx, chat: i64, peer: PeerRef, offset: i32, limit: usize, msgs: &mut Vec<Msg>) -> anyhow::Result<()> {
+    let mut it = client.iter_messages(peer).offset_id(offset).limit(limit);
+    while let Some(m) = it.next().await? {
+        if let Some(p) = previews() {
+            p.want(client, tx, chat, &m);
+        }
+        msgs.push(to_msg(&m));
+    }
+    Ok(())
+}
+
 async fn history(
     client: &Client,
     tx: &Tx,
@@ -1780,13 +1828,27 @@ async fn history(
     older: bool,
 ) -> anyhow::Result<()> {
     let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
-    let mut it = client.iter_messages(peer).offset_id(before_id).limit(40);
+    const PAGE: usize = 40;
     let mut msgs = Vec::new();
-    while let Some(m) = it.next().await? {
-        if let Some(p) = previews() {
-            p.want(client, tx, chat, &m);
+    let in_old = crate::migrated::is_old(before_id);
+    if !in_old {
+        fill(client, tx, chat, peer, before_id, PAGE, &mut msgs).await?;
+    }
+    // Кончилась переписка супергруппы — дальше идёт та, из которой она получилась.
+    if msgs.len() < PAGE {
+        let joined = async {
+            let Some(old) = migrated::old(client, chat, peer).await? else { return Ok(()) };
+            let offset = if in_old { crate::migrated::real(before_id) } else { old.max_id.saturating_add(1) };
+            let limit = PAGE - msgs.len();
+            fill(client, tx, chat, migrated::peer_of(old)?, offset, limit, &mut msgs).await
+        };
+        // Если показать уже нечего, отказ надо видеть: пустой ответ значил бы «это всё».
+        if let Err(e) = joined.await {
+            let e: anyhow::Error = e;
+            if older && msgs.is_empty() {
+                return Err(e);
+            }
         }
-        msgs.push(to_msg(&m));
     }
     msgs.reverse();
     let _ = tx.send(Event::History { chat, msgs, older }).await;
@@ -2026,6 +2088,18 @@ pub fn demo() -> Handle {
                             .map(|i| Msg { id: i, chat_id: chat, outgoing: false, sender: "Анна".into(), text: format!("Привет! Сообщение {i}"), date: now - 60 * (31 - i as i64), reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, markup: None })
                             .collect();
                         let _ = ev_tx.send(Event::SearchResults { chat, query, msgs }).await;
+                    }
+                    // CIEL_DEMO_MIGRATED=1: выше начала переписки идёт старая группа с отрицательными номерами.
+                    Cmd::LoadOlder { chat, before_id } if std::env::var_os("CIEL_DEMO_MIGRATED").is_some() => {
+                        let end = if crate::migrated::is_old(before_id) { crate::migrated::real(before_id) } else { 41 };
+                        let msgs: Vec<Msg> = ((end - 20).max(1)..end)
+                            .map(|i| {
+                                let id = crate::migrated::old_id(i);
+                                let reply_to = (i == 39).then(|| crate::migrated::old_id(35));
+                                Msg { id, reply_to, sender: "Анна".into(), text: format!("Из старой группы, сообщение {i}"), date: now - 86_400 - 60 * (50 - i64::from(i)), ..demo_msg(chat, id) }
+                            })
+                            .collect();
+                        let _ = ev_tx.send(Event::History { chat, msgs, older: true }).await;
                     }
                     Cmd::LoadOlder { chat, before_id } => {
                         tokio::time::sleep(std::time::Duration::from_millis(300)).await;

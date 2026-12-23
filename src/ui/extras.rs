@@ -499,6 +499,7 @@ impl Cielgram {
         }
         match action {
             DoubleClick::Nothing => {}
+            DoubleClick::Reply if crate::migrated::is_old(id) => {}
             DoubleClick::Reply => {
                 self.reply = Some(id);
                 self.editing = None;

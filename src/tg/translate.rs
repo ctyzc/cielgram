@@ -16,6 +16,7 @@ pub(super) async fn run(
 ) -> Result<String, String> {
     let request = async {
         let peer = *refs.get(&chat).context(tr("чат не найден", "chat not found"))?;
+        let (peer, id) = super::migrated::route(client, chat, peer, id).await?;
         // Передаётся номер сообщения, а не текст: Telegram переводит то, что у него уже есть.
         let request = tl::functions::messages::TranslateText {
             peer: Some(peer.into()),

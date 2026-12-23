@@ -123,8 +123,9 @@ pub(super) async fn run(client: &Client, tx: &Tx, refs: &Refs, request: Request)
         }
         Request::Vote { chat, id, options } => {
             let done = async {
+                let (target, msg_id) = super::migrated::route(client, chat, peer(chat)?, id).await?;
                 let updates = client
-                    .invoke(&tl::functions::messages::SendVote { peer: peer(chat)?.into(), msg_id: id, options })
+                    .invoke(&tl::functions::messages::SendVote { peer: target.into(), msg_id, options })
                     .await?;
                 forward_updates(tx, updates).await;
                 anyhow::Ok(())
@@ -134,7 +135,8 @@ pub(super) async fn run(client: &Client, tx: &Tx, refs: &Refs, request: Request)
         Request::Refresh { chat, polls } => {
             let Ok(peer) = peer(chat) else { return };
             for (id, hash) in polls {
-                let request = tl::functions::messages::GetPollResults { peer: peer.into(), msg_id: id, poll_hash: hash };
+                let Ok((target, msg_id)) = super::migrated::route(client, chat, peer, id).await else { continue };
+                let request = tl::functions::messages::GetPollResults { peer: target.into(), msg_id, poll_hash: hash };
                 // Это фоновое уточнение: об отказе сообщать незачем.
                 match client.invoke(&request).await {
                     Ok(updates) => forward_updates(tx, updates).await,
@@ -145,14 +147,18 @@ pub(super) async fn run(client: &Client, tx: &Tx, refs: &Refs, request: Request)
         }
         Request::Stop { chat, id } => {
             let done = async {
-                let updates = stop(client, peer(chat)?, id).await?;
+                let (target, msg_id) = super::migrated::route(client, chat, peer(chat)?, id).await?;
+                let updates = stop(client, target, msg_id).await?;
                 forward_updates(tx, updates).await;
                 anyhow::Ok(())
             };
             Reply::Done { chat, id, error: done.await.err().map(|e| explain(&e.to_string())) }
         }
         Request::Voters { chat, id } => {
-            let votes = async { voters(client, peer(chat)?, id).await };
+            let votes = async {
+                let (target, msg_id) = super::migrated::route(client, chat, peer(chat)?, id).await?;
+                voters(client, target, msg_id).await
+            };
             Reply::Voters { chat, id, votes: votes.await.map_err(|e| explain(&e.to_string())) }
         }
         Request::Create { chat, draft, reply_to } => {
