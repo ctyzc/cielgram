@@ -48,7 +48,7 @@ impl From<io::Error> for Halt {
 }
 
 pub trait Source: Send {
-    /// Следующие сообщения новее `after`, от старых к новым; пусто — дальше ничего нет.
+    /// Следующие сообщения новее `after` (`i32::MIN` — с самого начала), от старых к новым; пусто — дальше ничего нет.
     fn page(&mut self, after: i32) -> impl Future<Output = Result<Vec<Item>, Halt>> + Send;
     /// Скачивает вложение сообщения в `to`, отдаёт размер.
     fn fetch(&mut self, id: i32, to: &Path, on: &mut (dyn FnMut(u8) + Send)) -> impl Future<Output = Result<u64, Halt>> + Send;
@@ -94,7 +94,8 @@ impl Job {
             dir = options.parent.join(format!("{base} ({n})"));
         }
         std::fs::create_dir(hidden(&dir))?;
-        let state = State { options, cursor: 0, journal_len: 0, stat: Stat::default() };
+        // Номера старой группы отрицательные, поэтому начало — самое малое число.
+        let state = State { options, cursor: i32::MIN, journal_len: 0, stat: Stat::default() };
         save_state(&dir, &state)?;
         Ok(Self { dir, state })
     }
@@ -225,6 +226,8 @@ async fn file<S: Source>(src: &mut S, id: i32, to: &Path, label: &str, stop: &St
 }
 
 fn target(msg: &Msg, kind: MediaKind, ext: &str) -> String {
+    // Сообщения старой группы: имя файла по настоящему номеру с пометкой, без минуса.
+    let id = if crate::migrated::is_old(msg.id) { format!("old{}", crate::migrated::real(msg.id)) } else { msg.id.to_string() };
     let dir = match kind {
         MediaKind::Photo => "photos",
         MediaKind::Video => "video",
@@ -239,10 +242,10 @@ fn target(msg: &Msg, kind: MediaKind, ext: &str) -> String {
         if !ext.is_empty() && !own.to_lowercase().ends_with(&tail) {
             own.push_str(&tail);
         }
-        format!("{dir}/{}_{own}", msg.id)
+        format!("{dir}/{id}_{own}")
     } else {
         let ext = if ext.is_empty() { "bin".to_string() } else { name::clean(ext) };
-        format!("{dir}/{}.{ext}", msg.id)
+        format!("{dir}/{id}.{ext}")
     }
 }
 
@@ -409,6 +412,8 @@ mod tests {
 
     struct Fake {
         total: i32,
+        /// Сколько сообщений в старой группе.
+        old: i32,
         /// Отменить, когда выдано это сообщение.
         cancel_at: Option<(i32, Stop)>,
         wait_once: bool,
@@ -416,8 +421,8 @@ mod tests {
     }
 
     fn msg(id: i32) -> Msg {
-        let media = (id % 7 == 0).then(|| MediaInfo { kind: MediaKind::File, label: "a.txt".into(), size: 3, w: 0, h: 0, duration: 0, animated: false, poll: None });
-        Msg { id, chat_id: 1, outgoing: false, sender: "Анна".into(), text: format!("текст {id}"), date: i64::from(id) * 60, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, markup: None }
+        let media = (crate::migrated::real(id) % 7 == 0).then(|| MediaInfo { kind: MediaKind::File, label: "a.txt".into(), size: 3, w: 0, h: 0, duration: 0, animated: false, poll: None });
+        Msg { id, chat_id: 1, outgoing: false, sender: "Анна".into(), text: format!("текст {id}"), date: i64::from(if id < 0 { crate::migrated::real(id) } else { id + 100 }) * 60, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, markup: None }
     }
 
     impl Source for Fake {
@@ -428,7 +433,10 @@ mod tests {
             if self.forbid_after.is_some_and(|f| after >= f) {
                 return Err(Halt::Forbidden);
             }
-            let ids: Vec<i32> = (after + 1..=self.total).take(10).collect();
+            let (in_old, from) = crate::migrated::resume(after, self.old > 0);
+            let before = if in_old { from + 1..=self.old } else { 1..=0 };
+            let new = if in_old { 0 } else { from };
+            let ids: Vec<i32> = before.map(crate::migrated::old_id).chain(new + 1..=self.total).take(10).collect();
             if let Some((at, stop)) = &self.cancel_at {
                 if ids.contains(at) {
                     stop.store(true, Ordering::Relaxed);
@@ -447,7 +455,7 @@ mod tests {
     }
 
     fn fake() -> Fake {
-        Fake { total: 60, cancel_at: None, wait_once: false, forbid_after: None }
+        Fake { total: 60, old: 0, cancel_at: None, wait_once: false, forbid_after: None }
     }
 
     fn job(tag: &str) -> Job {
@@ -484,6 +492,25 @@ mod tests {
         assert!(dir.join("messages.html").exists() && !hidden(&dir).exists());
         assert!(dir.join("files/7_a.txt").exists() && !dir.join("files/14_a.txt").exists());
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn the_old_group_comes_first_and_a_resume_at_the_border_keeps_every_message() {
+        use crate::migrated::old_id;
+        let want: Vec<i64> = (1..=25).map(|i| i64::from(old_id(i))).chain(1..=30).collect();
+        // Отмена в старой группе, на самой границе и сразу после неё.
+        for (n, at) in [old_id(13), old_id(25), 1, 6].into_iter().enumerate() {
+            let job = job(&format!("joined-{n}"));
+            let dir = job.dir.clone();
+            let stop = Stop::default();
+            let mut src = Fake { total: 30, old: 25, cancel_at: Some((at, stop.clone())), ..fake() };
+            assert!(matches!(drive(&mut src, job, &stop), Outcome::Unfinished));
+            let job = Job::open(&dir).unwrap();
+            assert!(matches!(drive(&mut Fake { total: 30, old: 25, ..fake() }, job, &Stop::default()), Outcome::Done));
+            assert_eq!(ids(&dir), want, "cancel at {at}");
+            assert!(dir.join("files/old7_a.txt").exists() && dir.join("files/7_a.txt").exists());
+            let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+        }
     }
 
     #[test]
