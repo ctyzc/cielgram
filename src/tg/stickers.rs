@@ -168,9 +168,9 @@ async fn download_thumb(client: &Client, raw: tl::types::Document, base: &Path) 
         .max_by_key(|s| s.size());
     let part = base.with_extension("part");
     match size {
-        Some(size) => client.download_media(&size, &part).await.ok()?,
+        Some(size) => super::save_sealed(client, &size, &part).await.ok()?,
         // Без миниатюры обычный стикер показывается собой, а анимированный — своим эмодзи.
-        None if still => client.download_media(&document, &part).await.ok()?,
+        None if still => super::save_sealed(client, &document, &part).await.ok()?,
         None => return None,
     }
     let path = picture_kind(&part).map(|ext| base.with_extension(ext));
@@ -185,7 +185,7 @@ async fn download_thumb(client: &Client, raw: tl::types::Document, base: &Path) 
 
 /// Расширение для картинки, которую можно отдать окну: размер проверяется до разбора.
 fn picture_kind(path: &Path) -> Option<&'static str> {
-    let file = std::fs::read(path).ok()?;
+    let file = crate::vault::read(path).ok()?;
     if file.starts_with(b"RIFF") {
         return crate::sticker_check::webp(&file).is_ok().then_some("webp");
     }

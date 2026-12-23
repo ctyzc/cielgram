@@ -13,10 +13,15 @@ use rodio::{DeviceSinkBuilder, MixerDeviceSink};
 use windows::{
     Win32::{
         Media::MediaFoundation::*,
-        System::Com::{COINIT_MULTITHREADED, CoInitializeEx, StructuredStorage::PROPVARIANT},
+        Foundation::{E_FAIL, E_INVALIDARG, E_NOTIMPL, S_FALSE, S_OK},
+        System::Com::{
+            COINIT_MULTITHREADED, CoInitializeEx, ISequentialStream_Impl, IStream, IStream_Impl, LOCKTYPE, STATFLAG, STATSTG, STGC, STGTY_STREAM,
+            STREAM_SEEK, STREAM_SEEK_CUR, STREAM_SEEK_END, StructuredStorage::PROPVARIANT,
+        },
     },
-    core::{GUID, HSTRING},
+    core::{GUID, HRESULT, HSTRING, implement},
 };
+use std::io::{Read as _, Seek as _, SeekFrom};
 
 use crate::model::fmt_duration;
 
@@ -73,10 +78,92 @@ fn reader(path: &Path, stream: u32) -> anyhow::Result<IMFSourceReader> {
         MFCreateAttributes(&mut attrs, 1)?;
         let attrs = attrs.ok_or_else(|| anyhow::anyhow!(tr("нет атрибутов", "no attributes")))?;
         attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
-        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs)?;
+        // Свой файл из кэша зашифрован: декодер читает его через наш поток, в памяти.
+        let reader = if crate::vault::is_sealed(path) {
+            let stream: IStream = Sealed(std::sync::Mutex::new(crate::vault::open(path)?)).into();
+            let bytes = MFCreateMFByteStreamOnStream(&stream)?;
+            MFCreateSourceReaderFromByteStream(&bytes, &attrs)?
+        } else {
+            MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs)?
+        };
         reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
         reader.SetStreamSelection(stream, true)?;
         Ok(reader)
+    }
+}
+
+/// Зашифрованный файл кэша глазами Windows: обычный поток только для чтения.
+#[implement(IStream)]
+struct Sealed(std::sync::Mutex<crate::vault::Reader>);
+
+impl ISequentialStream_Impl for Sealed_Impl {
+    fn Read(&self, pv: *mut core::ffi::c_void, cb: u32, pcbread: *mut u32) -> HRESULT {
+        let Ok(mut file) = self.0.lock() else { return E_FAIL };
+        // SAFETY: Windows даёт буфер не меньше `cb` байт.
+        let buf = unsafe { std::slice::from_raw_parts_mut(pv.cast::<u8>(), cb as usize) };
+        let mut got = 0;
+        while got < buf.len() {
+            match file.read(&mut buf[got..]) {
+                Ok(0) => break,
+                Ok(n) => got += n,
+                Err(_) => return E_FAIL,
+            }
+        }
+        if !pcbread.is_null() {
+            unsafe { *pcbread = got as u32 };
+        }
+        if got == buf.len() { S_OK } else { S_FALSE }
+    }
+
+    fn Write(&self, _: *const core::ffi::c_void, _: u32, _: *mut u32) -> HRESULT {
+        E_NOTIMPL
+    }
+}
+
+impl IStream_Impl for Sealed_Impl {
+    fn Seek(&self, to: i64, origin: STREAM_SEEK, new: *mut u64) -> windows::core::Result<()> {
+        let mut file = self.0.lock().map_err(|_| windows::core::Error::from(E_FAIL))?;
+        let to = match origin {
+            STREAM_SEEK_CUR => SeekFrom::Current(to),
+            STREAM_SEEK_END => SeekFrom::End(to),
+            _ => SeekFrom::Start(to.max(0) as u64),
+        };
+        let at = file.seek(to).map_err(|_| windows::core::Error::from(E_INVALIDARG))?;
+        if !new.is_null() {
+            unsafe { *new = at };
+        }
+        Ok(())
+    }
+
+    fn Stat(&self, stat: *mut STATSTG, _: &STATFLAG) -> windows::core::Result<()> {
+        let size = self.0.lock().map_err(|_| windows::core::Error::from(E_FAIL))?.len();
+        if stat.is_null() {
+            return Err(E_INVALIDARG.into());
+        }
+        unsafe { *stat = STATSTG { r#type: STGTY_STREAM.0 as u32, cbSize: size, ..Default::default() } };
+        Ok(())
+    }
+
+    fn SetSize(&self, _: u64) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn CopyTo(&self, _: windows::core::Ref<IStream>, _: u64, _: *mut u64, _: *mut u64) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn Commit(&self, _: &STGC) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn Revert(&self) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn LockRegion(&self, _: u64, _: u64, _: &LOCKTYPE) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn UnlockRegion(&self, _: u64, _: u64, _: u32) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn Clone(&self) -> windows::core::Result<IStream> {
+        Err(E_NOTIMPL.into())
     }
 }
 
@@ -755,7 +842,7 @@ pub fn thumb(
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, click);
     let holder = match picture {
-        Some(p) => holder.child(img(p).w(px(w)).h(px(h)).object_fit(ObjectFit::Cover)),
+        Some(p) => holder.child(img(crate::photo::file(p)).w(px(w)).h(px(h)).object_fit(ObjectFit::Cover)),
         None => holder,
     };
     holder
@@ -814,6 +901,25 @@ mod tests {
         let s = open(&path, Duration::from_secs(2)).unwrap();
         let f = s.frames.recv_timeout(Duration::from_secs(10)).unwrap();
         assert!(f.pts >= Duration::from_millis(1900), "{:?}", f.pts);
+    }
+
+    #[test]
+    fn a_sealed_video_plays_without_a_plain_copy() {
+        if !crate::vp9::has_mp4() {
+            eprintln!("пропущено: в Windows нет декодеров H.264 и AAC");
+            return;
+        }
+        let path = std::env::temp_dir().join(format!("ciel-test-sealed-{}.mp4", std::process::id()));
+        let mut out = crate::vault::Writer::create(&path).unwrap();
+        std::io::Write::write_all(&mut out, include_bytes!("../assets/demo.mp4")).unwrap();
+        drop(out);
+        let s = open(&path, Duration::from_secs(2)).unwrap();
+        assert!(s.audio.is_some());
+        let f = s.frames.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(f.pts >= Duration::from_millis(1900), "{:?}", f.pts);
+        assert_eq!((f.w, f.h), (320, 240));
+        drop(s);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

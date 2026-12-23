@@ -405,7 +405,7 @@ impl Previews {
         tokio::spawn(async move {
             let Ok(_permit) = gate.acquire().await else { return };
             let part = path.with_extension("part");
-            if client.download_media(&media, &part).await.is_ok() && std::fs::rename(&part, &path).is_ok() {
+            if save_sealed(&client, &media, &part).await.is_ok() && std::fs::rename(&part, &path).is_ok() {
                 let _ = tx.send(Event::MediaReady { chat, id, path }).await;
             } else if let Ok(mut a) = asked.lock() {
                 // Не вышло: при следующем показе чата попробуем ещё раз.
@@ -443,7 +443,7 @@ impl Previews {
         tokio::spawn(async move {
             let Ok(_permit) = gate.acquire().await else { return };
             let part = path.with_extension("part");
-            if client.download_media(&size, &part).await.is_ok() && std::fs::rename(&part, &path).is_ok() {
+            if save_sealed(&client, &size, &part).await.is_ok() && std::fs::rename(&part, &path).is_ok() {
                 let _ = tx.send(Event::MediaReady { chat, id, path }).await;
             }
         });
@@ -474,13 +474,31 @@ impl Previews {
         tokio::spawn(async move {
             let Ok(_permit) = GATE.acquire().await else { return };
             let part = path.with_extension("part");
-            if client.download_media(&d, &part).await.is_ok() && std::fs::rename(&part, &path).is_ok() {
+            if save_sealed(&client, &d, &part).await.is_ok() && std::fs::rename(&part, &path).is_ok() {
                 let _ = tx.send(Event::GifReady { chat, id, path }).await;
             } else if let Ok(mut a) = ASKED.lock() {
                 a.get_or_insert_default().remove(&(chat, id));
             }
         });
     }
+}
+
+/// Скачивает в кэш сразу зашифрованным: открытым этот файл на диске не бывает.
+async fn save_sealed<D: grammers_client::media::Downloadable>(client: &Client, what: &D, part: &std::path::Path) -> anyhow::Result<()> {
+    use std::io::Write as _;
+    let mut out = crate::vault::Writer::create(part)?;
+    let mut chunks = client.iter_download(what);
+    let done = async {
+        while let Some(chunk) = chunks.next().await? {
+            out.write_all(&chunk)?;
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    if done.is_err() {
+        let _ = std::fs::remove_file(part);
+    }
+    done
 }
 
 /// Уже скачанная картинка сообщения: чат из кэша сразу выглядит как обычно и не прыгает,
@@ -1145,7 +1163,7 @@ impl Avatars {
             let Ok(_permit) = gate.acquire().await else { return };
             let Ok(Some(photo)) = peer.photo(false).await else { return };
             let part = path.with_extension("part");
-            if client.download_media(&photo, &part).await.is_ok() && std::fs::rename(&part, &path).is_ok() {
+            if save_sealed(&client, &photo, &part).await.is_ok() && std::fs::rename(&part, &path).is_ok() {
                 let _ = tx.send(Event::Avatar { chat: id, path }).await;
             }
         });
@@ -1611,6 +1629,7 @@ async fn handle_cmd(
         }
         Cmd::SendFiles { chat, paths, caption, reply_to } => {
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
+            let sent = paths.clone();
             let files = paths
                 .into_iter()
                 .map(|p| {
@@ -1626,13 +1645,17 @@ async fn handle_cmd(
                 match send_album(client, tx, chat, peer, album, caption, reply_to).await {
                     Ok(sent) => topic = topic.or(sent),
                     // Первый не ушёл: вернём подпись в поле. Дальше подпись уже у получателя.
-                    Err(e) if n == 0 => return Err(e),
+                    Err(e) if n == 0 => {
+                        outgoing::forget_pasted(sent);
+                        return Err(e);
+                    }
                     Err(e) => {
                         let _ = tx.send(Event::Error(tf!("Отправилось не всё: {e}", "Not everything was sent: {e}"))).await;
                         break;
                     }
                 }
             }
+            outgoing::forget_pasted(sent);
         }
         Cmd::Search { chat, query } => {
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;

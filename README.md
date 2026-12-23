@@ -39,7 +39,8 @@
 - **Groups and channels**: create them; edit name, photo, link, invite links, join requests, permissions, admins, bans and topics; upgrade a basic group.
 - **Account**: your profile, active devices, privacy settings and the blocked list.
 - **Also**: silent and scheduled sending; chat export to HTML and JSON; translation by Telegram; message filters.
-- **Privacy**: ghost mode (no read marks, no story views) and keeping messages that others deleted or edited, both off by default; streamer mode hides names and numbers.
+- **Voice calls**: one-to-one, with echo cancellation and device choice; through a proxy only after a warning, and then over Telegram relays.
+- **Privacy**: ghost mode (no read marks, no story views) and keeping messages that others deleted or edited, both off by default; streamer mode hides names and numbers. Photos, videos, voice messages and avatars are cached encrypted and read into memory; a readable file appears only when you save or open it yourself.
 - **Desktop manners**: tray icon with notifications, taskbar flash, optional close-to-tray, local cache so the chat list appears at once.
 - **No telemetry.** Your session and cache stay in `%APPDATA%\cielgram-rs`. Optional features contact other services only for what they need: update checks ask GitHub, currency hints ask frankfurter.dev for a rate.
 
@@ -77,7 +78,7 @@ $env:CIEL_DEMO = "1"; cargo run --release
 
 ## Status
 
-Usable for daily reading and writing. **Not there yet:** calls, payments and Premium features, several accounts in one window. The newest features have had little testing on real accounts. See the [roadmap](docs/ROADMAP.md) and the list of [concrete tasks](docs/TASKS.md).
+Usable for daily reading and writing. **Not there yet:** video and group calls, payments and Premium features, several accounts in one window. The newest features have had little testing on real accounts. See the [roadmap](docs/ROADMAP.md) and the list of [concrete tasks](docs/TASKS.md).
 
 ## Join in
 
@@ -95,7 +96,7 @@ Pick a task from [docs/TASKS.md](docs/TASKS.md): each one says what to do, where
 
 **Что уже есть:** вход по номеру и коду, облачному паролю или QR; список чатов с папками, поиском и контактами; группы с темами; отправка, ответ, правка, удаление, реакции, закреплённые, отметки о прочтении; выделение нескольких сообщений; оформление текста и подсказки по @участникам и :эмодзи; фото с просмотрщиком, альбомы, GIF, анимированные стикеры, кастомные эмодзи; запись и проигрывание голосовых, видео в окне, общие медиа в профиле; просмотр историй; опросы и викторины; кнопки и команды ботов; создание и настройка групп и каналов; свой профиль, устройства, приватность и чёрный список; отправка без звука и по расписанию; экспорт чата; перевод; фильтры сообщений; режим призрака, режим стримера и сохранение удалённых и изменённых; значок в трее и уведомления.
 
-**Чего пока нет:** звонков, оплаты и функций Premium, нескольких аккаунтов в одном окне. Самые новые функции мало проверялись на настоящих аккаунтах.
+**Чего пока нет:** видеозвонков и групповых звонков, оплаты и функций Premium, нескольких аккаунтов в одном окне. Самые новые функции мало проверялись на настоящих аккаунтах.
 
 **Установка:** скачайте на странице [Releases](https://github.com/ctyzc/cielgram/releases/latest) установщик `cielgram-setup-vX.Y.Z.exe` (права администратора не нужны; установленная копия сама предлагает обновления) или zip, который можно распаковать куда угодно. Если в вашей сборке нет вшитых ключей (например, при сборке из исходников), первый экран попросит ваши `api_id` и `api_hash`: получите их на <https://my.telegram.org> (API development tools) и вставьте. Они сохранятся только на вашем компьютере, в `%APPDATA%\cielgram-rs\config.txt`. Не публикуйте эти значения.
 

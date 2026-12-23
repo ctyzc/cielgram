@@ -12,6 +12,8 @@ src/
   theme.rs, icons.rs colours, radii, timings, icon sets
   tray.rs, desktop.rs, clipboard_image.rs        Windows: tray, dialogs and browser, clipboard
   history_cache.rs, kept.rs                      recent history; deleted and edited messages
+  vault.rs           the media cache is encrypted: write with vault::Writer, read with vault::open, show with photo::file
+  calls/             voice calls: ntgcalls connection and audio devices
   migrated.rs        basic group upgraded to a supergroup: one history, two sets of message numbers
   markup.rs          formatting marks in the input field and drafts
   audio.rs, voice.rs, video.rs, photo.rs, outgoing.rs       media

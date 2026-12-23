@@ -125,6 +125,7 @@ async fn send_files(
     topic: Option<i32>,
     how: How,
 ) {
+    let all = paths.clone();
     let files = paths
         .into_iter()
         .map(|p| {
@@ -147,6 +148,8 @@ async fn send_files(
         }
         left.extend(names);
     }
+    // Неотправленное вернётся в окно для повтора; остальное из буфера стираем.
+    crate::outgoing::forget_pasted(all.into_iter().filter(|p| !left.contains(p)));
     if let Some((n, error)) = failed {
         // Первая часть не ушла — вернуть и подпись; иначе подпись уже у получателя.
         let text = if n == 0 { caption } else { String::new() };

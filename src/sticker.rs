@@ -170,7 +170,7 @@ impl Stickers {
 /// Файл стикера, но не больше `MAX_FILE`.
 fn read(path: &Path) -> anyhow::Result<Vec<u8>> {
     let mut file = Vec::new();
-    std::fs::File::open(path)?.take(MAX_FILE as u64 + 1).read_to_end(&mut file)?;
+    crate::vault::open(path)?.take(MAX_FILE as u64 + 1).read_to_end(&mut file)?;
     anyhow::ensure!(file.len() <= MAX_FILE, "слишком большой файл");
     Ok(file)
 }

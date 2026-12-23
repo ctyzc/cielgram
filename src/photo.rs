@@ -49,6 +49,12 @@ pub fn source(path: PathBuf, w: f32, h: f32) -> ImageSource {
     }))
 }
 
+/// Картинка целиком из файла кэша или пользователя. Вместо `img(путь)`: тот не читает зашифрованное.
+pub fn file(path: impl Into<PathBuf>) -> ImageSource {
+    let key = Key::full(path.into());
+    ImageSource::Custom(Arc::new(move |window, cx| window.use_asset::<Fitted>(&key, cx)?.map(Ok)))
+}
+
 impl Key {
     pub fn full(path: PathBuf) -> Self {
         Self { path, w: 0, h: 0 }
@@ -87,7 +93,8 @@ fn render(key: &Key) -> Option<Arc<RenderImage>> {
 
 pub fn decode(path: &std::path::Path) -> Option<DynamicImage> {
     // Формат определяем по содержимому: расширение у присланного файла может врать.
-    let mut reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    let file = std::io::BufReader::new(crate::vault::open(path).ok()?);
+    let mut reader = ImageReader::new(file).with_guessed_format().ok()?;
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_SIDE);
     limits.max_image_height = Some(MAX_SIDE);

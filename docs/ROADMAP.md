@@ -9,7 +9,7 @@ Status of each stage. The concrete tasks live in [TASKS.md](TASKS.md). / Кон�
 | 3. Media | Photos and viewer, files, voice, audio, video, GIF, stickers, custom emoji, shared media | ✅ done |
 | 4. Groups, profiles, settings | Profiles, group and channel management, own profile, devices, privacy, blocked list | 🔶 several accounts are missing |
 | 5. Extra features | Ghost mode, kept messages, filters, streamer mode, translation, chat export, scheduled sending | ✅ done |
-| 6. Heavy things | Stories, polls, bots, installer and auto-update; mini apps, calls, payments, Premium | 🔶 calls and payments are missing |
+| 6. Heavy things | Stories, polls, bots, installer and auto-update; mini apps, calls, payments, Premium | 🔶 video and group calls and payments are missing |
 
 ## Principles / Принципы
 

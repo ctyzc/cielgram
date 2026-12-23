@@ -2,7 +2,7 @@
 //! Одновременно играет только одно сообщение.
 
 use crate::lang::tr;
-use std::{fs::File, io::BufReader, path::Path, time::Duration};
+use std::{io::BufReader, path::Path, time::Duration};
 
 use gpui_kit::*;
 use rodio::{DeviceSinkBuilder, MixerDeviceSink, Source, buffer::SamplesBuffer};
@@ -118,14 +118,18 @@ impl Player {
 /// Открывает файл: Ogg/Opus (голосовые Telegram) декодируем сами, остальное отдаём rodio.
 /// Вызывать из фонового потока.
 pub fn open(path: &Path) -> anyhow::Result<Clip> {
-    let file = File::open(path)?;
+    let file = crate::vault::open(path)?;
     match opus_pure::OggOpusReader::new(BufReader::new(file)) {
         Ok(reader) => Ok(Box::new(decode_opus(reader)?)),
-        Err(_) => Ok(Box::new(rodio::Decoder::try_from(File::open(path)?)?)),
+        Err(_) => {
+            let file = crate::vault::open(path)?;
+            let len = file.len();
+            Ok(Box::new(rodio::Decoder::builder().with_data(BufReader::new(file)).with_byte_len(len).with_seekable(true).build()?))
+        }
     }
 }
 
-fn decode_opus(mut reader: opus_pure::OggOpusReader<BufReader<File>>) -> anyhow::Result<SamplesBuffer> {
+fn decode_opus(mut reader: opus_pure::OggOpusReader<BufReader<crate::vault::Reader>>) -> anyhow::Result<SamplesBuffer> {
     const RATE: i32 = 48_000;
     let head = reader.head().clone();
     let channels = head.channel_count as usize;
@@ -230,6 +234,20 @@ mod tests {
     // Не `*`: вместе с ним пришёл бы макрос `test` из gpui.
     use super::{Duration, Source, demo_tone, open, progress};
 
+    /// Голосовые и музыка из кэша зашифрованы: играются без открытой копии.
+    #[test]
+    fn a_sealed_file_is_decoded() {
+        if !crate::vp9::has_mp4() {
+            return;
+        }
+        let path = std::env::temp_dir().join(format!("ciel-audio-sealed-{}.m4a", std::process::id()));
+        let mut out = crate::vault::Writer::create(&path).unwrap();
+        std::io::Write::write_all(&mut out, include_bytes!("../assets/demo.mp4")).unwrap();
+        drop(out);
+        assert!(super::open(&path).unwrap().next().is_some());
+        let _ = std::fs::remove_file(path);
+    }
+
     #[test]
     fn progress_is_clamped() {
         let s = Duration::from_secs;
@@ -283,4 +301,5 @@ pub fn demo_tone(seconds: u32) -> Vec<u8> {
         Ok(out)
     };
     make().unwrap_or_default()
+
 }

@@ -63,6 +63,13 @@ pub fn is_pasted(path: &Path) -> bool {
         && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("paste-"))
 }
 
+/// Отправленная картинка из буфера в папке больше не нужна.
+pub fn forget_pasted(paths: impl IntoIterator<Item = PathBuf>) {
+    for path in paths.into_iter().filter(|p| is_pasted(p)) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

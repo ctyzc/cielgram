@@ -179,7 +179,7 @@ fn avatars(client: &Client, tx: &Tx, people: &mut [Person], known: &HashMap<i64,
             let Ok(Some(photo)) = who.photo(false).await else { continue };
             // Своё расширение: то же фото может качать список чатов.
             let part = path.with_extension("story-part");
-            if client.download_media(&photo, &part).await.is_ok() && std::fs::rename(&part, &path).is_ok() {
+            if super::save_sealed(&client, &photo, &part).await.is_ok() && std::fs::rename(&part, &path).is_ok() {
                 let _ = tx.send(Event::Stories(Reply::Avatar { peer: id, path })).await;
             }
         }
@@ -496,7 +496,7 @@ async fn thumb(client: &Client, peer: i64, id: i32) -> anyhow::Result<PathBuf> {
             if !path.exists() {
                 let size = d.thumbs().into_iter().filter(|s| matches!(s, S::Size(_) | S::Progressive(_) | S::Cached(_))).max_by_key(|s| s.size()).ok_or_else(gone)?;
                 let part = path.with_extension("part");
-                client.download_media(&size, &part).await?;
+                super::save_sealed(client, &size, &part).await?;
                 std::fs::rename(&part, &path)?;
             }
             Ok(path)
@@ -515,8 +515,8 @@ async fn download(client: &Client, media: Option<Media>, path: &Path) -> anyhow:
     let unsupported = || anyhow::anyhow!(tr("такую историю показать не получается", "this story cannot be shown"));
     let part = path.with_extension("part");
     match media {
-        Some(Media::Photo(p)) => client.download_media(&p, &part).await?,
-        Some(Media::Document(d)) if d.size().is_some_and(|s| s <= MAX_BYTES) => client.download_media(&d, &part).await?,
+        Some(Media::Photo(p)) => super::save_sealed(client, &p, &part).await?,
+        Some(Media::Document(d)) if d.size().is_some_and(|s| s <= MAX_BYTES) => super::save_sealed(client, &d, &part).await?,
         _ => return Err(unsupported()),
     }
     std::fs::rename(&part, path)?;

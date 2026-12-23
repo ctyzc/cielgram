@@ -113,7 +113,7 @@ pub(super) fn avatar(id: i64, name: &str, picture: Option<std::path::PathBuf>, s
         .items_center()
         .justify_center()
         .map(|d| match picture {
-            Some(path) => d.child(img(path).size(px(size)).rounded(px(radius)).object_fit(ObjectFit::Cover)),
+            Some(path) => d.child(img(crate::photo::file(path)).size(px(size)).rounded(px(radius)).object_fit(ObjectFit::Cover)),
             None => d
                 .bg(linear_gradient(180., linear_color_stop(c(top), 0.), linear_color_stop(c(bottom), 1.)))
                 .text_size(px(size * 0.4))

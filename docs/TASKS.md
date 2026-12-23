@@ -16,7 +16,7 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) first: it explains the `Cmd` / `Event` r
 | 16 | SOCKS5 and MTProxy ✅ (not yet tried with a real MTProxy) | | |
 | 17–21 | Settings, download progress, kept messages, ghost mode, installer and auto-update ✅ | | |
 | 22 | More tests for `tg` helpers (entities, media info) | S | no |
-| 23 | Voice and video calls | L | yes |
+| 23 | Voice calls ✅; video and group calls | L | yes |
 | 24 | Posting your own stories ✅ (not yet tried on a real account) | | |
 | 25 | Bot mini apps ✅ (not yet tried with a real bot) | | |
 
@@ -33,6 +33,6 @@ Done tasks are kept as one line each; their history is in git.
 **Where:** `spans()`, `media_info()`, `service_text()` in `src/tg/mod.rs`; move the pure parts into functions that take plain data.
 **Done when:** `cargo test` covers emoji and Cyrillic offsets.
 
-## 23. Calls / Звонки
-**What:** one-to-one voice calls first. Telegram calls need its own key exchange and media transport, so start with a short design note in the issue.
-**Done when:** a call with an official client connects and both sides hear each other.
+## 23. Video calls / Видеозвонки
+**What:** add video to one-to-one calls, then group calls. Start with a short design note in the issue.
+**Done when:** a video call with an official client shows both pictures.

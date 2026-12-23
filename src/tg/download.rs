@@ -89,7 +89,12 @@ async fn write_parts(
     part: &Path,
 ) -> anyhow::Result<bool> {
     let (chat, id) = ticket.key;
-    let mut file = std::fs::File::create(part)?;
+    // В кэш — зашифрованным, в папку пользователя — обычным файлом.
+    let mut file: Box<dyn std::io::Write + Send> = if part.starts_with(crate::outgoing::temp_media()) {
+        Box::new(crate::vault::Writer::create(part)?)
+    } else {
+        Box::new(std::fs::File::create(part)?)
+    };
     let mut got = 0u64;
     let mut shown = None;
     // Размер неизвестен: идём по порядку одним запросом за другим.

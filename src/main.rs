@@ -47,6 +47,7 @@ mod theme;
 mod ui;
 mod update;
 mod update_view;
+mod vault;
 mod video;
 mod voice;
 mod vp9;
@@ -77,6 +78,14 @@ fn main() {
     // Настройки нужны раньше сети: режим призрака должен действовать с первого запроса.
     settings::load(&data_dir());
     extras::load(&data_dir());
+    // Кэш картинок и видео зашифрован; всё, что лежит открытым (от прошлых сборок), стирается.
+    // Демо берёт случайный ключ и чужое не трогает.
+    if std::env::var_os("CIEL_DEMO").is_none() {
+        vault::init(&data_dir());
+        vault::sweep(&outgoing::temp_media());
+        vault::sweep(&data_dir().join("avatars"));
+    }
+    vault::clear_opened();
     // Кэш переписок. В демо только по просьбе и в своей временной папке.
     if std::env::var_os("CIEL_DEMO").is_none() {
         history_cache::init(data_dir().join("cache"));

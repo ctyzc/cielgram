@@ -90,7 +90,7 @@ async fn fetch(previews: Previews, client: Client, tx: Tx, batch: Vec<i64>) {
         });
         let path = previews.dir.join(format!("emoji_{id}.{ext}"));
         let part = path.with_extension("part");
-        if client.download_media(&media, &part).await.is_ok() && std::fs::rename(&part, &path).is_ok() {
+        if super::save_sealed(&client, &media, &part).await.is_ok() && std::fs::rename(&part, &path).is_ok() {
             let _ = tx.send(Event::EmojiReady { id, path }).await;
         } else {
             asked(|a| a.remove(&id));

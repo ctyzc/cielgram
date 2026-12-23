@@ -667,7 +667,7 @@ impl Cielgram {
                     this.audio.stop();
                     this.start_viewer((chat, id), true, window, cx);
                 }))
-                .children(picture.map(|p| img(p).w(px(96.)).h(px(160.)).object_fit(ObjectFit::Cover)))
+                .children(picture.map(|p| img(crate::photo::file(p)).w(px(96.)).h(px(160.)).object_fit(ObjectFit::Cover)))
                 .children(video.then(|| div().absolute().right(px(6.)).bottom(px(4.)).text_xs().text_color(hsla(0., 0., 1., 0.95)).child("▶")))
         });
         let more = (person.stories.len() as i32) < self.stories.total;

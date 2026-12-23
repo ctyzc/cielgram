@@ -68,7 +68,7 @@ async fn download(client: &Client, photo: tl::enums::Photo) -> Option<std::path:
     let path = std::env::temp_dir().join("cielgram-rs").join("media").join(format!("me-{}.jpg", raw.id));
     if !path.exists() {
         let part = path.with_extension("part");
-        client.download_media(&Photo::from_raw(photo.clone()), &part).await.ok()?;
+        super::save_sealed(client, &Photo::from_raw(photo.clone()), &part).await.ok()?;
         std::fs::rename(&part, &path).ok()?;
     }
     Some(path)

@@ -94,6 +94,15 @@ fn open_path(path: &std::path::Path) {
     if crate::desktop::demo() {
         return;
     }
+    // Файл из кэша зашифрован: другой программе отдаётся обычная копия, до выхода или следующего запуска.
+    let plain;
+    let path = if crate::vault::is_sealed(path) {
+        let Ok(copy) = crate::vault::plain_copy(path) else { return };
+        plain = copy;
+        &plain
+    } else {
+        path
+    };
     let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
 }
 
@@ -108,7 +117,7 @@ fn save_to_downloads(path: &std::path::Path, stem: &str) -> std::io::Result<()> 
         to = dir.join(format!("{stem} ({n}).{ext}"));
         n += 1;
     }
-    std::fs::copy(path, to).map(|_| ())
+    crate::vault::export(path, &to)
 }
 
 /// Имя для сохранённого фото: то, что было у присланного файла, без пути и запретных знаков.
@@ -2081,7 +2090,7 @@ impl Cielgram {
             .enumerate()
             .map(|(i, (path, kind))| {
                 let body = if *kind == outgoing::Kind::Photo {
-                    div().child(img(path.clone()).w(px(96.)).h(px(64.)).object_fit(ObjectFit::Contain))
+                    div().child(img(crate::photo::file(path.clone())).w(px(96.)).h(px(64.)).object_fit(ObjectFit::Contain))
                 } else {
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     let icon = match kind {
@@ -3468,7 +3477,7 @@ fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<
                 let picture = if mi.animated {
                     st.stickers.show(p).map(ImageSource::from)
                 } else {
-                    st.stickers.still(p).then(|| ImageSource::from(p.clone()))
+                    st.stickers.still(p).then(|| crate::photo::file(p.clone()))
                 };
                 match picture {
                     Some(picture) => holder.child(img(picture).size(px(160.)).object_fit(ObjectFit::Contain)).into_any_element(),

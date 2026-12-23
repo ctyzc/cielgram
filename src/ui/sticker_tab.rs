@@ -102,7 +102,7 @@ pub(super) fn view(
                     let cells = shown.iter().enumerate().skip(row * COLS).take(COLS).map(|(i, sticker)| {
                         let id = sticker.id;
                         let picture = match st.thumbs.get(&id) {
-                            Some(path) => img(path.clone()).size(px(CELL - 6.)).object_fit(ObjectFit::Contain).into_any_element(),
+                            Some(path) => img(crate::photo::file(path.clone())).size(px(CELL - 6.)).object_fit(ObjectFit::Contain).into_any_element(),
                             None => {
                                 if st.asked_thumbs.insert(id) {
                                     missing.push(id);
