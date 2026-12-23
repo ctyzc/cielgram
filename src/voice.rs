@@ -90,28 +90,75 @@ fn push(into: &Mutex<Captured>, rate: u32, block: &[f32]) {
     }
 }
 
-fn listen(into: &Mutex<Captured>, stop: &AtomicBool) -> anyhow::Result<()> {
-    use rodio::Source;
-    let mic = rodio::microphone::MicrophoneBuilder::new().default_device()?.default_config()?.open_stream()?;
-    let channels = usize::from(mic.channels().get());
-    let rate = mic.sample_rate().get();
-    let mut frame = Vec::with_capacity(channels);
-    let mut block = Vec::with_capacity(rate as usize / 50);
-    for sample in mic {
-        if stop.load(Ordering::Relaxed) {
-            return Ok(());
+/// Пропуск кусочка звука и подобное: запись идёт дальше. Windows сообщает о разрыве
+/// почти всегда уже на первых отсчётах после включения микрофона.
+fn survivable(kind: cpal::ErrorKind) -> bool {
+    use cpal::ErrorKind as K;
+    matches!(kind, K::Xrun | K::RealtimeDenied | K::DeviceChanged)
+}
+
+fn listen(into: &Arc<Mutex<Captured>>, stop: &AtomicBool) -> anyhow::Result<()> {
+    use cpal::SampleFormat as F;
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    let device = cpal::default_host()
+        .default_input_device()
+        .ok_or_else(|| anyhow::anyhow!(tr("микрофон не найден", "no microphone found")))?;
+    let config = device.default_input_config()?;
+    let format = config.sample_format();
+    let config = config.config();
+    let stream = match format {
+        F::F32 => open::<f32>(&device, config, into),
+        F::I16 => open::<i16>(&device, config, into),
+        F::I24 => open::<cpal::I24>(&device, config, into),
+        F::I32 => open::<i32>(&device, config, into),
+        F::U16 => open::<u16>(&device, config, into),
+        F::U8 => open::<u8>(&device, config, into),
+        _ => anyhow::bail!(tr("неизвестный формат звука у микрофона", "the microphone uses an unknown sample format")),
+    }?;
+    stream.play()?;
+    let started = std::time::Instant::now();
+    while !stop.load(Ordering::Relaxed) {
+        {
+            let c = lock(into);
+            if c.error.is_some() {
+                break;
+            }
+            if c.samples.is_empty() && started.elapsed() > Duration::from_secs(4) {
+                anyhow::bail!(tr("микрофон не передаёт звук", "the microphone sends no sound"));
+            }
         }
-        frame.push(sample);
-        if frame.len() == channels {
-            block.push(frame.iter().sum::<f32>() / channels as f32);
-            frame.clear();
-        }
-        if block.len() >= rate as usize / 50 {
-            push(into, rate, &block);
-            block.clear();
-        }
+        std::thread::sleep(Duration::from_millis(20));
     }
-    anyhow::bail!(tr("микрофон отключился", "the microphone was disconnected"))
+    Ok(())
+}
+
+fn open<T>(device: &cpal::Device, config: cpal::StreamConfig, into: &Arc<Mutex<Captured>>) -> anyhow::Result<cpal::Stream>
+where
+    T: cpal::SizedSample,
+    f32: cpal::FromSample<T>,
+{
+    use cpal::Sample;
+    use cpal::traits::DeviceTrait;
+    let channels = usize::from(config.channels).max(1);
+    let rate = config.sample_rate;
+    let (data, failed) = (into.clone(), into.clone());
+    let stream = device.build_input_stream(
+        config,
+        move |input: &[T], _: &cpal::InputCallbackInfo| {
+            let block: Vec<f32> = input
+                .chunks_exact(channels)
+                .map(|frame| frame.iter().map(|s| f32::from_sample(*s)).sum::<f32>() / channels as f32)
+                .collect();
+            push(&data, rate, &block);
+        },
+        move |e: cpal::Error| {
+            if !survivable(e.kind()) {
+                lock(&failed).error = Some(e.to_string());
+            }
+        },
+        None,
+    )?;
+    Ok(stream)
 }
 
 fn generate(into: &Mutex<Captured>, stop: &AtomicBool) {
@@ -237,6 +284,13 @@ mod tests {
         let packets = reader.packets().map(Result::unwrap).count();
         let _ = std::fs::remove_file(&voice.path);
         assert!((100..=102).contains(&packets), "{packets}");
+    }
+
+    #[test]
+    fn a_gap_in_the_sound_does_not_end_the_recording() {
+        assert!(survivable(cpal::ErrorKind::Xrun));
+        assert!(!survivable(cpal::ErrorKind::DeviceNotAvailable));
+        assert!(!survivable(cpal::ErrorKind::StreamInvalidated));
     }
 
     #[test]

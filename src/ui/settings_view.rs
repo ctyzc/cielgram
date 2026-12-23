@@ -28,6 +28,13 @@ impl Cielgram {
         let rows = SECTIONS.iter().enumerate().map(|(i, (icon, tile, ru, en))| {
             let on = self.settings_section == i;
             let ink = if on { theme::OUT_FG } else { theme::FG };
+            // Цветной акцент красит плитку значка; на выбранной (светлой) строке — сам значок.
+            let (tile_bg, tile_ink) = match (theme::tinted(), on) {
+                (true, false) => (theme::out_bg(), theme::OUT_FG),
+                (true, true) => (theme::OUT_FG, theme::out_bg()),
+                (false, false) => (*tile, 0xffffff),
+                (false, true) => (theme::OUT_FG, 0xffffff),
+            };
             div()
                 .id(("section", i))
                 .mx_2()
@@ -53,8 +60,8 @@ impl Cielgram {
                         .items_center()
                         .justify_center()
                         .rounded(px(7.))
-                        .bg(c(if on { theme::OUT_FG } else { *tile }))
-                        .child(mac::icon(*icon, 16., 0xffffff)),
+                        .bg(c(tile_bg))
+                        .child(mac::icon(*icon, 16., tile_ink)),
                 )
                 .child(div().flex_1().min_w_0().truncate().child(tr(ru, en)))
                 .child(mac::icon(IconName::ChevronRight, 15., if on { theme::OUT_FG } else { theme::SUB }))

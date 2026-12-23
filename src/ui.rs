@@ -13,6 +13,7 @@ mod profile;
 mod settings_view;
 mod qr;
 mod sticker_tab;
+mod ticks;
 mod translate;
 mod voice;
 
@@ -215,7 +216,8 @@ fn flash_if_unfocused() {
 }
 
 impl Cielgram {
-    pub fn new(tg: tg::Handle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(mut tg: tg::Handle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let cached = std::mem::take(&mut tg.cached);
         let phone = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Номер телефона, +7…", "Phone number, +7…")));
         let code = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Код из Telegram", "Code from Telegram")));
         let password =
@@ -277,6 +279,9 @@ impl Cielgram {
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.mark_seen(cx);
+            } else if let Some(rec) = &mut this.voice {
+                // Отпускание кнопки можем не увидеть: случайный щелчок потом не должен отправить.
+                rec.held = None;
             }
         })
         .detach();
@@ -306,7 +311,7 @@ impl Cielgram {
         .detach();
         sticker_timer(cx);
 
-        Self {
+        let mut this = Self {
             key_id,
             key_hash,
             staged: Vec::new(),
@@ -377,7 +382,13 @@ impl Cielgram {
             drafts: Drafts::default(),
             search,
             screen_gen: 0,
+        };
+        for event in cached {
+            this.on_event(event, window, cx);
         }
+        // Первый кадр показывается целиком, без проявления из пустоты.
+        this.screen_gen = 0;
+        this
     }
 
     fn submit(&mut self, kind: u8, window: &mut Window, cx: &mut Context<Self>) {
@@ -2546,6 +2557,7 @@ impl Cielgram {
         };
 
         // Смена чата: панель плавно проявляется.
+        let first = self.screen_gen == 0;
         let pane = div()
             .flex_1()
             .min_w_0()
@@ -2557,7 +2569,7 @@ impl Cielgram {
             .child(pane).with_animation(
             ("pane", self.screen_gen),
             Animation::new(theme::FADE).with_easing(theme::ease_out_cubic),
-            |el, t| el.opacity(t),
+            move |el, t| el.opacity(if first { 1.0 } else { t }),
         );
 
         let menu = self.menu.map(|(id, pos)| self.menu_view(id, pos, cx));
@@ -2687,7 +2699,7 @@ impl Cielgram {
                 mac::round_button("send", IconName::ArrowUp, lit)
                     .on_click(cx.listener(|this, _, window, cx| this.submit(3, window, cx)))
             } else {
-                mac::round_button("mic", IconName::Mic, false).on_click(cx.listener(|this, _, _, cx| this.start_voice(cx)))
+                mac::round_button("mic", IconName::Mic, false).on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.start_voice(cx)))
             })
     }
 }
@@ -3080,9 +3092,6 @@ fn bubble(
     if m.deleted {
         stamp = tf!("🗑 удалено  {stamp}", "🗑 deleted  {stamp}");
     }
-    if m.outgoing {
-        stamp.push_str(if m.read { "  ✓✓" } else { "  ✓" });
-    }
     // Простое сообщение: время в той же строке, что и текст.
     let inline = extra.is_none() && card.is_none() && m.reactions.is_empty() && m.history.is_empty();
     // Фото без подписи, реакций и правок: время лежит прямо на нём.
@@ -3094,13 +3103,27 @@ fn bubble(
             .right(px(6.))
             .bottom(px(6.))
             .px(px(7.))
+            .flex()
+            .items_center()
+            .gap(px(3.))
             .rounded_full()
             .bg(hsla(0., 0., 0.0, 0.5))
             .text_xs()
             .text_color(hsla(0., 0., 1.0, 0.95))
             .child(stamp.clone())
+            // Поверх снимка обе галочки белые: различаются числом.
+            .children(m.outgoing.then(|| ticks::ticks(m.read, 0xffffff, 0xffffff)))
     });
-    let stamp = div().flex_none().ml_auto().text_xs().text_color(c(date)).child(stamp);
+    let stamp = div()
+        .flex_none()
+        .ml_auto()
+        .flex()
+        .items_center()
+        .gap(px(3.))
+        .text_xs()
+        .text_color(c(date))
+        .child(stamp)
+        .children(m.outgoing.then(|| ticks::ticks(m.read, date, theme::read_tick())));
     let (text, stamp) = match text {
         Some(text) if inline => (
             Some(div().flex().flex_wrap().items_end().gap_x_2().child(div().min_w_0().max_w_full().child(text)).child(stamp)),
@@ -3263,10 +3286,11 @@ impl Render for Cielgram {
                 this.update(cx, |this, cx| this.video_action(action, cx)).ok();
             })
         });
+        let first = self.screen_gen == 0;
         div().relative().size_full().bg(c(theme::BACKDROP)).text_color(c(theme::FG)).child(body.with_animation(
             ("screen", self.screen_gen),
             Animation::new(theme::SLIDE).with_easing(theme::ease_out_cubic),
-            |el, t| el.opacity(t),
+            move |el, t| el.opacity(if first { 1.0 } else { t }),
         ))
         .children(before_login.then(|| {
             div()

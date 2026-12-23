@@ -52,6 +52,14 @@ pub fn out_dark() -> bool {
 pub fn on_colors() -> (u32, u32) {
     if out_dark() { (FG, OUT_FG) } else { (out_bg(), out_fg()) }
 }
+/// Галочки прочитанного: голубые и на тёмном, и на светлом пузыре.
+pub fn read_tick() -> u32 {
+    if out_dark() { 0x5eb5f7 } else { 0x1b86e0 }
+}
+/// Цветной ли акцент: графит по умолчанию значки настроек не красит.
+pub fn tinted() -> bool {
+    !out_dark()
+}
 /// Цвет упоминаний, хэштегов и карточек ссылок.
 pub fn link(outgoing: bool) -> u32 {
     if outgoing && !out_dark() { 0x1d5fbf } else { 0x7ab3ff }

@@ -82,7 +82,7 @@ impl Cielgram {
                     rows.push(field(tr("Имя пользователя", "Username"), format!("@{}", i.username)));
                 }
                 if !i.phone.is_empty() {
-                    rows.push(field(tr("Телефон", "Phone"), i.phone.clone()));
+                    rows.push(field(tr("Телефон", "Phone"), crate::phone::format(&i.phone)));
                 }
                 if !i.about.is_empty() {
                     rows.push(field(tr("О себе", "Bio"), i.about.clone()));

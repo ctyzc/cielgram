@@ -12,6 +12,7 @@ mod translate;
 mod kept;
 mod model;
 mod outgoing;
+mod phone;
 mod photo;
 mod settings;
 mod sticker;
