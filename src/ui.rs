@@ -1555,7 +1555,8 @@ impl Cielgram {
                     .child(div().text_color(c(theme::FG)).child(if self.filters.list.borrow().hides(chat, id, m.outgoing, &m.text) {
                         tr("Скрыто фильтром", "Hidden by a filter").to_string()
                     } else {
-                        short(&m.text, 140)
+                        // Спойлер и в результатах поиска остаётся скрытым.
+                        short(&crate::markup::mask(&m.text, &m.spans), 140)
                     }))
             })
             .collect();

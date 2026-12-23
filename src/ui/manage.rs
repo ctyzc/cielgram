@@ -654,7 +654,7 @@ impl Cielgram {
                     if let Some(screen) = &mut this.manage.screen {
                         screen.then = page.clone();
                     }
-                    let question = tf!("«{name}»: преобразовать в супергруппу? Отменить это нельзя. Прошлые сообщения останутся в Telegram, но здесь лента новой группы начнётся заново.", "“{name}”: upgrade to a supergroup? This cannot be undone. Old messages stay in Telegram, but here the new group starts with an empty feed.");
+                    let question = tf!("«{name}»: преобразовать в супергруппу? Отменить это нельзя. Прошлые сообщения останутся выше начала новой группы.", "“{name}”: upgrade to a supergroup? This cannot be undone. Old messages stay above the start of the new group.");
                     this.manage_ask(question, tr("Преобразовать", "Upgrade"), Request::Upgrade);
                     cx.notify();
                 }))

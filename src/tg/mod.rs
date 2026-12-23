@@ -205,6 +205,13 @@ fn service_text(a: &grammers_client::tl::enums::MessageAction, who: &str) -> Str
         A::ChatJoinedByLink(_) | A::ChatJoinedByRequest => tf!("{who} присоединился(ась)", "{who} joined"),
         A::ChatEditTitle(t) => tf!("{who} изменил(а) название: {}", "{who} changed the title: {}", t.title),
         A::ChatEditPhoto(_) => tf!("{who} сменил(а) фото чата", "{who} changed the chat photo"),
+        A::ChatDeletePhoto => tf!("{who} убрал(а) фото чата", "{who} removed the chat photo"),
+        A::ChatMigrateTo(_) | A::ChannelMigrateFrom(_) => tr("Группа стала супергруппой", "The group became a supergroup").to_string(),
+        A::TopicCreate(t) => tf!("{who} создал(а) тему «{}»", "{who} created the topic “{}”", t.title),
+        A::TopicEdit(_) => tf!("{who} изменил(а) тему", "{who} changed a topic"),
+        A::SetMessagesTtl(_) => tf!("{who} изменил(а) автоудаление сообщений", "{who} changed auto-delete"),
+        A::PhoneCall(_) => tr("Звонок", "Call").to_string(),
+        A::GroupCall(_) => tr("Групповой звонок", "Group call").to_string(),
         _ => tr("Служебное сообщение", "Service message").to_string(),
     }
 }
@@ -1474,7 +1481,13 @@ async fn handle_cmd(
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
             let (peer, id) = migrated::route(client, chat, peer, id).await?;
             let r = if remove { InputReactions::remove() } else { InputReactions::emoticon(emoji) };
-            client.send_reactions(peer, id, r).await?;
+            client.send_reactions(peer, id, r).await.map_err(|e| {
+                if e.to_string().contains("REACTION_INVALID") {
+                    anyhow::anyhow!(tr("Такая реакция в этом чате выключена", "This reaction is turned off in this chat"))
+                } else {
+                    e.into()
+                }
+            })?;
             if let Some(m) = client.get_messages_by_id(peer, &[id]).await?.into_iter().flatten().next() {
                 let _ = tx.send(Event::Reacted(to_msg(&m))).await;
             }
