@@ -13,6 +13,7 @@ use grammers_session::{storages::SqliteSession, types::PeerRef};
 use tokio::sync::mpsc;
 
 mod bots;
+mod cleanup;
 mod download;
 mod emoji;
 mod export;
@@ -780,7 +781,7 @@ async fn run(
                     return Ok(());
                 };
                 match cmd {
-                    Cmd::Send { .. } | Cmd::Forward { .. } | Cmd::SendSticker { .. } | Cmd::Scheduled(crate::schedule::Request::Text { .. }) => { let _ = texts.send(cmd); }
+                    Cmd::Send { .. } | Cmd::Forward { .. } | Cmd::ForwardMany { .. } | Cmd::SendSticker { .. } | Cmd::Scheduled(crate::schedule::Request::Text { .. }) => { let _ = texts.send(cmd); }
                     Cmd::SendFiles { .. } | Cmd::SendVoice { .. } | Cmd::Scheduled(crate::schedule::Request::Files { .. }) => { let _ = files.send(cmd); }
                     Cmd::Bot(request) => {
                         tokio::spawn(bots::run(client.clone(), tx.clone(), refs.clone(), request));
@@ -1412,6 +1413,9 @@ async fn handle_cmd(
             }
         }
         Cmd::Scheduled(request) => schedule::run(client, tx, refs, request).await,
+        cmd @ (Cmd::ForwardMany { .. } | Cmd::DeleteMany { .. } | Cmd::ClearHistory { .. } | Cmd::DeleteChat { .. }) => {
+            cleanup::run(client, tx, refs, cmd).await?
+        }
         Cmd::Mentions { chat } => {
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
             // Участников могут не показывать: тогда просто без подсказок.
@@ -1912,6 +1916,22 @@ pub fn demo() -> Handle {
                             Ok(format!("[{lang}] Демо-перевод сообщения {id}: так он выглядит под оригиналом."))
                         };
                         let _ = ev_tx.send(Event::Translated { chat, id, result }).await;
+                    }
+                    Cmd::DeleteMany { chat, ids, .. } => {
+                        let _ = ev_tx.send(Event::Deleted { chat: Some(chat), ids }).await;
+                    }
+                    Cmd::ForwardMany { to, ids, .. } => {
+                        for id in ids {
+                            sent += 1;
+                            let msg = Msg { chat_id: to, outgoing: true, text: format!("Пересланное сообщение {id}"), date: now, forwarded: Some("Анна".into()), ..Msg::blank(2000 + sent) };
+                            let _ = ev_tx.send(Event::New(msg)).await;
+                        }
+                    }
+                    Cmd::ClearHistory { chat, .. } => {
+                        let _ = ev_tx.send(Event::Cleared { chat }).await;
+                    }
+                    Cmd::DeleteChat { chat, .. } => {
+                        let _ = ev_tx.send(Event::ChatGone { chat }).await;
                     }
                     Cmd::Group(request) => {
                         let _ = ev_tx.send(Event::Group(demo_groups.handle(request))).await;

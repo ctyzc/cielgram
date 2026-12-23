@@ -313,6 +313,13 @@ pub enum Cmd {
     StickerThumbs { ids: Vec<i64> },
     SendSticker { chat: i64, id: i64, reply_to: Option<i32> },
     SendVoice { chat: i64, voice: Voice, reply_to: Option<i32> },
+    /// Выделенные сообщения: переслать и удалить разом.
+    ForwardMany { from: i64, to: i64, ids: Vec<i32> },
+    DeleteMany { chat: i64, ids: Vec<i32>, revoke: bool },
+    /// Стереть переписку, оставив чат; `revoke` — и у собеседника.
+    ClearHistory { chat: i64, revoke: bool },
+    /// Удалить личный чат или выйти из группы и канала.
+    DeleteChat { chat: i64, revoke: bool },
     /// Участники группы для подсказок по «@».
     Mentions { chat: i64 },
     /// Группы и каналы: создание и участники.
@@ -412,6 +419,10 @@ pub enum Event {
     StickerThumb { id: i64, path: std::path::PathBuf },
     Group(crate::groups::Reply),
     Mentions { chat: i64, list: Vec<Mention> },
+    /// Переписка стёрта.
+    Cleared { chat: i64 },
+    /// Чат удалён или покинут.
+    ChatGone { chat: i64 },
     Shared(crate::shared::Reply),
     Export(crate::export::Reply),
     Poll(crate::poll::Reply),

@@ -3,6 +3,7 @@
 mod album;
 mod bench;
 mod bots;
+mod cleanup;
 mod compose;
 mod contacts;
 mod emoji_text;
@@ -23,6 +24,7 @@ mod settings_view;
 mod shared;
 mod qr;
 mod schedule;
+mod select;
 mod sticker_tab;
 mod ticks;
 mod translate;
@@ -206,6 +208,9 @@ pub struct Cielgram {
     password: Entity<InputState>,
     compose: Entity<InputState>,
     composer: compose::Composer,
+    /// Выделенные сообщения открытого чата, общие с отрисовщиком строк.
+    selection: Rc<RefCell<select::Selection>>,
+    confirm_cleanup: Option<cleanup::Confirm>,
     forum: forum::Forum,
     /// Недописанный текст других чатов.
     drafts: Drafts,
@@ -339,7 +344,7 @@ impl Cielgram {
                     cx.notify();
                 } else if this.voice.is_some() {
                     this.cancel_voice(cx);
-                } else if !this.schedule_escape(cx) {
+                } else if !this.schedule_escape(cx) && !this.cleanup_escape(cx) {
                     this.close_profile_on_esc(cx);
                 }
             }
@@ -440,6 +445,8 @@ impl Cielgram {
             password,
             compose,
             composer: compose::Composer::new(window, cx),
+            selection: Default::default(),
+            confirm_cleanup: None,
             forum: Default::default(),
             drafts: Drafts::default(),
             search,
@@ -553,6 +560,8 @@ impl Cielgram {
             }
             Event::Group(reply) => self.group_event(reply, window, cx),
             Event::Mentions { chat, list } => self.set_mentions(chat, list, cx),
+            Event::Cleared { chat } => self.history_cleared(chat, cx),
+            Event::ChatGone { chat } => self.chat_gone(chat, cx),
             Event::Shared(reply) => {
                 self.shared.accept(reply);
                 cx.notify();
@@ -1303,6 +1312,7 @@ impl Cielgram {
             }
         }
         self.picked.set(None);
+        self.selection.borrow_mut().clear();
         self.cancel_staged(cx);
         self.reply = None;
         self.editing = None;
@@ -1485,7 +1495,13 @@ impl Cielgram {
                     .gap_3()
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        let _ = this.tg.cmds.send(Cmd::Forward { from, to, id });
+                        let many = std::mem::take(&mut this.selection.borrow_mut().forward);
+                        if many.is_empty() {
+                            let _ = this.tg.cmds.send(Cmd::Forward { from, to, id });
+                        } else {
+                            this.end_selection(cx);
+                            let _ = this.tg.cmds.send(Cmd::ForwardMany { from, to, ids: many });
+                        }
                         this.forwarding = None;
                         this.open_chat(to, window, cx);
                     }))
@@ -1529,6 +1545,7 @@ impl Cielgram {
             || self.filters.open
             || self.groups.covering()
             || self.composer.covering()
+            || self.confirm_cleanup.is_some()
             || self.export.covering();
         if self.info_open && !covered {
             self.info_open = false;
@@ -1604,7 +1621,8 @@ impl Cielgram {
             .border_color(c(0x2a2c33))
             .overflow_hidden()
             .children(rows)
-            .child(self.export_menu_item(chat, cx));
+            .child(self.export_menu_item(chat, cx))
+            .children(self.cleanup_menu_items(chat, cx));
         let close = cx.listener(|this: &mut Self, _: &MouseDownEvent, _, cx| {
             this.chat_menu = None;
             cx.notify();
@@ -2111,8 +2129,10 @@ impl Cielgram {
                     let _ = this.tg.cmds.send(Cmd::Pin { chat, id, pin: !is_pinned });
                 }
             })));
+        list = list.child(item("m-select", tr("Выбрать", "Select"), false, cx, Box::new(move |this, _, cx| this.start_selection(id, cx))));
         list = list.child(item("m-forward", tr("Переслать", "Forward"), false, cx, Box::new(move |this, window, cx| {
             if let Some(chat) = this.selected {
+                this.selection.borrow_mut().forward.clear();
                 this.forwarding = Some((chat, id));
                 this.forward_search.update(cx, |s, cx| {
                     s.set_value("", window, cx);
@@ -2579,6 +2599,8 @@ impl Cielgram {
         let translations = self.translations.clone();
         let this = cx.entity().downgrade();
         let row_motion = self.rows.clone();
+        let selection = self.selection.clone();
+        let chat_open = self.selected.unwrap_or_default();
         let list = MessageScroller::new("history", self.scroller.clone(), move |ix, window, cx| {
             // Список сообщает только о смене «прокручено / внизу», но не о том, что дошли до начала.
             // Поэтому спрашиваем о старых, когда рисуются первые строки.
@@ -2644,6 +2666,7 @@ impl Cielgram {
                 extra = media_block(&m, &media_state.borrow(), &weak);
             }
             let key = (m.chat_id, id);
+            let m_selectable = m.service.is_none();
             let pop = row_motion.borrow().pop(key);
             let under = bots::inline(&m, &media_state.borrow().pressed, &weak);
             let row = bubble(&m, quote, picked.get() == Some(id), visual, extra, card, &weak, text, under, pop)
@@ -2664,6 +2687,13 @@ impl Cielgram {
                     w_open.update(cx, |this, cx| this.open_menu(id, pos, cx)).ok();
                 })
                 .into_any_element();
+            let sel = selection.borrow();
+            let row = if sel.active_in(chat_open) && m_selectable {
+                select::selectable(row, id, sel.has(id), &this)
+            } else {
+                row
+            };
+            drop(sel);
             rows::row(&row_motion, key, spaced(row), window)
         })
         .with_row_style(StyleRefinement::default().pb_0());
@@ -2797,6 +2827,7 @@ impl Cielgram {
                     .children(self.emoji_open.then(|| self.emoji_view(cx)))
                     .children(self.unsent_voice_strip(id, cx))
                     .child(match (&self.voice, self.start_bar(id, cx)) {
+                        _ if self.selecting() => self.selection_bar(cx),
                         (Some(rec), _) => self.recording_bar(rec, cx),
                         (None, Some(start)) => start,
                         (None, None) => self.compose_bar(cx),
@@ -2851,11 +2882,12 @@ impl Cielgram {
         });
         let bot_dialog = self.bot_dialog(cx);
         let link = self.link_dialog(cx);
+        let cleanup = self.cleanup_dialog(cx);
         let forward = self.motion.forward.sample("forward", self.forwarding, theme::BOX, window, cx).map(|((from, id), shown, open)| {
             let view = self.forward_view(from, id, shown, cx);
             if open { view } else { motion::shield(view) }
         });
-        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(confirm).children(filters).children(export).children(polls).children(scheduled).children(bot_dialog).children(link)
+        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(confirm).children(filters).children(export).children(polls).children(scheduled).children(bot_dialog).children(link).children(cleanup)
     }
 
     /// Шапка открытого чата: капсула с собеседником и капсула с кнопками.

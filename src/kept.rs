@@ -20,6 +20,14 @@ impl Kept {
         self.load(chat)
     }
 
+    /// Историю чата стёрли сами: сохранённое из неё тоже.
+    pub fn forget(&mut self, chat: i64) {
+        self.chats.remove(&chat);
+        if let Some(dir) = &self.dir {
+            let _ = std::fs::remove_file(dir.join(format!("{chat}.json")));
+        }
+    }
+
     pub fn put(&mut self, msg: &Msg) {
         self.load(msg.chat_id).insert(msg.id, msg.clone());
         let Some(dir) = &self.dir else { return };
