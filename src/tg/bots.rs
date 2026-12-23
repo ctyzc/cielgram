@@ -4,7 +4,7 @@ use anyhow::Context as _;
 use grammers_client::{Client, tl};
 use grammers_session::types::{PeerKind, PeerRef};
 
-use super::{Refs, Tx};
+use super::{Refs, Tx, miniapp};
 use crate::{
     bots::{Action, Answer, BotChat, Button, Command, Keyboard, Markup, Reply, Request, Tint, Why, url_action},
     lang::tr,
@@ -33,7 +33,7 @@ fn inline_button(b: tl::enums::KeyboardInlineButton) -> Button {
         T::Copy(x) => Action::Copy(x.copy_text),
         T::UserProfile(x) => Action::Profile(x.user_id),
         T::Disabled => Action::Disabled,
-        T::WebView(_) => Action::Unsupported(Why::WebApp),
+        T::WebView(x) => Action::WebApp(x.url),
         T::Game => Action::Unsupported(Why::Game),
         T::Buy => Action::Unsupported(Why::Payment),
         T::SwitchInline(_) => Action::Unsupported(Why::SwitchInline),
@@ -51,7 +51,7 @@ fn keyboard_button(b: tl::enums::KeyboardButton) -> Button {
         T::RequestGeoLocation => Action::Unsupported(Why::Location),
         T::RequestPoll(_) => Action::Unsupported(Why::Poll),
         T::RequestPeer(_) | T::InputButtonTypeRequestPeer(_) => Action::Unsupported(Why::Peer),
-        T::SimpleWebView(_) => Action::Unsupported(Why::WebApp),
+        T::SimpleWebView(x) => Action::WebApp(x.url),
     };
     Button { text: b.text, action, tint: tint(b.style) }
 }
@@ -112,6 +112,26 @@ fn found(refs: &Refs, chat: i64) -> anyhow::Result<PeerRef> {
 
 pub(super) async fn run(client: Client, tx: Tx, refs: Refs, request: Request) {
     let reply = match request {
+        Request::App(launch) => {
+            let page = miniapp::page(&client, &refs, &launch).await.map_err(|e| explain(&e.to_string()));
+            Reply::App { launch, page }
+        }
+        Request::AppData { bot, button, data } => {
+            if let Err(e) = miniapp::send_data(&client, &refs, bot, button, data).await {
+                let _ = tx.send(Event::Error(explain(&e.to_string()))).await;
+            }
+            return;
+        }
+        Request::AppInvoke { bot, req, method, params } => {
+            // Отказ уходит странице как есть: она различает коды Telegram.
+            let result = miniapp::invoke(&client, &refs, bot, method, params).await.map_err(|e| e.to_string());
+            Reply::AppInvoked { bot, req, result }
+        }
+        Request::AppKeep { chat, bot, query_id } => {
+            // Не продлилось — окно всё равно остаётся, приложение само покажет отказ.
+            let _ = miniapp::keep_alive(&client, &refs, chat, bot, query_id).await;
+            return;
+        }
         Request::Callback { chat, id, data } => {
             let result = press(&client, &refs, chat, id, data.clone()).await.map_err(|e| explain(&e.to_string()));
             Reply::Answer { chat, id, data, result }
@@ -179,7 +199,11 @@ async fn info(client: &Client, refs: &Refs, chat: i64) -> anyhow::Result<BotChat
             let Some(tl::enums::BotInfo::Info(mut bot)) = u.bot_info else { return Ok(BotChat::default()) };
             let about = bot.description.take().unwrap_or_default();
             bot.user_id = None;
-            BotChat { commands: commands(vec![bot.into()], &Default::default()), about }
+            let menu = match bot.menu_button.take() {
+                Some(tl::enums::BotMenuButton::Button(m)) if crate::bots::web_link(&m.url) => Some((m.text, m.url)),
+                _ => None,
+            };
+            BotChat { commands: commands(vec![bot.into()], &Default::default()), menu, about }
         }
         PeerKind::Channel => {
             let tl::enums::messages::ChatFull::Full(f) =
@@ -188,7 +212,7 @@ async fn info(client: &Client, refs: &Refs, chat: i64) -> anyhow::Result<BotChat
                 tl::enums::ChatFull::ChannelFull(c) => c.bot_info,
                 _ => Vec::new(),
             };
-            BotChat { commands: commands(infos, &usernames(f.users)), about: String::new() }
+            BotChat { commands: commands(infos, &usernames(f.users)), ..Default::default() }
         }
         PeerKind::Chat => {
             let chat_id = peer.id.bare_id().context(tr("чат не найден", "chat not found"))?;
@@ -197,7 +221,7 @@ async fn info(client: &Client, refs: &Refs, chat: i64) -> anyhow::Result<BotChat
                 tl::enums::ChatFull::Full(c) => c.bot_info.unwrap_or_default(),
                 _ => Vec::new(),
             };
-            BotChat { commands: commands(infos, &usernames(f.users)), about: String::new() }
+            BotChat { commands: commands(infos, &usernames(f.users)), ..Default::default() }
         }
     })
 }
@@ -250,6 +274,8 @@ async fn start(client: &Client, refs: &Refs, chat: i64, param: String) -> anyhow
 
 const DEMO_BOT: i64 = 6;
 const DEMO_NEW_BOT: i64 = 7;
+/// В демо окно всё равно показывает вшитую страницу.
+const DEMO_APP: &str = "https://ciel.localhost/demo";
 
 pub(super) fn demo_chats() -> Vec<Chat> {
     let mut bot = blank_chat(DEMO_BOT, "Демо-бот".into(), "ciel_demo_bot");
@@ -281,7 +307,7 @@ fn demo_history() -> Vec<Msg> {
         vec![button("Открыть сайт", Action::Url("https://example.com/page".into())), button("Копировать код", Action::Copy("CIEL-2026".into()))],
         vec![
             Button { tint: Some(Tint::Success), ..button("Оплатить", Action::Unsupported(Why::Payment)) },
-            Button { tint: Some(Tint::Primary), ..button("Приложение", Action::Unsupported(Why::WebApp)) },
+            Button { tint: Some(Tint::Primary), ..button("Приложение", Action::WebApp(DEMO_APP.into())) },
             Button { tint: Some(Tint::Danger), ..button("Выключена", Action::Disabled) },
         ],
     ]);
@@ -289,6 +315,7 @@ fn demo_history() -> Vec<Msg> {
         rows: vec![
             vec![button("Привет", Action::Send), button("Помощь", Action::Send)],
             vec![button("Мой номер", Action::Unsupported(Why::Phone)), button("Где я", Action::Unsupported(Why::Location))],
+            vec![button("Заказ", Action::WebApp(DEMO_APP.into()))],
         ],
         single_use: false,
         placeholder: "Выберите пункт".into(),
@@ -305,6 +332,7 @@ fn demo_info() -> BotChat {
     BotChat {
         commands: vec![command("start", "Начать заново"), command("help", "Что умеет бот"), command("settings", "Настройки")],
         about: "Я показываю, как выглядят боты в cielgram.".into(),
+        menu: Some(("Меню".into(), DEMO_APP.into())),
     }
 }
 
@@ -350,6 +378,17 @@ pub(super) async fn demo(cmd: &Cmd, tx: &async_channel::Sender<Event>, next: &mu
                 }
             };
             send(Event::Bot(Reply::Answer { chat: *chat, id: *id, data: data.clone(), result })).await;
+        }
+        Cmd::Bot(Request::App(launch)) => {
+            let page = Ok(crate::miniapp::Page { bot: DEMO_BOT, title: "Демо-бот".into(), url: DEMO_APP.into(), query_id: None });
+            send(Event::Bot(Reply::App { launch: launch.clone(), page })).await;
+        }
+        Cmd::Bot(Request::AppInvoke { bot, req, .. }) => {
+            send(Event::Bot(Reply::AppInvoked { bot: *bot, req: req.clone(), result: Ok("[\"ciel\"]".into()) })).await;
+        }
+        Cmd::Bot(Request::AppData { data, .. }) => {
+            *next += 2;
+            send(Event::New(demo_msg(DEMO_BOT, 101 + *next, false, &format!("Бот получил данные: {data}"), None))).await;
         }
         Cmd::Bot(Request::Resolve { username, start }) => {
             let chat = demo_chats().into_iter().find(|c| c.username.eq_ignore_ascii_case(username));

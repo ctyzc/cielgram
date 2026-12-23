@@ -5,6 +5,7 @@ mod album;
 mod bench;
 pub use bench::launched;
 mod bots;
+mod miniapp;
 mod cleanup;
 mod compose;
 mod contacts;
@@ -158,6 +159,7 @@ pub struct Cielgram {
     export: export::ExportUi,
     filters: filters::FilterUi,
     bots: bots::Bots,
+    apps: miniapp::MiniApps,
     translations: Rc<RefCell<crate::translate::Translations>>,
     /// Состояние возможностей cielgram, см. `ui/extras.rs`.
     extra: extras::State,
@@ -418,6 +420,7 @@ impl Cielgram {
             export: export::ExportUi::new(window, cx),
             filters: filters::FilterUi::new(window, cx),
             bots: Default::default(),
+            apps: Default::default(),
             translations: Default::default(),
             extra: Default::default(),
             info: HashMap::new(),
@@ -3161,6 +3164,7 @@ impl Cielgram {
                     .pr_1()
                     .flex()
                     .items_center()
+                    .children(self.menu_app_button(cx))
                     .child(self.compose_field(
                         Input::new(&self.compose).appearance(false).bordered(false).on_paste(move |item, _, cx| {
                             let Some(path) = save_pasted(item) else { return false };

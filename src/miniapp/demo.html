@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { margin: 0; padding: 14px; font: 14px "Segoe UI", sans-serif; background: #141414; color: #f2f2f2; }
+  button { display: block; width: 100%; margin: 6px 0; padding: 9px; border: 1px solid #2e2e2e; border-radius: 16px; background: #1f1f1f; color: inherit; font: inherit; cursor: pointer; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; color: #8b8b8b; }
+</style>
+<h3>Демо мини-приложения</h3>
+<button data-e="web_app_setup_main_button" data-d='{"is_visible":true,"text":"Заказать","is_active":true}'>Главная кнопка</button>
+<button data-e="web_app_setup_back_button" data-d='{"is_visible":true}'>Кнопка «Назад»</button>
+<button data-e="web_app_open_popup" data-d='{"title":"Окно","message":"Его показала страница","buttons":[{"id":"yes","type":"ok"},{"id":"no","type":"destructive","text":"Удалить"}]}'>Всплывающее окно</button>
+<button data-e="web_app_open_link" data-d='{"url":"https://example.com/page"}'>Ссылка</button>
+<button data-e="web_app_request_phone" data-d=''>Спросить номер</button>
+<button data-e="web_app_invoke_custom_method" data-d='{"req_id":"1","method":"getStorageKeys","params":{}}'>Облачное хранилище</button>
+<button data-e="web_app_data_send" data-d='{"data":"пицца"}'>Отправить данные боту</button>
+<pre id="log"></pre>
+<script>
+  const post = (e, d) => window.TelegramWebviewProxy.postEvent(e, d);
+  const log = s => { document.getElementById("log").textContent = s + "\n" + document.getElementById("log").textContent; };
+  window.Telegram = { WebView: { receiveEvent: (e, d) => { if (e !== "theme_changed") log(e + " " + JSON.stringify(d)); } } };
+  for (const b of document.querySelectorAll("button")) b.onclick = () => post(b.dataset.e, b.dataset.d);
+  post("web_app_ready", "");
+  post("web_app_request_viewport", "");
+</script>

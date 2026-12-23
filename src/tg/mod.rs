@@ -15,6 +15,7 @@ use tokio::sync::mpsc;
 mod account;
 mod me;
 mod bots;
+mod miniapp;
 mod cleanup;
 mod download;
 mod emoji;

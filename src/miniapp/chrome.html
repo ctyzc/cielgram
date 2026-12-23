@@ -1,0 +1,68 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+  html, body { height: 100%; overflow: hidden; font: 14px "Segoe UI", sans-serif; }
+  body { display: flex; flex-direction: column; background: var(--bg); color: var(--fg); }
+  header { height: 44px; flex: none; display: flex; align-items: center; justify-content: center; position: relative; border-bottom: 1px solid var(--line); }
+  #title { font-weight: 600; max-width: 60%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  #back { position: absolute; left: 8px; border: 0; background: none; color: inherit; font: inherit; padding: 5px 10px; border-radius: 16px; cursor: pointer; }
+  #back:hover { background: #ffffff18; }
+  main { flex: 1; display: flex; align-items: center; justify-content: center; color: var(--sub); }
+  footer { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px 10px; background: var(--panel); border-top: 1px solid var(--line); }
+  footer:empty { display: none; }
+  button.big { height: 40px; border: 0; border-radius: 20px; font: 600 14px "Segoe UI", sans-serif; cursor: pointer; }
+  button.big:hover { opacity: .85; }
+  button.big:disabled { opacity: .5; cursor: default; }
+  #shade { position: fixed; inset: 0; background: #0000008c; display: none; align-items: center; justify-content: center; }
+  #sheet { width: min(340px, calc(100% - 32px)); max-height: calc(100% - 32px); padding: 16px; display: flex; flex-direction: column; gap: 10px; border-radius: 20px; background: var(--bg); border: 1px solid var(--line); }
+  #head { font-weight: 600; }
+  #text { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg); }
+  #choices { display: flex; flex-direction: column; gap: 6px; }
+</style>
+<header><button id="back" hidden>‹ <span id="backtext"></span></button><div id="title"></div></header>
+<main id="wait">…</main>
+<footer id="buttons"></footer>
+<div id="shade"><div id="sheet"><div id="head"></div><div id="text"></div><div id="choices"></div></div></div>
+<script>
+  const $ = id => document.getElementById(id);
+  const say = (a, id) => window.ipc.postMessage(JSON.stringify({ a, id: id || "" }));
+  function big(text, color, ink, act, off) {
+    const b = document.createElement("button");
+    b.className = "big";
+    b.textContent = text;
+    b.style.background = color;
+    b.style.color = ink;
+    b.disabled = off;
+    b.onclick = act;
+    return b;
+  }
+  window.draw = v => {
+    const t = v.theme, s = document.documentElement.style;
+    s.setProperty("--bg", t.bg_color);
+    s.setProperty("--panel", t.secondary_bg_color);
+    s.setProperty("--fg", t.text_color);
+    s.setProperty("--sub", t.hint_color);
+    s.setProperty("--line", t.section_separator_color);
+    document.querySelector("header").style.background = v.header;
+    $("title").textContent = v.title;
+    $("back").hidden = !v.back;
+    const rows = [];
+    for (const [name, b] of [["secondary", v.secondary], ["main", v.main]]) {
+      if (b) rows.push(big(b.progress ? "…" : b.text, b.color, b.ink, () => say(name), !b.active));
+    }
+    $("buttons").replaceChildren(...rows);
+    const p = v.popup;
+    $("shade").style.display = p ? "flex" : "none";
+    $("head").textContent = p ? p.title : "";
+    $("head").hidden = !p || !p.title;
+    $("text").textContent = p ? p.message : "";
+    $("choices").replaceChildren(...(p ? p.buttons : []).map((b, i) =>
+      big(b.text, i === 0 ? t.button_color : t.secondary_bg_color, b.danger ? t.destructive_text_color : i === 0 ? t.button_text_color : t.text_color, () => say("popup", b.id), false)));
+  };
+  $("back").onclick = () => say("back");
+  addEventListener("keydown", e => { if (e.key === "Escape") say("popup"); });
+  addEventListener("contextmenu", e => e.preventDefault());
+  say("ready");
+</script>
