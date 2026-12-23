@@ -142,13 +142,13 @@ mod tests {
         assert_eq!(gifs.0.borrow().players.len(), MAX_PLAYING);
         for _ in 0..500 {
             std::thread::sleep(Duration::from_millis(10));
-            // Как окно: после перерисовки каждый видимый заявляет о себе снова.
-            if gifs.tick(false).1 {
-                // Сначала отпускаем заём: `show` берёт его на запись.
-                let keys: Vec<_> = gifs.0.borrow().players.keys().copied().collect();
-                for key in keys {
-                    gifs.show(key);
-                }
+            gifs.tick(false);
+            // Видимые заявляют о себе на каждом шаге: на медленной машине декодер отвечает
+            // дольше `KEEP`, и без этого плеер забыли бы раньше, чем признали сломанным.
+            // Сначала отпускаем заём: `show` берёт его на запись.
+            let keys: Vec<_> = gifs.0.borrow().players.keys().copied().collect();
+            for key in keys {
+                gifs.show(key);
             }
             if gifs.0.borrow().players.is_empty() {
                 break;
