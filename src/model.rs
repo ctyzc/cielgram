@@ -302,6 +302,8 @@ pub enum Cmd {
     Group(crate::groups::Request),
     Export(crate::export::Request),
     Poll(crate::poll::Request),
+    /// Без звука, по расписанию и список запланированных, см. `schedule.rs`.
+    Scheduled(crate::schedule::Request),
     Translate { chat: i64, id: i32, lang: &'static str },
     /// Перевести набранный, ещё не отправленный текст.
     TranslateText { ticket: u64, text: String, lang: &'static str },
@@ -382,6 +384,7 @@ pub enum Event {
     Group(crate::groups::Reply),
     Export(crate::export::Reply),
     Poll(crate::poll::Reply),
+    Scheduled(crate::schedule::Reply),
     Translated { chat: i64, id: i32, result: Result<String, String> },
     TextTranslated { ticket: u64, result: Result<String, String> },
     Seen { chat: i64, seen: crate::seen::Seen },

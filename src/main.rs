@@ -22,6 +22,7 @@ mod outgoing;
 mod phone;
 mod photo;
 mod poll;
+mod schedule;
 mod settings;
 mod sticker;
 mod sticker_check;
