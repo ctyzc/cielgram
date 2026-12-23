@@ -10,6 +10,7 @@ mod rates;
 mod seen;
 mod groups;
 mod history_cache;
+mod icons;
 mod filters;
 mod privacy;
 mod translate;
@@ -77,7 +78,7 @@ fn main() {
     };
     tray::start();
     // Без набора значков кнопки компонентов (например «вниз») выходят пустыми кружками.
-    gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
+    gpui_kit::application().with_assets(icons::Icons).run(move |cx| {
         gpui_kit::init(cx);
         // Окно всегда тёмное: без этого при светлой теме Windows набранный текст чёрный на чёрном.
         gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);

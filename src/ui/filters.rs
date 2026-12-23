@@ -45,7 +45,7 @@ pub(super) fn placeholder(chat: i64, id: i32, weak: &WeakEntity<Cielgram>) -> Di
             .id(("hidden", id as usize))
             .px_3()
             .py_1()
-            .rounded(px(theme::R_BUBBLE))
+            .rounded(px(crate::extras::bubble_radius()))
             .bg(c(theme::IN_BG))
             .text_sm()
             .text_color(c(theme::SUB))

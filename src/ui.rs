@@ -3251,7 +3251,7 @@ fn bubble(
     let stamp = stamp.map(|s| div().flex().child(s));
 
     let shell = div()
-        .rounded(px(theme::R_BUBBLE))
+        .rounded(px(crate::extras::bubble_radius()))
         // «Хвостик»: угол со стороны отправителя чуть острее.
         .map(|d| if m.outgoing { d.rounded_br(px(TAIL)) } else { d.rounded_bl(px(TAIL)) })
         .text_color(c(fg))
@@ -3277,10 +3277,10 @@ fn bubble(
     let head = quote.is_some() || forwarded.is_some();
     let round = |on: bool, r: f32| if on { px(r) } else { px(0.) };
     let corners = Corners {
-        top_left: round(!head, theme::R_BUBBLE),
-        top_right: round(!head, theme::R_BUBBLE),
-        bottom_right: round(footless, if m.outgoing { TAIL } else { theme::R_BUBBLE }),
-        bottom_left: round(footless, if m.outgoing { theme::R_BUBBLE } else { TAIL }),
+        top_left: round(!head, crate::extras::bubble_radius()),
+        top_right: round(!head, crate::extras::bubble_radius()),
+        bottom_right: round(footless, if m.outgoing { TAIL } else { crate::extras::bubble_radius() }),
+        bottom_left: round(footless, if m.outgoing { crate::extras::bubble_radius() } else { TAIL }),
     };
     // Рамка выделения не должна съедать ширину снимка.
     let width = visual.width + if picked { 4. } else { 0. };
