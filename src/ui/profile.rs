@@ -2,7 +2,7 @@
 
 use gpui_kit::{assets::IconName, *};
 
-use super::{Cielgram, mac};
+use super::{Cielgram, mac, motion};
 use crate::{
     lang::tr,
     model::{ChatKind, Cmd},
@@ -114,6 +114,7 @@ impl Cielgram {
         if let Some(members) = members {
             content.push(mac::card(vec![div().px_3().pb_3().child(members).into_any_element()]).into_any_element());
         }
+        content.extend(self.shared_section(chat, cx));
         div()
             .flex_1()
             .min_w_0()
@@ -127,6 +128,10 @@ impl Cielgram {
                     cx.notify();
                 })),
             ))
-            .child(mac::page("profile-page", content))
+            .child({
+                // Сведения, которые пришли позже, проявляются.
+                let loaded = usize::from(self.info.contains_key(&chat));
+                motion::enter(mac::page("profile-page", content), ("profile-info", loaded), theme::FADE, |el, t| el.opacity(0.4 + 0.6 * t))
+            })
     }
 }

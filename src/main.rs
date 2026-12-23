@@ -3,6 +3,7 @@
 #[macro_use]
 mod lang;
 mod audio;
+mod bots;
 mod calc;
 mod clipboard_image;
 mod emoji;
@@ -24,6 +25,7 @@ mod photo;
 mod poll;
 mod schedule;
 mod settings;
+mod shared;
 mod sticker;
 mod sticker_check;
 mod sticker_fix;

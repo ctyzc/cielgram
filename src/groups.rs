@@ -101,7 +101,7 @@ pub struct Members {
     pub owner: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Request {
     Contacts,
     Create { channel: bool, title: String, photo: Option<PathBuf>, members: Vec<i64> },

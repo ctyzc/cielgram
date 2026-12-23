@@ -31,6 +31,10 @@ pub(super) struct State {
     /// Запись, удаление которой ждёт второго щелчка.
     deleting: Option<i32>,
     error: Option<String>,
+    /// Закрытое ещё дорисовывается, пока гаснет.
+    menu_shown: motion::Leaving<(i64, Point<Pixels>)>,
+    picker_shown: motion::Leaving<Picker>,
+    list_shown: motion::Leaving<i64>,
 }
 
 #[derive(Clone)]
@@ -40,6 +44,7 @@ enum Target {
     Move(Vec<i32>),
 }
 
+#[derive(Clone)]
 struct Picker {
     chat: i64,
     target: Target,
@@ -280,7 +285,7 @@ impl Cielgram {
     }
 
     /// Всё, что рисуется поверх окна.
-    pub(super) fn schedule_layers(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn schedule_layers(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         // Чат сменили — меню и окна к нему не относятся.
         let selected = self.selected;
         let s = &mut self.schedule;
@@ -294,15 +299,18 @@ impl Cielgram {
             s.open = None;
             s.editing = None;
         }
+        let menu = s.menu_shown.sample("send-menu", s.menu, theme::MENU, window, cx);
+        let list = s.list_shown.sample("scheduled-list", s.open, theme::BOX, window, cx);
+        let picker = s.picker_shown.sample("schedule-picker", s.picker.clone(), theme::BOX, window, cx);
+        let layer = |view: AnyElement, open: bool| if open { view } else { motion::shield(view) };
         let mut out = Vec::new();
-        out.extend(self.send_menu_view(cx));
-        out.extend(self.scheduled_list_view(cx));
-        out.extend(self.picker_view(cx));
+        out.extend(menu.map(|((chat, at), shown, open)| layer(self.send_menu_view(chat, at, shown, cx), open)));
+        out.extend(list.map(|(chat, shown, open)| layer(self.scheduled_list_view(chat, shown, cx), open)));
+        out.extend(picker.map(|(p, shown, open)| layer(self.picker_view(&p, shown, cx), open)));
         out
     }
 
-    fn send_menu_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (chat, at) = self.schedule.menu?;
+    fn send_menu_view(&self, chat: i64, at: Point<Pixels>, shown: f32, cx: &mut Context<Self>) -> AnyElement {
         let own = self.schedule.own.contains(&chat);
         let item = |id: &'static str, icon: IconName, text: &str| {
             div()
@@ -342,26 +350,20 @@ impl Cielgram {
             this.schedule.menu = None;
             cx.notify();
         });
-        Some(
-            deferred(
-                div().absolute().top_0().left_0().size_full().occlude().on_mouse_down(MouseButton::Left, close).child(
-                    anchored().anchor(Anchor::BottomRight).position(at - point(px(0.), px(16.))).snap_to_window_with_margin(px(8.)).child(
-                        motion::enter(
-                            div().relative().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(list),
-                            "send-menu",
-                            theme::MENU,
-                            |el, t| el.opacity(t).top(px((1.0 - t) * 8.0)),
-                        ),
-                    ),
-                ),
-            )
-            .with_priority(10)
-            .into_any_element(),
-        )
+        let card = div()
+            .relative()
+            .top(px((1.0 - shown) * 8.0))
+            .opacity(shown)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(list);
+        deferred(div().absolute().top_0().left_0().size_full().occlude().on_mouse_down(MouseButton::Left, close).child(
+            anchored().anchor(Anchor::BottomRight).position(at - point(px(0.), px(16.))).snap_to_window_with_margin(px(8.)).child(card),
+        ))
+        .with_priority(10)
+        .into_any_element()
     }
 
-    fn picker_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let p = self.schedule.picker.as_ref()?;
+    fn picker_view(&self, p: &Picker, shown: f32, cx: &mut Context<Self>) -> AnyElement {
         let own = self.schedule.own.contains(&p.chat);
         let moving = matches!(p.target, Target::Move(_));
         let title = match (moving, own) {
@@ -502,11 +504,10 @@ impl Cielgram {
             .children(silent)
             .children(p.error.clone().map(|e| div().text_sm().text_color(c(theme::RED)).child(e)))
             .child(mac::primary("picker-ok", &button).on_click(cx.listener(|this, _, window, cx| this.confirm_picker(window, cx))));
-        Some(deferred(mac::overlay(sheet)).with_priority(9).into_any_element())
+        deferred(mac::overlay_at(sheet, shown)).with_priority(9).into_any_element()
     }
 
-    fn scheduled_list_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let chat = self.schedule.open?;
+    fn scheduled_list_view(&self, chat: i64, shown: f32, cx: &mut Context<Self>) -> AnyElement {
         let own = self.schedule.own.contains(&chat);
         let entries = schedule::entries(self.schedule.lists.get(&chat).cloned().unwrap_or_default());
         let here = schedule::local(schedule::now());
@@ -527,7 +528,7 @@ impl Cielgram {
             .child(mac::sheet_header(title, close))
             .children(self.schedule.error.clone().map(|e| div().text_sm().text_color(c(theme::RED)).child(e)))
             .child(list);
-        Some(deferred(mac::overlay(sheet)).with_priority(8).into_any_element())
+        deferred(mac::overlay_at(sheet, shown)).with_priority(8).into_any_element()
     }
 
     fn scheduled_row(&self, chat: i64, e: Entry, here: Stamp, cx: &mut Context<Self>) -> Div {
