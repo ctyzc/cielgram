@@ -1959,6 +1959,11 @@ pub fn demo() -> Handle {
             if with_stories {
                 chats.extend(stories_demo::chats());
             }
+            // CIEL_DEMO_CHANNEL=1: канал, в котором я владелец (чат номер 90).
+            if std::env::var_os("CIEL_DEMO_CHANNEL").is_some() {
+                let news = Chat { id: 90, name: "Новости ciel".into(), last_text: "Вышла новая версия".into(), last_date: now - 60, unread: 0, kind: ChatKind::Channel, read_outbox: 20, pinned: false, muted: false, archived: false, unread_mark: false, top: 0, forum: false, username: String::new() };
+                chats.insert(1, news);
+            }
             let _ = ev_tx.send(Event::Phase(Phase::Ready { me: "demo".into() })).await;
             let mut demo_groups = groups::Demo::new(&chats);
             let mut demo_manage = manage::Demo::new(&chats);
@@ -2031,6 +2036,11 @@ pub fn demo() -> Handle {
                             let msg = Msg { chat_id: to, outgoing: true, text: format!("Пересланное сообщение {id}"), date: now, forwarded: Some("Анна".into()), ..Msg::blank(2000 + sent) };
                             let _ = ev_tx.send(Event::New(msg)).await;
                         }
+                    }
+                    Cmd::Forward { to, id, .. } => {
+                        sent += 1;
+                        let msg = Msg { chat_id: to, outgoing: true, text: format!("Пересланное сообщение {id}"), date: now, forwarded: Some("Анна".into()), ..Msg::blank(2000 + sent) };
+                        let _ = ev_tx.send(Event::New(msg)).await;
                     }
                     Cmd::ClearHistory { chat, .. } => {
                         let _ = ev_tx.send(Event::Cleared { chat }).await;
