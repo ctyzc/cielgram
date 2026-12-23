@@ -221,7 +221,6 @@ impl Cielgram {
             .relative()
             .flex()
             .flex_col()
-            .children(self.info_open.then(|| self.info_panel(chat, &name, cx)))
             .child(header)
             .child(div().id("topics").flex_1().min_h_0().overflow_y_scroll().children(rows))
             .children(self.error.clone().map(|e| div().px_4().py_2().text_sm().text_color(c(theme::RED)).child(e)))

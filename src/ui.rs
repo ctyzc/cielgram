@@ -8,6 +8,8 @@ mod gifs;
 mod groups;
 mod look;
 mod mac;
+mod profile;
+mod settings_view;
 mod qr;
 mod sticker_tab;
 mod translate;
@@ -102,6 +104,8 @@ pub struct Cielgram {
     translations: Rc<RefCell<crate::translate::Translations>>,
     info: HashMap<i64, ChatInfo>,
     settings_open: bool,
+    /// Открытый раздел настроек.
+    settings_section: usize,
     updates: Entity<crate::update_view::Updates>,
     media: Rc<RefCell<MediaState>>,
     audio: audio::Player,
@@ -286,6 +290,7 @@ impl Cielgram {
             translations: Default::default(),
             info: HashMap::new(),
             settings_open: std::env::var_os("CIEL_DEMO_SETTINGS").is_some(),
+            settings_section: 0,
             updates: cx.new(crate::update_view::Updates::new),
             media: Rc::new(RefCell::new(MediaState::default())),
             audio: Default::default(),
@@ -1056,7 +1061,10 @@ impl Cielgram {
     }
 
     fn open_chat(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_open = false;
         if self.selected == Some(id) && !self.is_forum(id) {
+            self.info_open = false;
+            cx.notify();
             self.mark_seen(cx);
             return;
         }
@@ -1244,229 +1252,6 @@ impl Cielgram {
             })
             .collect();
         col.children(rows).into_any_element()
-    }
-
-    fn info_panel(&mut self, chat: i64, title: &str, cx: &mut Context<Self>) -> AnyElement {
-        let members = self.members_section(chat, cx);
-        let ch = self.chats.iter().find(|c| c.id == chat);
-        let kind = match ch.map(|c| c.kind) {
-            Some(crate::model::ChatKind::Bot) => tr("бот", "bot"),
-            Some(crate::model::ChatKind::Group) => tr("группа", "group"),
-            Some(crate::model::ChatKind::Channel) => tr("канал", "channel"),
-            _ => tr("личный чат", "private chat"),
-        };
-        let mut col = div()
-            .id("info-panel")
-            .absolute()
-            .top_0()
-            .right_0()
-            .h_full()
-            .w(px(320.))
-            .occlude()
-            .overflow_y_scroll()
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .rounded(px(theme::R_PANEL))
-            .bg(c(theme::PANEL))
-            .border_1()
-            .border_color(c(0x2a2c33))
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .child(div().text_sm().text_color(c(theme::SUB)).child(tr("Профиль", "Profile")))
-                    .child(self.pill("info-close", "✕", cx, |this, _, cx| {
-                        this.info_open = false;
-                        cx.notify();
-                    })),
-            );
-        let avatar = div().size(px(96.)).flex().items_center().justify_center().rounded_full().overflow_hidden().bg(c(theme::DIALOG_ACTIVE));
-        col = col.child(div().flex().justify_center().py_2().child(match self.avatars.get(&chat).filter(|_| !privacy::on()) {
-            Some(p) => avatar.child(img(p.clone()).size(px(96.)).object_fit(ObjectFit::Cover)),
-            None => avatar.text_size(px(36.)).child(title.chars().next().map(|c| c.to_string()).unwrap_or_default()),
-        }));
-        col = col
-            .child(div().text_lg().text_color(c(theme::FG)).child(title.to_string()))
-            .child(div().text_sm().text_color(c(theme::SUB)).child(kind));
-        let row = |label: &str, value: String| {
-            div()
-                .py_1()
-                .child(div().text_xs().text_color(c(theme::SUB)).child(label.to_string()))
-                .child(div().text_color(c(theme::FG)).child(value))
-        };
-        match self.info.get(&chat).map(|i| privacy::info(privacy::on(), i)) {
-            None => col = col.child(div().text_color(c(theme::SUB)).child(tr("Загрузка…", "Loading…"))),
-            Some(i) => {
-                if !i.username.is_empty() {
-                    col = col.child(row(tr("Имя пользователя", "Username"), format!("@{}", i.username)));
-                }
-                if !i.phone.is_empty() {
-                    col = col.child(row(tr("Телефон", "Phone"), i.phone.clone()));
-                }
-                if !i.about.is_empty() {
-                    col = col.child(row(tr("О себе", "Bio"), i.about.clone()));
-                }
-                if i.members > 0 && !self.groups.lists(chat) {
-                    col = col.child(row(tr("Участников", "Member count"), i.members.to_string()));
-                }
-                if !i.list.is_empty() && members.is_none() {
-                    col = col.child(div().text_xs().text_color(c(theme::SUB)).pt_2().child(tr("Участники", "Members")));
-                    col = col.children(i.list.iter().map(|n| div().py_1().text_color(c(theme::FG)).child(n.clone())));
-                }
-            }
-        }
-        col = col.children(members);
-        deferred(col).with_priority(5).into_any_element()
-    }
-
-    fn settings_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let toggle = |this: &Self, key: &'static str, label: &str, hint: &str, on: bool, cx: &mut Context<Self>, set: fn(bool)| {
-            let _ = this;
-            div()
-                .id(key)
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_4()
-                .px_3()
-                .py_2()
-                .rounded(px(theme::R_BUTTON))
-                .cursor_pointer()
-                .hover(|s| s.bg(c(theme::DIALOG_OVER)))
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    set(!on);
-                    crate::settings::save();
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().text_color(c(theme::FG)).child(label.to_string()))
-                        .child(div().text_xs().text_color(c(theme::SUB)).child(hint.to_string())),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .px_3()
-                        .py_1()
-                        .rounded_full()
-                        .text_sm()
-                        .bg(if on { c(theme::on_colors().0) } else { c(theme::DIALOG_ACTIVE) })
-                        .text_color(if on { c(theme::on_colors().1) } else { c(theme::SUB) })
-                        .child(if on { tr("Вкл", "On") } else { tr("Выкл", "Off") }),
-                )
-        };
-        let card = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(toggle(self, "set-notify", tr("Уведомления", "Notifications"), tr("Всплывающее окно о новом сообщении, когда окно не в фокусе", "A popup for a new message while the window is not focused"), crate::settings::notify(), cx, crate::settings::set_notify))
-            .child(toggle(self, "set-flash", tr("Мигание на панели задач", "Taskbar flashing"), tr("Кнопка окна мигает при новом сообщении", "The window button flashes on a new message"), crate::settings::flash(), cx, crate::settings::set_flash))
-            .child(toggle(self, "set-tray", tr("Сворачивать в трей", "Close to tray"), tr("Крестик прячет окно в трей, выйти можно из меню значка", "The close button hides the window in the tray; quit from the icon menu"), crate::settings::close_to_tray(), cx, crate::settings::set_close_to_tray))
-            .child(toggle(self, "set-ghost", tr("Режим призрака", "Ghost mode"), tr("Собеседник не видит, что вы прочитали", "Others do not see that you have read their messages"), crate::settings::ghost(), cx, crate::settings::set_ghost))
-            .child(toggle(self, "set-keep", tr("Сохранять удалённые и изменённые", "Keep deleted and edited"), tr("Удалённые собеседником остаются у вас, у изменённых виден прежний текст", "Messages deleted by others stay with you, edited ones show the old text"), crate::settings::keep_deleted(), cx, crate::settings::set_keep_deleted))
-            .child(toggle(self, "set-streamer", tr("Режим стримера", "Streamer mode"), tr("Прячет имена, номера, аватарки и превью и убирает окно из захвата экрана", "Hides names, numbers, avatars and previews and removes the window from screen capture"), privacy::on(), cx, crate::settings::set_streamer))
-            .children((!privacy::apply_capture()).then(|| div().px_3().text_xs().text_color(c(theme::RED)).child(tr("Windows не дала убрать окно из захвата экрана", "Windows did not allow removing the window from screen capture"))))
-            .child(self.language_setting(cx))
-            .child(div().px_3().py_1().flex().child(self.pill("open-filters", tr("Фильтры сообщений…", "Message filters…"), cx, |this, _, cx| this.open_filters(cx))));
-        let card = card.child(self.look_settings(cx));
-        let card = card.child(
-            div()
-                .px_3()
-                .py_2()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().text_color(c(theme::FG)).child(tr("Кэш переписок", "Chat cache")))
-                .child(div().text_xs().text_color(c(theme::SUB)).child(tr(
-                    "Последние сообщения открытых чатов лежат на этом компьютере без шифрования, чтобы чат открывался сразу. Сохранённые удалённые сюда не входят.",
-                    "The latest messages of opened chats are stored on this computer unencrypted, so chats open at once. Kept deleted messages are not part of it.",
-                )))
-                .child(div().flex().child(self.pill(
-                    "cache-clear",
-                    &tf!("Очистить ({} КБ)", "Clear ({} KB)", crate::history_cache::size().div_ceil(1024)),
-                    cx,
-                    |this, _, cx| {
-                        crate::history_cache::clear();
-                        this.synced.clear();
-                        cx.notify();
-                    },
-                ))),
-        );
-        let card = card.child(
-            div()
-                .px_3()
-                .py_2()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(div().text_color(c(theme::FG)).child(tr("Прокси SOCKS5", "SOCKS5 proxy")))
-                .child(div().text_xs().text_color(c(theme::SUB)).child(tr("Пусто — без прокси. Пароль хранится на этом компьютере без шифрования.", "Empty means no proxy. The password is stored on this computer unencrypted.")))
-                .child(Input::new(&self.proxy_input))
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(self.pill("proxy-save", tr("Сохранить", "Save"), cx, |this, _, cx| this.save_proxy(cx)))
-                        .child(self.pill("proxy-restart", tr("Перезапустить", "Restart"), cx, |_, _, cx| {
-                            crate::RESTART.store(true, std::sync::atomic::Ordering::Relaxed);
-                            cx.quit();
-                        })),
-                )
-                .children(self.proxy_note.clone().map(|n| div().text_xs().text_color(c(theme::SUB)).child(n))),
-        );
-        let card = card
-            .child(toggle(self, "set-updates", tr("Проверять обновления", "Check for updates"), tr("Раз в сутки спрашивает GitHub о новой версии, ставит только после нажатия", "Asks GitHub for a new version once a day, installs only after you click"), crate::settings::check_updates(), cx, crate::settings::set_check_updates))
-            .child(div().flex().px_3().pt_2().child(self.pill("check-updates", &tf!("Проверить сейчас (версия {})", "Check now (version {})", crate::update::CURRENT), cx, |this, _, cx| {
-                this.updates.update(cx, |u, cx| u.check(true, cx));
-            })));
-        // Шапка с крестиком стоит на месте, прокручивается только то, что под ней.
-        let header =
-                div()
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .pb_2()
-                    .child(div().text_lg().text_color(c(theme::FG)).child(tr("Настройки", "Settings")))
-                    .child(self.pill("settings-close", "✕", cx, |this, _, cx| {
-                        this.settings_open = false;
-                        cx.notify();
-                    }));
-        let panel = div()
-            .w(px(460.))
-            .p_4()
-            .flex()
-            .flex_col()
-            .rounded(px(theme::R_PANEL))
-            .bg(c(theme::PANEL))
-            .border_1()
-            .border_color(c(0x2a2c33))
-            .min_h_0()
-            .child(header)
-            .child(card.id("settings-card").min_h_0().overflow_y_scroll());
-        deferred(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(hsla(0., 0., 0., 0.55))
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                    this.settings_open = false;
-                    cx.notify();
-                }))
-                .child(div().max_h_full().min_h_0().flex().flex_col().py_2().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(panel)),
-        )
-        .with_priority(20)
-        .into_any_element()
     }
 
     /// Окно выбора чата, в который переслать сообщение.
@@ -2382,6 +2167,7 @@ impl Cielgram {
             chats.iter().map(|ch| self.chat_row(ch, cx).into_any_element()).collect();
 
         let archived = self.chats.iter().any(|c| c.archived);
+        let in_settings = self.settings_open;
         let header = div()
             .h(px(48.))
             .flex_none()
@@ -2393,12 +2179,20 @@ impl Cielgram {
             .window_control_area(WindowControlArea::Drag)
             .child(
                 div().absolute().inset_0().flex().items_center().justify_center().font_weight(FontWeight::SEMIBOLD).child(
-                    if self.folder == ARCHIVE { tr("Архив", "Archive") } else { tr("Чаты", "Chats") },
+                    if in_settings {
+                        tr("Настройки", "Settings")
+                    } else if self.folder == ARCHIVE {
+                        tr("Архив", "Archive")
+                    } else {
+                        tr("Чаты", "Chats")
+                    },
                 ),
             )
             .child(mac::traffic_lights())
-            .child(mac::icon_button("open-new-chat", IconName::SquarePen)
-                .on_click(cx.listener(|this, _, window, cx| this.open_new_chat(window, cx))));
+            .children((!in_settings).then(|| {
+                mac::icon_button("open-new-chat", IconName::SquarePen)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_new_chat(window, cx)))
+            }));
         let search = div()
             .mx_3()
             .mb_1()
@@ -2483,11 +2277,17 @@ impl Cielgram {
             .border_color(c(theme::BORDER))
             .overflow_hidden()
             .child(header)
-            .child(search)
-            .children(tabs)
-            .children(archive)
-            // Отступ внизу, чтобы последний чат не прятался под панелью.
-            .child(div().id("chats").flex_1().min_h_0().pt_1().pb(px(70.)).overflow_y_scroll().children(rows))
+            .map(|d| {
+                if in_settings {
+                    d.child(self.settings_sidebar(cx))
+                } else {
+                    d.child(search)
+                        .children(tabs)
+                        .children(archive)
+                        // Отступ внизу, чтобы последний чат не прятался под панелью.
+                        .child(div().id("chats").flex_1().min_h_0().pt_1().pb(px(70.)).overflow_y_scroll().children(rows))
+                }
+            })
             .child(self.bottom_bar(cx));
 
         // Строка ленты: пузырь с ответом, пометкой «изменено» и подсветкой выбранного.
@@ -2589,6 +2389,7 @@ impl Cielgram {
         }
 
         let pane = match self.selected {
+            _ if self.settings_open => self.settings_pane(cx),
             None => div()
                 .flex_1()
                 .relative()
@@ -2600,6 +2401,10 @@ impl Cielgram {
                     "Выберите чат, чтобы начать переписку",
                     "Select a chat to start messaging",
                 ))),
+            Some(id) if self.info_open => {
+                let title = self.chats.iter().find(|ch| ch.id == id).map(|ch| privacy::chat_name(privacy::on(), ch)).unwrap_or_default();
+                self.profile_pane(id, &title, cx)
+            }
             Some(id) if self.shows_topics(id) => self.topics_pane(id, cx),
             Some(id) => {
                 let title = self
@@ -2614,7 +2419,6 @@ impl Cielgram {
                     .relative()
                     .flex()
                     .flex_col()
-                    .children(self.info_open.then(|| self.info_panel(id, &title, cx)))
                     .child(self.chat_header(id, &title, cx))
                     .children(self.search_open.then(|| {
                         mac::capsule()
@@ -2698,10 +2502,9 @@ impl Cielgram {
         let new_chat = self.group_form(cx);
         let confirm = self.group_confirm(cx);
         let filters = self.filters_view(cx);
-        let settings = self.settings_open.then(|| self.settings_view(cx));
         let chat_menu = self.chat_menu.map(|(chat, pos)| self.chat_menu_view(chat, pos, cx));
         let forward = self.forwarding.map(|(from, id)| self.forward_view(from, id, cx));
-        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(settings).children(forward).children(chat_menu).children(new_chat).children(confirm).children(filters)
+        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(confirm).children(filters)
     }
 
     /// Шапка открытого чата: капсула с собеседником и капсула с кнопками.
@@ -2761,7 +2564,7 @@ impl Cielgram {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(mac::icon_button("search-toggle", if self.search_open { IconName::Close } else { IconName::Search })
+                    .children((!self.shows_topics(id)).then(|| mac::icon_button("search-toggle", if self.search_open { IconName::Close } else { IconName::Search })
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.search_open = !this.search_open;
                             this.results = None;
@@ -2769,7 +2572,7 @@ impl Cielgram {
                                 this.msg_search.update(cx, |s, cx| s.focus(window, cx));
                             }
                             cx.notify();
-                        })))
+                        }))))
                     .child(mac::icon_button("chat-more", IconName::Ellipsis).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         this.chat_menu = Some((id, ev.position()));
                         cx.notify();

@@ -138,6 +138,7 @@ impl Cielgram {
             .occlude()
             .child(item("tab-chats", IconName::MessagesSquare, !self.settings_open).on_click(cx.listener(
                 |this, _, _, cx| {
+                    this.settings_open = false;
                     this.folder = 0;
                     cx.notify();
                 },
@@ -149,4 +150,84 @@ impl Cielgram {
                 },
             )))
     }
+}
+
+/// Шапка страницы справа: кнопка назад и заголовок по центру.
+pub(super) fn page_header(title: &str, back: impl IntoElement) -> Div {
+    div()
+        .h(px(56.))
+        .flex_none()
+        .px_3()
+        .relative()
+        .flex()
+        .items_center()
+        .window_control_area(WindowControlArea::Drag)
+        .child(div().absolute().inset_0().flex().items_center().justify_center().font_weight(FontWeight::SEMIBOLD).child(title.to_string()))
+        .child(back)
+}
+
+/// Прокручиваемое тело страницы: столбик карточек по центру.
+pub(super) fn page(id: &'static str, content: Vec<AnyElement>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .items_center()
+        .child(div().w_full().max_w(px(600.)).flex_none().px_4().pb_6().flex().flex_col().gap_2().children(content))
+}
+
+/// Карточка-группа: строки разделены тонкими линиями.
+pub(super) fn card(rows: Vec<AnyElement>) -> Div {
+    let mut card = div().flex_none().flex().flex_col().rounded(px(theme::R_BOX)).bg(c(theme::PANEL)).overflow_hidden();
+    for (i, row) in rows.into_iter().enumerate() {
+        if i > 0 {
+            card = card.child(div().h(px(1.)).mx_3().bg(c(theme::BORDER)));
+        }
+        card = card.child(row);
+    }
+    card
+}
+
+/// Строка карточки: подпись слева, управление справа.
+pub(super) fn row() -> Div {
+    div().px_3().py_2().min_h(px(44.)).flex().items_center().justify_between().gap_4().hover(|s| s.bg(c(theme::DIALOG_OVER)))
+}
+
+pub(super) fn label(text: &str, hint: &str) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .child(div().child(text.to_string()))
+        .children((!hint.is_empty()).then(|| div().text_xs().text_color(c(theme::SUB)).child(hint.to_string())))
+}
+
+pub(super) fn section_title(text: &str) -> Div {
+    div().flex_none().px_3().pt_2().text_xs().text_color(c(theme::SUB)).child(text.to_uppercase())
+}
+
+pub(super) fn note(text: &str) -> Div {
+    div().flex_none().px_3().text_xs().text_color(c(theme::SUB)).child(text.to_string())
+}
+
+/// Переключатель, как в macOS.
+pub(super) fn switch(on: bool) -> Div {
+    let track = match (on, theme::out_dark()) {
+        (false, _) => 0x3a3a3c,
+        (true, true) => 0x8e8e93,
+        (true, false) => theme::out_bg(),
+    };
+    div()
+        .w(px(40.))
+        .h(px(22.))
+        .p(px(2.))
+        .flex_none()
+        .flex()
+        .rounded_full()
+        .bg(c(track))
+        .when(on, |d| d.justify_end())
+        // Светлый акцент: белая ручка на нём не видна, берём тёмную.
+        .child(div().w(px(22.)).h(px(18.)).rounded_full().bg(c(if on && !theme::out_dark() { theme::OUT_FG } else { 0xffffff })))
 }
