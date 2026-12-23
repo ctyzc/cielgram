@@ -169,7 +169,7 @@ impl Cielgram {
                     }
                     self.open_chat(id, window, cx);
                 }
-                None => cx.open_url(&format!("https://t.me/{username}")),
+                None => crate::desktop::open_url(cx, &format!("https://t.me/{username}")),
             },
         }
         cx.notify();
@@ -450,7 +450,7 @@ impl Cielgram {
                     .child(mac::primary("bot-open", tr("Открыть", "Open")).on_click(cx.listener(move |this, _, window, cx| {
                         this.bots.dialog = None;
                         if !this.open_bot_link(&open, window, cx) {
-                            cx.open_url(&open);
+                            crate::desktop::open_url(cx, &open);
                         }
                         cx.notify();
                     })))

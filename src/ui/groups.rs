@@ -186,14 +186,14 @@ impl Cielgram {
     }
 
     fn pick_photo(&mut self, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions {
+        let paths = crate::desktop::pick(cx, PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: Some(tr("Выбрать фото", "Choose a photo").into()),
         });
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(mut paths))) = paths.await else { return };
+            let Some(mut paths) = paths.await else { return };
             this.update(cx, |this, cx| {
                 if let Some(form) = &mut this.groups.form {
                     form.photo = paths.pop();

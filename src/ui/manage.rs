@@ -580,14 +580,14 @@ impl Cielgram {
 
     fn manage_photo(&mut self, cx: &mut Context<Self>) {
         let Some(chat) = self.manage.screen.as_ref().map(|s| s.chat) else { return };
-        let paths = cx.prompt_for_paths(PathPromptOptions {
+        let paths = crate::desktop::pick(cx, PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: Some(tr("Выбрать фото", "Choose a photo").into()),
         });
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(mut paths))) = paths.await else { return };
+            let Some(mut paths) = paths.await else { return };
             let Some(path) = paths.pop() else { return };
             this.update(cx, |this, cx| {
                 // Пока выбирали файл, могли уйти в другой чат.

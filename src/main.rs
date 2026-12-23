@@ -8,6 +8,7 @@ mod audio;
 mod bots;
 mod calc;
 mod clipboard_image;
+mod desktop;
 mod emoji;
 mod export;
 mod extras;
