@@ -17,7 +17,7 @@ use crate::{
 pub(super) struct FilterUi {
     pub list: std::rc::Rc<std::cell::RefCell<Filters>>,
     input: Entity<InputState>,
-    open: bool,
+    pub(super) open: bool,
     /// Новый фильтр — только для открытого чата.
     here: bool,
     error: Option<&'static str>,

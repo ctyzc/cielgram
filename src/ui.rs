@@ -263,6 +263,13 @@ impl Cielgram {
             }
         })
         .detach();
+        // Esc закрывает профиль. Слушаем нажатия всего окна: в профиле фокусу быть негде.
+        cx.observe_keystrokes(|this, ev, _, cx| {
+            if ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified() {
+                this.close_profile_on_esc(cx);
+            }
+        })
+        .detach();
         // Прокрутка к началу ленты подгружает более старые сообщения.
         cx.observe(&scroller, |this, _, cx| this.check_top(cx)).detach();
 
@@ -803,18 +810,20 @@ impl Cielgram {
             Event::New(m) => {
                 let chat = m.chat_id;
                 self.live.insert((chat, m.id));
+                // Спрашиваем до `bump_chat`: он сам отмечает сообщение учтённым.
+                let listed = crate::model::already_listed(&self.chats, chat, m.id);
                 // Один и тот же ответ может прийти дважды: счётчик растёт только на новом.
                 if !self.msgs.get(&chat).is_some_and(|l| l.iter().any(|x| x.id == m.id)) {
                     let text = if m.text.is_empty() { tr("Вложение", "Attachment") } else { m.text.as_str() };
                     let seen = self.selected == Some(chat) && window_focused() && self.topic_shows(&m);
-                    crate::model::bump_chat(&mut self.chats, chat, text, m.date, m.outgoing, seen);
+                    crate::model::bump_chat(&mut self.chats, chat, m.id, text, m.date, m.outgoing, seen);
                 }
                 let muted = self.chats.iter().any(|c| c.id == chat && c.muted);
                 // Скрытое фильтром не должно напоминать о себе.
                 let filtered = !m.outgoing && self.filters.list.borrow().matches(chat, &m.text);
                 if !m.outgoing {
-                    if (muted || filtered) && !window_focused() {
-                        // Чат без звука: ни мигания, ни уведомления.
+                    if (listed || muted || filtered) && !window_focused() {
+                        // Чат без звука или сообщение уже учтено: ни мигания, ни уведомления.
                     } else if !window_focused() {
                         if crate::settings::flash() {
                             flash_if_unfocused();
@@ -1306,6 +1315,20 @@ impl Cielgram {
         )
         .with_priority(20)
         .into_any_element()
+    }
+
+    /// Профиль закрывается, только если поверх него ничего нет.
+    fn close_profile_on_esc(&mut self, cx: &mut Context<Self>) {
+        let covered = self.settings_open
+            || self.chat_menu.is_some()
+            || self.forwarding.is_some()
+            || self.video.is_some()
+            || self.filters.open
+            || self.groups.covering();
+        if self.info_open && !covered {
+            self.info_open = false;
+            cx.notify();
+        }
     }
 
     fn restore(&mut self, chat: i64, tail: bool) {

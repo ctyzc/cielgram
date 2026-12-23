@@ -119,6 +119,11 @@ fn late_preview(client: &Client, tx: &Tx, peer: PeerRef, chat: i64, id: i32) {
     });
 }
 
+/// Текстовое сообщение для отправки и правки. Превью ссылок по умолчанию в grammers выключено.
+fn text_message(text: &str) -> grammers_client::message::InputMessage {
+    grammers_client::message::InputMessage::new().text(text).link_preview(true)
+}
+
 fn link_preview(m: &grammers_client::message::Message) -> Option<LinkPreview> {
     use grammers_client::tl::enums as e;
     let grammers_client::media::Media::WebPage(w) = m.media()? else { return None };
@@ -615,8 +620,37 @@ async fn run(
     let texts = lane(&client, &tx, &refs);
     let files = lane(&client, &tx, &refs);
 
+    // grammers сам не запоминает, какие обновления уже получены: без этого после запуска
+    // старые сообщения приходят заново.
+    let mut save_state = tokio::time::interval(std::time::Duration::from_secs(3));
+    save_state.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
     loop {
+        // Порядок веток важен: состояние пишется, только когда очередь обновлений пуста.
         tokio::select! {
+            biased;
+            cmd = cmds.recv() => {
+                let Some(cmd) = cmd else {
+                    let _ = stream.sync_update_state().await;
+                    return Ok(());
+                };
+                match cmd {
+                    Cmd::Send { .. } | Cmd::Forward { .. } | Cmd::SendSticker { .. } => { let _ = texts.send(cmd); }
+                    Cmd::SendFiles { .. } => { let _ = files.send(cmd); }
+                    Cmd::Group(request) => {
+                        let (client, tx, refs, stale) = (client.clone(), tx.clone(), refs.clone(), stale.clone());
+                        tokio::spawn(async move {
+                            if groups::run(client, tx, refs, request).await {
+                                stale.notify_one();
+                            }
+                        });
+                    }
+                    cmd => {
+                        let (client, tx, refs) = (client.clone(), tx.clone(), refs.clone());
+                        tokio::spawn(async move { run_cmd(&client, &tx, &refs, cmd).await });
+                    }
+                }
+            }
             upd = stream.next() => {
                 match upd {
                     Ok(Update::NewMessage(m)) => {
@@ -658,23 +692,9 @@ async fn run(
                     Err(e) => { let _ = tx.send(Event::Error(format!("{e}"))).await; }
                 }
             }
-            cmd = cmds.recv() => {
-                let Some(cmd) = cmd else { return Ok(()) };
-                match cmd {
-                    Cmd::Send { .. } | Cmd::Forward { .. } | Cmd::SendSticker { .. } => { let _ = texts.send(cmd); }
-                    Cmd::SendFiles { .. } => { let _ = files.send(cmd); }
-                    Cmd::Group(request) => {
-                        let (client, tx, refs, stale) = (client.clone(), tx.clone(), refs.clone(), stale.clone());
-                        tokio::spawn(async move {
-                            if groups::run(client, tx, refs, request).await {
-                                stale.notify_one();
-                            }
-                        });
-                    }
-                    cmd => {
-                        let (client, tx, refs) = (client.clone(), tx.clone(), refs.clone());
-                        tokio::spawn(async move { run_cmd(&client, &tx, &refs, cmd).await });
-                    }
+            _ = save_state.tick() => {
+                if let Err(e) = stream.sync_update_state().await {
+                    let _ = tx.send(Event::Error(format!("{e}"))).await;
                 }
             }
         }
@@ -937,12 +957,17 @@ async fn send_dialogs(
             n.insert(id, name_of(d.peer()));
         }
         let pinned = matches!(&d.raw, grammers_client::tl::enums::Dialog::Dialog(x) if x.pinned);
+        let top = match &d.raw {
+            grammers_client::tl::enums::Dialog::Dialog(x) => x.top_message,
+            _ => 0,
+        };
         let (muted, unread_mark) = match &d.raw {
             grammers_client::tl::enums::Dialog::Dialog(x) => (is_muted(&x.notify_settings), x.unread_mark),
             _ => (false, false),
         };
         chats.push(Chat {
             id,
+            top,
             pinned,
             muted,
             unread_mark,
@@ -1066,6 +1091,7 @@ async fn archived_dialogs(client: &Client, refs: &Refs, have: &[Chat]) -> anyhow
             archived: true,
             forum: forums.contains(&id),
             unread_mark: d.unread_mark,
+            top: d.top_message,
         });
     }
     Ok(out)
@@ -1165,8 +1191,7 @@ async fn handle_cmd(
         Cmd::LoadOlder { chat, before_id } => history(client, tx, refs, chat, before_id, true).await?,
         Cmd::Send { chat, text, reply_to } => {
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
-            let msg = grammers_client::message::InputMessage::new().text(text.as_str()).reply_to(reply_to);
-            let m = client.send_message(peer, msg).await?;
+            let m = client.send_message(peer, text_message(&text).reply_to(reply_to)).await?;
             let _ = tx.send(Event::New(to_msg(&m))).await;
             if text.contains('.') && link_preview(&m).is_none() {
                 late_preview(client, tx, peer, chat, m.id());
@@ -1174,9 +1199,12 @@ async fn handle_cmd(
         }
         Cmd::Edit { chat, id, text } => {
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
-            client.edit_message(peer, id, text.as_str()).await?;
+            client.edit_message(peer, id, text_message(&text)).await?;
             if let Some(m) = client.get_messages_by_id(peer, &[id]).await?.into_iter().flatten().next() {
                 let _ = tx.send(Event::Edited(to_msg(&m))).await;
+                if text.contains('.') && link_preview(&m).is_none() {
+                    late_preview(client, tx, peer, chat, id);
+                }
             }
         }
         Cmd::React { chat, id, emoji, remove } => {
@@ -1552,6 +1580,7 @@ pub fn demo() -> Handle {
                     muted: i == 2,
                     archived: i == 4,
                     unread_mark: i == 3,
+                    top: 0,
                     forum: i == 1 && std::env::var_os("CIEL_DEMO_FORUM").is_some(),
                     username: if i == 1 { "boris".into() } else { String::new() },
                 })

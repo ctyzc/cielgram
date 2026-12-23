@@ -39,6 +39,9 @@ pub struct Chat {
     /// Группа с темами.
     #[serde(default)]
     pub forum: bool,
+    /// Номер последнего сообщения, уже учтённого в этой записи.
+    #[serde(default)]
+    pub top: i32,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -429,10 +432,20 @@ pub fn fmt_time(unix: i64) -> String {
 }
 
 /// Отражает новое сообщение в списке чатов без запроса к серверу: текст, время, счётчик и порядок.
+/// Сообщение уже учтено в списке чатов: пришло повторно или раньше, чем список перечитали.
+pub fn already_listed(chats: &[Chat], chat: i64, id: i32) -> bool {
+    chats.iter().any(|c| c.id == chat && id <= c.top)
+}
+
 /// `seen` значит, что чат открыт и на него смотрят. Возвращает `false`, если чата в списке нет.
-pub fn bump_chat(chats: &mut Vec<Chat>, chat: i64, text: &str, date: i64, outgoing: bool, seen: bool) -> bool {
+pub fn bump_chat(chats: &mut Vec<Chat>, chat: i64, id: i32, text: &str, date: i64, outgoing: bool, seen: bool) -> bool {
     let Some(at) = chats.iter().position(|c| c.id == chat) else { return false };
+    // Счётчик и порядок уже с сервера: второй раз не считаем.
+    if id <= chats[at].top {
+        return true;
+    }
     let mut c = chats.remove(at);
+    c.top = id;
     c.last_text = text.to_string();
     c.last_date = c.last_date.max(date);
     c.unread = if outgoing || seen { 0 } else { c.unread + 1 };
@@ -550,12 +563,34 @@ mod tests {
 
     #[test]
     fn new_message_moves_chat_under_pinned() {
-        let chat = |id, pinned| Chat { id, name: String::new(), last_text: String::new(), last_date: 0, unread: 0, kind: ChatKind::Group, read_outbox: 0, username: String::new(), pinned, muted: false, archived: false, unread_mark: false, forum: false };
+        let chat = |id, pinned| Chat { id, name: String::new(), last_text: String::new(), last_date: 0, unread: 0, kind: ChatKind::Group, read_outbox: 0, username: String::new(), pinned, muted: false, archived: false, unread_mark: false, forum: false, top: 0 };
         let mut list = vec![chat(1, true), chat(2, false), chat(3, false)];
-        assert!(bump_chat(&mut list, 3, "привет", 10, false, false));
+        assert!(bump_chat(&mut list, 3, 5, "привет", 10, false, false));
         assert_eq!(list.iter().map(|c| c.id).collect::<Vec<_>>(), [1, 3, 2]);
         assert_eq!((list[1].unread, list[1].last_text.as_str()), (1, "привет"));
-        assert!(!bump_chat(&mut list, 9, "", 0, false, false));
+        assert!(!bump_chat(&mut list, 9, 5, "", 0, false, false));
+    }
+
+    #[test]
+    fn message_already_in_dialog_list_is_not_counted_again() {
+        // Список чатов с сервера: два непрочитанных, последнее сообщение №20.
+        let mut list = vec![
+            Chat { id: 1, name: String::new(), last_text: "другой".into(), last_date: 50, unread: 0, kind: ChatKind::Group, read_outbox: 0, username: String::new(), pinned: false, muted: false, archived: false, unread_mark: false, forum: false, top: 7 },
+            Chat { id: 2, name: String::new(), last_text: "двадцатое".into(), last_date: 40, unread: 2, kind: ChatKind::Group, read_outbox: 0, username: String::new(), pinned: false, muted: false, archived: false, unread_mark: false, forum: false, top: 20 },
+        ];
+        // Догоняющие обновления приносят те же два сообщения.
+        for id in [19, 20] {
+            assert!(already_listed(&list, 2, id));
+            bump_chat(&mut list, 2, id, "старое", 30, false, false);
+        }
+        assert_eq!((list[1].id, list[1].unread, list[1].last_text.as_str()), (2, 2, "двадцатое"));
+        // Следующее сообщение новое: считается один раз, повтор ничего не меняет.
+        assert!(!already_listed(&list, 2, 21));
+        for _ in 0..2 {
+            bump_chat(&mut list, 2, 21, "новое", 60, false, false);
+        }
+        assert_eq!((list[0].id, list[0].unread, list[0].last_text.as_str()), (2, 3, "новое"));
+        assert!(!already_listed(&list, 9, 1));
     }
 
     #[test]
@@ -601,7 +636,7 @@ mod tests {
 
     #[test]
     fn folder_rules() {
-        let chat = |id, kind, unread| Chat { id, name: String::new(), last_text: String::new(), last_date: 0, unread, kind, read_outbox: 0, username: String::new(), pinned: false, muted: false, archived: false, unread_mark: false, forum: false };
+        let chat = |id, kind, unread| Chat { id, name: String::new(), last_text: String::new(), last_date: 0, unread, kind, read_outbox: 0, username: String::new(), pinned: false, muted: false, archived: false, unread_mark: false, forum: false, top: 0 };
         let f = Folder { include: vec![7], groups: true, exclude: vec![9], exclude_read: true, ..Default::default() };
         assert!(f.contains(&chat(7, ChatKind::Contact, 0)), "явно включён");
         assert!(f.contains(&chat(1, ChatKind::Group, 2)), "по типу");

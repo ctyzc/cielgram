@@ -259,6 +259,7 @@ fn new_chat(id: i64, name: String, channel: bool) -> Chat {
         last_text: String::new(),
         last_date: now,
         unread: 0,
+        top: 0,
         kind: if channel { ChatKind::Channel } else { ChatKind::Group },
         read_outbox: 0,
         username: String::new(),

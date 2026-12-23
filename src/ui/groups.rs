@@ -76,6 +76,11 @@ impl Groups {
         self.members.get(&chat).is_some_and(|m| !m.list.is_empty())
     }
 
+    /// Открыто окно группы поверх панели.
+    pub fn covering(&self) -> bool {
+        self.form.is_some() || self.confirm.is_some()
+    }
+
     /// Панель профиля закрыта: в следующий раз участники запрашиваются заново.
     pub fn panel_closed(&mut self) {
         self.asked.clear();

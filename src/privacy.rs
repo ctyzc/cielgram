@@ -124,7 +124,7 @@ mod tests {
             pinned: false,
             muted: false,
             archived: false,
-            unread_mark: false, forum: false,
+            unread_mark: false, forum: false, top: 0,
         }
     }
 
