@@ -313,6 +313,8 @@ pub enum Cmd {
     /// Группы и каналы: создание и участники.
     Group(crate::groups::Request),
     Account(crate::account::Request),
+    /// Общие медиа чата для профиля.
+    Shared(crate::shared::Request),
     Export(crate::export::Request),
     Poll(crate::poll::Request),
     Bot(crate::bots::Request),
@@ -395,6 +397,7 @@ pub enum Event {
     StickerThumb { id: i64, path: std::path::PathBuf },
     Group(crate::groups::Reply),
     Account(crate::account::Reply),
+    Shared(crate::shared::Reply),
     Export(crate::export::Reply),
     Poll(crate::poll::Reply),
     Bot(crate::bots::Reply),

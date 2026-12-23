@@ -143,6 +143,22 @@ impl Cielgram {
         cx.notify();
     }
 
+    /// Переход к сообщению темы из общих медиа: сразу в нужное место, без загрузки конца темы.
+    pub(super) fn jump_to_topic(&mut self, chat: i64, topic: i32, id: i32, window: &mut Window, cx: &mut Context<Self>) {
+        let topic = topic.max(1);
+        if self.open_topic(chat) == Some(topic) {
+            self.jump_to(id, cx);
+            return;
+        }
+        self.keep_draft(cx);
+        self.forum.open = Some((chat, topic));
+        self.clear_pane(chat, cx);
+        let draft = self.forum.drafts.get(&(chat, topic)).cloned().unwrap_or_default();
+        self.compose.update(cx, |s, cx| s.set_value(draft, window, cx));
+        let _ = self.tg.cmds.send(Cmd::Jump { chat, id });
+        cx.notify();
+    }
+
     fn back_to_topics(&mut self, chat: i64, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_draft(cx);
         self.forum.open = None;

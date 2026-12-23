@@ -7,7 +7,7 @@ use gpui_kit::{
     *,
 };
 
-use super::{Cielgram, mac};
+use super::{Cielgram, mac, motion};
 use crate::{
     account::{self, Area, Audience, Key, Request, State, Who},
     lang::tr,
@@ -28,6 +28,7 @@ pub(super) enum Page {
     Blocked,
 }
 
+#[derive(Clone)]
 struct Confirm {
     text: String,
     button: &'static str,
@@ -38,6 +39,8 @@ pub(super) struct Account {
     pub state: State,
     pub page: Option<Page>,
     confirm: Option<Confirm>,
+    /// Закрытый вопрос ещё гаснет.
+    leaving: motion::Leaving<Confirm>,
     /// Значения уже спрошены, пока настройки открыты.
     asked: bool,
     search: Entity<InputState>,
@@ -47,7 +50,7 @@ impl Account {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Cielgram>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Поиск", "Search")));
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
-        Self { state: State::default(), page: None, confirm: None, asked: false, search }
+        Self { state: State::default(), page: None, confirm: None, leaving: Default::default(), asked: false, search }
     }
 
     /// Настройки закрыты: в следующий раз значения спрашиваются заново.
@@ -225,7 +228,8 @@ impl Cielgram {
                     cx.notify();
                 })),
             ))
-            .child(mac::page("account-page", content))
+            // Другая страница проявляется, как и разделы настроек.
+            .child(motion::enter(mac::page("account-page", content), ElementId::Name(format!("account-{page:?}").into()), theme::FADE, |el, t| el.opacity(t)))
     }
 
     fn devices_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -493,9 +497,10 @@ impl Cielgram {
     }
 
     /// Вопрос перед завершением сеанса и блокировкой.
-    pub(super) fn account_confirm(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let confirm = self.account.confirm.as_ref()?;
-        let (text, button) = (confirm.text.clone(), confirm.button);
+    pub(super) fn account_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let now = self.account.confirm.clone();
+        let (confirm, shown, open) = self.account.leaving.sample("account-confirm", now, theme::BOX, window, cx)?;
+        let (text, button) = (confirm.text, confirm.button);
         let lines = text.lines().map(|l| div().child(l.to_string()));
         let card = mac::sheet(380.)
             .child(div().w_full().flex().flex_col().gap_1().text_center().children(lines))
@@ -509,6 +514,7 @@ impl Cielgram {
                 this.account.dismiss();
                 cx.notify();
             })));
-        Some(deferred(mac::overlay(card)).with_priority(8).into_any_element())
+        let dialog = deferred(mac::overlay_at(card, shown)).with_priority(8).into_any_element();
+        Some(if open { dialog } else { motion::shield(dialog) })
     }
 }

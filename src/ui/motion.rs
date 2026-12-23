@@ -18,9 +18,29 @@ use gpui_kit::{
 
 use crate::theme::{self, c};
 
+/// Кривая движения: мягкое торможение или, если включены пружинные анимации, лёгкий перелёт.
+pub(super) fn ease(t: f32) -> f32 {
+    if crate::extras::springs() { spring(t) } else { theme::ease_out_cubic(t) }
+}
+
+/// Пружина во времени: перелетает цель примерно на 6% и возвращается.
+fn spring(t: f32) -> f32 {
+    if t >= 1. {
+        return 1.;
+    }
+    let t = t.max(0.);
+    1. - (-7. * t).exp() * ((7.8 * t).cos() + 0.55 * (7.8 * t).sin()) * (1. - t * t * t)
+}
+
+/// Переход с той же кривой. Закрытие идёт без пружины: `open == false`.
+pub(super) fn policy(time: Duration, open: bool) -> Transition {
+    let t = Transition::new(time);
+    if open && crate::extras::springs() { t.ease(spring) } else { t }
+}
+
 /// Значение, плавно идущее к `target`. Первый показ сразу на месте.
 pub(super) fn value(id: impl Into<ElementId>, target: f32, time: Duration, window: &mut Window, cx: &mut App) -> f32 {
-    transition(id.into(), target, Transition::new(time), window, cx)
+    transition(id.into(), target, policy(time, true), window, cx)
 }
 
 /// Появление при первом показе: `t` от 0 к 1. Новый `id` — новое появление.
@@ -30,7 +50,7 @@ pub(super) fn enter<E: IntoElement + 'static>(
     time: Duration,
     apply: impl Fn(E, f32) -> E + 'static,
 ) -> AnimationElement<E> {
-    el.with_animation(id, Animation::new(time).with_easing(theme::ease_out_cubic), apply)
+    el.with_animation(id, Animation::new(time), move |el, t| apply(el, ease(t)))
 }
 
 /// То, что закрывают, ещё дорисовывается, пока гаснет.
@@ -57,7 +77,7 @@ impl<T: Clone> Leaving<T> {
         if let Some(v) = now {
             self.0 = Some(v);
         }
-        let p = Presence::new(id, open).transition(Transition::new(time)).sample(window, cx);
+        let p = Presence::new(id, open).transition(policy(time, open)).sample(window, cx);
         if !p.should_render() {
             self.0 = None;
             return None;
@@ -281,6 +301,9 @@ pub(super) struct State {
     pub menu: Leaving<(i32, Point<Pixels>)>,
     pub chat_menu: Leaving<(i64, Point<Pixels>)>,
     pub forward: Leaving<(i64, i32)>,
+    pub filters: Leaving<()>,
+    pub group_form: Leaving<super::groups::Form>,
+    pub group_confirm: Leaving<super::groups::Confirm>,
     pub chats: Reorder,
     /// Открытый раздел боковой панели и откуда он въехал.
     side: Option<(usize, f32)>,
@@ -311,7 +334,7 @@ pub(super) fn list_key(folder: usize, search: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     // Не `super::*`: вместе с ним приедет макрос `test` из gpui.
-    use super::{MAX_TRAVEL, Reorder, wheel_step};
+    use super::{MAX_TRAVEL, Reorder, spring, wheel_step};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -350,6 +373,15 @@ mod tests {
         let mut moved = ids.clone();
         moved.rotate_right(1);
         assert_eq!(r.offsets(3, &moved, t0, time)[0], MAX_TRAVEL);
+    }
+
+    #[test]
+    fn the_spring_overshoots_a_little_and_lands() {
+        assert_eq!(spring(0.0), 0.0);
+        assert_eq!(spring(1.0), 1.0);
+        let peak = (0..=100).map(|i| spring(i as f32 / 100.0)).fold(0.0f32, f32::max);
+        assert!(peak > 1.02 && peak < 1.1, "{peak}");
+        assert!((spring(0.999) - 1.0).abs() < 0.001);
     }
 
     #[test]

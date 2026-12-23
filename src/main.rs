@@ -25,6 +25,7 @@ mod phone;
 mod photo;
 mod poll;
 mod settings;
+mod shared;
 mod sticker;
 mod sticker_check;
 mod sticker_fix;

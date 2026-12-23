@@ -21,6 +21,8 @@ mod forum;
 mod groups;
 mod polls;
 mod qr;
+mod shared;
+mod shared_demo;
 mod stickers;
 mod translate;
 
@@ -1373,6 +1375,7 @@ async fn handle_cmd(
         }
         Cmd::CancelDownload { chat, id } => download::cancel((chat, id)),
         Cmd::Export(request) => export::run(client, tx, refs, request).await,
+        Cmd::Shared(request) => shared::run(client, tx, refs, request).await,
         Cmd::Download { chat, id } => {
             let ticket = download::Ticket::new((chat, id));
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
@@ -1874,6 +1877,10 @@ pub fn demo() -> Handle {
                     Cmd::Group(request) => {
                         let _ = ev_tx.send(Event::Group(demo_groups.handle(request))).await;
                     }
+                    Cmd::Shared(request) => shared_demo::run(&ev_tx, request).await,
+                    Cmd::Jump { chat, id } => {
+                        shared_demo::around(&ev_tx, chat, id).await;
+                    }
                     // Отдельной задачей: выгрузка долгая, а отмена должна проходить.
                     Cmd::Export(request) => {
                         tokio::spawn(export::demo(ev_tx.clone(), request));
@@ -2039,6 +2046,9 @@ pub fn demo() -> Handle {
                         }
                     }
                     Cmd::Download { chat, id } => {
+                        if shared_demo::download(&ev_tx, chat, id).await {
+                            continue;
+                        }
                         if id == 9 {
                             let _ = ev_tx.send(Event::Progress { chat, id, percent: 37 }).await;
                         }
