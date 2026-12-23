@@ -23,7 +23,7 @@ fn people() -> MutexGuard<'static, HashMap<i64, PeerRef>> {
     PEOPLE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn remember(user: tl::enums::User) -> Option<(Person, bool)> {
+pub(super) fn remember(user: tl::enums::User) -> Option<(Person, bool)> {
     let tl::enums::User::User(u) = user else { return None };
     let id = PeerId::user(u.id)?;
     let auth = PeerAuth::from_hash(u.access_hash.unwrap_or(0));
@@ -46,7 +46,27 @@ fn want_photos(client: &Client, tx: &Tx, users: &[tl::enums::User]) {
     }
 }
 
-fn person(id: i64) -> anyhow::Result<PeerRef> {
+/// Участники группы для подсказок по «@»: не больше двухсот.
+pub(super) async fn mentions(client: &Client, tx: &Tx, chat: i64, peer: PeerRef) -> anyhow::Result<()> {
+    let mut found = client.iter_participants(peer);
+    let (mut list, mut raw) = (Vec::new(), Vec::new());
+    while let Some(p) = found.next().await? {
+        if let tl::enums::User::User(u) = &p.user.raw {
+            if !u.is_self && !u.deleted {
+                list.push(crate::model::Mention { id: u.id, name: p.user.full_name(), username: p.user.username().unwrap_or_default().to_string() });
+                raw.push(p.user.raw.clone());
+            }
+        }
+        if list.len() >= 200 {
+            break;
+        }
+    }
+    want_photos(client, tx, &raw);
+    let _ = tx.send(Event::Mentions { chat, list }).await;
+    Ok(())
+}
+
+pub(super) fn person(id: i64) -> anyhow::Result<PeerRef> {
     people().get(&id).copied().context(tr("человек не найден, откройте список ещё раз", "person not found, open the list again"))
 }
 
@@ -74,7 +94,7 @@ pub(super) async fn run(client: Client, tx: Tx, refs: Refs, request: Request) ->
 }
 
 /// Частые отказы Telegram по-человечески.
-fn explain(error: &str) -> String {
+pub(super) fn explain(error: &str) -> String {
     let known = [
         ("USERS_TOO_FEW", tr("в группу нужно добавить хотя бы одного человека", "add at least one person to the group")),
         ("USER_PRIVACY_RESTRICTED", tr("настройки приватности этого человека не дают его добавить", "this person's privacy settings do not allow adding them")),
@@ -181,14 +201,14 @@ async fn add(client: &Client, chat: PeerRef, users: &[i64]) -> anyhow::Result<us
 }
 
 /// Картинка для группы: только JPEG или PNG разумного размера.
-fn check_photo(path: &Path) -> anyhow::Result<()> {
+pub(super) fn check_photo(path: &Path) -> anyhow::Result<()> {
     anyhow::ensure!(std::fs::metadata(path)?.len() <= 10 << 20, tr("фото больше 10 МБ", "the photo is larger than 10 MB"));
     let format = image::ImageReader::open(path)?.with_guessed_format()?.format();
     anyhow::ensure!(matches!(format, Some(image::ImageFormat::Jpeg | image::ImageFormat::Png)), tr("нужна картинка JPEG или PNG", "a JPEG or PNG picture is required"));
     Ok(())
 }
 
-async fn set_photo(client: &Client, chat: PeerRef, path: &Path) -> anyhow::Result<()> {
+pub(super) async fn set_photo(client: &Client, chat: PeerRef, path: &Path) -> anyhow::Result<()> {
     let file = client.upload_file(path).await?.raw;
     let photo = tl::types::InputChatUploadedPhoto { file: Some(file), video: None, video_start_ts: None, video_emoji_markup: None }.into();
     match chat.id.kind() {
@@ -320,7 +340,7 @@ fn room(chat: &tl::enums::Chat) -> Option<Room> {
     Some(Room { kind, me: Me { owner, admin, members_may_invite }, mine, left })
 }
 
-fn bare(id: &tl::enums::Chat) -> i64 {
+pub(super) fn bare(id: &tl::enums::Chat) -> i64 {
     match id {
         tl::enums::Chat::Chat(c) => c.id,
         tl::enums::Chat::Channel(c) => c.id,

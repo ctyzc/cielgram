@@ -27,6 +27,7 @@ fn action(id: &'static str, icon: IconName, text: &str) -> Stateful<Div> {
 impl Cielgram {
     pub(super) fn profile_pane(&mut self, chat: i64, title: &str, cx: &mut Context<Self>) -> Div {
         let members = self.members_section(chat, cx);
+        self.manage_probe(chat);
         let forum = self.shows_topics(chat);
         let ch = self.chats.iter().find(|c| c.id == chat);
         let muted = ch.is_some_and(|c| c.muted);
@@ -54,6 +55,9 @@ impl Cielgram {
                 this.msg_search.update(cx, |s, cx| s.focus(window, cx));
                 cx.notify();
             })));
+        }
+        if self.manage.allowed(chat) {
+            actions = actions.child(action("profile-manage", IconName::Pencil, tr("изменить", "edit")).on_click(cx.listener(move |this, _, window, cx| this.manage_open(chat, window, cx))));
         }
         actions = actions.child(action("profile-more", IconName::Ellipsis, tr("ещё", "more")).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
             this.chat_menu = Some((chat, ev.position()));
