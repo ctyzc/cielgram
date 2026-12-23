@@ -3,6 +3,7 @@
 #[macro_use]
 mod lang;
 mod audio;
+mod clipboard_image;
 mod emoji;
 mod groups;
 mod history_cache;
