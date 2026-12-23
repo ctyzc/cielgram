@@ -1,5 +1,6 @@
 //! Альбом: фото и видео, отправленные группой, в одном пузыре сеткой.
 
+use crate::lang::tr;
 use gpui_kit::*;
 
 use super::{Cielgram, MediaState, media_press};
@@ -36,7 +37,7 @@ fn rows(n: usize) -> Vec<usize> {
 
 /// От чьего имени пузырь: подпись, меню, ответ и реакции берутся у сообщения с подписью.
 pub(super) fn representative(members: &[Msg]) -> Msg {
-    let Some(last) = members.last() else { unreachable!("в группе не меньше двух сообщений") };
+    let Some(last) = members.last() else { unreachable!("{}", tr("в группе не меньше двух сообщений", "a group has at least two messages")) };
     let mut rep = members.iter().find(|m| !m.text.is_empty()).unwrap_or(last).clone();
     rep.date = last.date;
     rep.read = members.iter().all(|m| m.read);
@@ -66,9 +67,9 @@ fn tile(m: &Msg, (w, h): (f32, f32), st: &MediaState, weak: &WeakEntity<Cielgram
     let video = m.media.as_ref().filter(|i| i.kind == MediaKind::Video);
     let mut note = video.map(|i| super::fmt_duration(i.duration));
     if let Some(p) = st.progress.get(&key) {
-        note = Some(format!("{p}% · отменить"));
+        note = Some(tf!("{p}% · отменить", "{p}% · cancel"));
     } else if st.busy.contains(&key) {
-        note = Some("загрузка…".into());
+        note = Some(tr("загрузка…", "loading…").into());
     }
     if m.deleted {
         note = Some(format!("🗑 {}", note.unwrap_or_default()));

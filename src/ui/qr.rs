@@ -1,5 +1,6 @@
 //! Экран входа по QR-коду.
 
+use crate::lang::tr;
 use gpui_kit::*;
 
 use super::Cielgram;
@@ -41,7 +42,7 @@ fn picture(code: &QrMatrix) -> Div {
 impl Cielgram {
     pub(super) fn qr_view(&self, code: &QrMatrix, cx: &mut Context<Self>) -> Div {
         let picture = match code.side {
-            0 => div().h(px(200.)).flex().items_center().text_color(c(theme::SUB)).child("Получаем код…"),
+            0 => div().h(px(200.)).flex().items_center().text_color(c(theme::SUB)).child(tr("Получаем код…", "Getting the code…")),
             _ => picture(code),
         };
         div().size_full().flex().items_center().justify_center().child(
@@ -54,13 +55,13 @@ impl Cielgram {
                 .items_center()
                 .rounded(px(theme::R_PANEL))
                 .bg(c(theme::PANEL))
-                .child(div().text_xl().text_color(c(theme::FG)).child("Вход по QR-коду"))
+                .child(div().text_xl().text_color(c(theme::FG)).child(tr("Вход по QR-коду", "Sign in with a QR code")))
                 .child(picture)
                 .child(div().text_sm().text_color(c(theme::SUB)).child(
-                    "Откройте Telegram на телефоне: Настройки → Устройства → Подключить устройство, и наведите камеру на код.",
+                    tr("Откройте Telegram на телефоне: Настройки → Устройства → Подключить устройство, и наведите камеру на код.", "Open Telegram on your phone: Settings → Devices → Link a device, and point the camera at the code."),
                 ))
                 .children(self.error.clone().map(|e| div().text_sm().text_color(c(theme::RED)).child(e)))
-                .child(self.pill("qr-cancel", "Войти по номеру телефона", cx, |this, _, _| {
+                .child(self.pill("qr-cancel", tr("Войти по номеру телефона", "Sign in with a phone number"), cx, |this, _, _| {
                     let _ = this.tg.cmds.send(Cmd::QrCancel);
                 })),
         )

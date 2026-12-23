@@ -17,10 +17,28 @@ pub const DIALOG_OVER: u32 = 0x1c1d20; // dialogsBgOver
 pub const DIALOG_ACTIVE: u32 = 0x24262c; // dialogsBgActive
 pub const DIALOG_TEXT: u32 = 0x8e8f92; // dialogsTextFg
 pub const IN_BG: u32 = 0x1c1e23; // msgInBg
-pub const OUT_BG: u32 = 0xf5f6f9; // msgOutBg
+/// Цвета своих сообщений и включённых кнопок: фон и мелкий текст на нём. Все светлые,
+/// чтобы тёмный текст и ссылки оставались читаемыми.
+pub const ACCENTS: [(u32, u32); 6] = [
+    (0xf5f6f9, 0x6e6f72), // белый (msgOutBg)
+    (0xcfe3ff, 0x54657d), // голубой
+    (0xd3f2d0, 0x56704f), // зелёный
+    (0xe6dcff, 0x665c80), // сиреневый
+    (0xffe4c7, 0x7d654a), // персиковый
+    (0xffdbe8, 0x80596a), // розовый
+];
+
+fn accent() -> (u32, u32) {
+    ACCENTS.get(usize::from(crate::settings::accent())).copied().unwrap_or(ACCENTS[0])
+}
+pub fn out_bg() -> u32 {
+    accent().0
+}
+pub fn out_date() -> u32 {
+    accent().1
+}
 pub const OUT_FG: u32 = 0x0d0e11; // historyTextOutFg
 pub const IN_DATE: u32 = 0x7b7c7f;
-pub const OUT_DATE: u32 = 0x6e6f72;
 pub const BADGE_MUTED: u32 = 0x505154;
 pub const RED: u32 = 0xe5484d;
 

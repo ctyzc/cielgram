@@ -24,7 +24,7 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) first: it explains the `Cmd` / `Event` r
 | 14 | Several accounts | L | yes |
 | 15 | Create groups and channels | M | yes |
 | 16 | Proxy settings (SOCKS5 ✅, MTProxy not yet) | M | yes |
-| 17 | Settings: language, font size, theme accent | M | no |
+| 17 | Settings: language, font size, theme accent ✅ | M | no |
 | 18 | Download progress and cancel ✅ | M | yes |
 | 19 | AyuGram-style features: keep deleted and edited messages ✅ | M | yes |
 | 20 | Ghost mode (no read marks, no typing) ✅ | S | yes |

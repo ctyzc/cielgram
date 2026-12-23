@@ -1,6 +1,7 @@
 //! Видео внутри окна: кадры и звук декодирует Media Foundation (входит в Windows),
 //! кадры рисует GPUI, звук играет rodio. Здесь же миниатюра в пузыре и окно просмотра.
 
+use crate::lang::tr;
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
@@ -70,7 +71,7 @@ fn reader(path: &Path, stream: u32) -> anyhow::Result<IMFSourceReader> {
     unsafe {
         let mut attrs = None;
         MFCreateAttributes(&mut attrs, 1)?;
-        let attrs = attrs.ok_or_else(|| anyhow::anyhow!("нет атрибутов"))?;
+        let attrs = attrs.ok_or_else(|| anyhow::anyhow!(tr("нет атрибутов", "no attributes")))?;
         attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
         let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs)?;
         reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
@@ -93,7 +94,7 @@ fn next_sample(reader: &IMFSourceReader, stream: u32) -> anyhow::Result<Option<(
         let (mut flags, mut ts, mut sample) = (0u32, 0i64, None);
         unsafe { reader.ReadSample(stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))? };
         if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 {
-            anyhow::bail!("ошибка декодирования");
+            anyhow::bail!(tr("ошибка декодирования", "decoding error"));
         }
         if let Some(s) = sample {
             return Ok(Some((Duration::from_nanos(ts.max(0) as u64 * 100), s)));
@@ -126,8 +127,8 @@ impl VideoStream {
             let native = reader.GetNativeMediaType(VIDEO, 0)?;
             let size = native.GetUINT64(&MF_MT_FRAME_SIZE)?;
             let (w, h) = ((size >> 32) as u32, size as u32);
-            anyhow::ensure!(w > 0 && h > 0, "пустой кадр");
-            anyhow::ensure!(w <= largest && h <= largest, "слишком большой кадр");
+            anyhow::ensure!(w > 0 && h > 0, tr("пустой кадр", "empty frame"));
+            anyhow::ensure!(w <= largest && h <= largest, tr("слишком большой кадр", "frame too large"));
             let out = MFCreateMediaType()?;
             out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             out.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
@@ -349,11 +350,11 @@ pub fn probe(path: &Path, cover: &Path) -> anyhow::Result<(i32, i32, Duration)> 
             .ok()
             .and_then(|v| u64::try_from(&v).ok())
     };
-    let mut f = stream.next()?.ok_or_else(|| anyhow::anyhow!("нет кадров"))?;
+    let mut f = stream.next()?.ok_or_else(|| anyhow::anyhow!(tr("нет кадров", "no frames")))?;
     for px in f.data.chunks_exact_mut(4) {
         px.swap(0, 2);
     }
-    let img = image::RgbaImage::from_raw(f.w, f.h, f.data).ok_or_else(|| anyhow::anyhow!("кадр обрезан"))?;
+    let img = image::RgbaImage::from_raw(f.w, f.h, f.data).ok_or_else(|| anyhow::anyhow!(tr("кадр обрезан", "truncated frame")))?;
     image::DynamicImage::ImageRgba8(img).thumbnail(320, 320).to_rgb8().save(cover)?;
     Ok((f.w as i32, f.h as i32, Duration::from_nanos(total.unwrap_or(0) * 100)))
 }
@@ -438,11 +439,11 @@ pub fn gif(
 /// Первый кадр как обычная картинка (миниатюра в демо-режиме).
 pub fn poster(path: &Path, to: &Path) -> anyhow::Result<()> {
     init_thread()?;
-    let mut f = VideoStream::open(path)?.next()?.ok_or_else(|| anyhow::anyhow!("нет кадров"))?;
+    let mut f = VideoStream::open(path)?.next()?.ok_or_else(|| anyhow::anyhow!(tr("нет кадров", "no frames")))?;
     for px in f.data.chunks_exact_mut(4) {
         px.swap(0, 2);
     }
-    let img = image::RgbaImage::from_raw(f.w, f.h, f.data).ok_or_else(|| anyhow::anyhow!("кадр обрезан"))?;
+    let img = image::RgbaImage::from_raw(f.w, f.h, f.data).ok_or_else(|| anyhow::anyhow!(tr("кадр обрезан", "truncated frame")))?;
     img.save(to)?;
     Ok(())
 }
@@ -665,7 +666,7 @@ pub fn overlay(v: &Viewer, focus: &FocusHandle, on: impl Fn(Action, &mut Window,
         .on_mouse_down(MouseButton::Left, act(Action::Toggle));
     let screen = match &v.image {
         Some(frame) => screen.child(img(ImageSource::from(frame.clone())).size_full().object_fit(ObjectFit::Contain)),
-        None => screen.text_color(hsla(0., 0., 1.0, 0.8)).child("загрузка…"),
+        None => screen.text_color(hsla(0., 0., 1.0, 0.8)).child(tr("загрузка…", "loading…")),
     };
     let time = |d: Duration| fmt_duration(d.as_secs_f32().round() as i32);
     div()
@@ -689,9 +690,9 @@ pub fn overlay(v: &Viewer, focus: &FocusHandle, on: impl Fn(Action, &mut Window,
                 .flex()
                 .justify_end()
                 .gap_2()
-                .child(button("video-save", if v.saved { "Сохранено в «Загрузки»" } else { "Сохранить" }).on_mouse_down(MouseButton::Left, act(Action::Save)))
-                .child(button("video-external", "Другой плеер").on_mouse_down(MouseButton::Left, act(Action::External)))
-                .child(button("video-close", "✕ Закрыть").on_mouse_down(MouseButton::Left, act(Action::Close))),
+                .child(button("video-save", if v.saved { tr("Сохранено в «Загрузки»", "Saved to Downloads") } else { tr("Сохранить", "Save") }).on_mouse_down(MouseButton::Left, act(Action::Save)))
+                .child(button("video-external", tr("Другой плеер", "Other player")).on_mouse_down(MouseButton::Left, act(Action::External)))
+                .child(button("video-close", tr("✕ Закрыть", "✕ Close")).on_mouse_down(MouseButton::Left, act(Action::Close))),
         )
         .child(screen)
         .child(

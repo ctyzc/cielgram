@@ -3,6 +3,7 @@
 //! Отправка идёт обычным путём: сообщение попадает в тему, если отвечает на её первое
 //! сообщение или на любое сообщение внутри неё.
 
+use crate::lang::tr;
 use std::collections::HashMap;
 
 use grammers_client::{Client, tl};
@@ -46,7 +47,7 @@ fn split(forum_topic: bool, reply_to: Option<i32>, top: Option<i32>) -> (i32, Op
 }
 
 pub(super) async fn run(client: &Client, tx: &Tx, refs: &HashMap<i64, PeerRef>, cmd: Cmd) -> anyhow::Result<()> {
-    let peer = |chat: i64| refs.get(&chat).copied().ok_or_else(|| anyhow::anyhow!("чат не найден"));
+    let peer = |chat: i64| refs.get(&chat).copied().ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")));
     match cmd {
         Cmd::Topics { chat } => {
             let list = topics(client, peer(chat)?).await?;

@@ -1,5 +1,6 @@
 //! Группы с темами: список тем вместо общей ленты и открытая тема внутри чата.
 
+use crate::lang::tr;
 use std::collections::HashMap;
 
 use gpui_kit::*;
@@ -11,7 +12,7 @@ use crate::theme::{self, c};
 
 /// Название темы на экране.
 fn topic_name(hide: bool, t: &Topic) -> String {
-    if hide { format!("Тема {}", t.id) } else { t.title.clone() }
+    if hide { tf!("Тема {}", "Topic {}", t.id) } else { t.title.clone() }
 }
 
 #[derive(Default)]
@@ -162,7 +163,7 @@ impl Cielgram {
     /// Кнопка «назад к темам» в шапке открытой темы.
     pub(super) fn topic_back(&self, chat: i64, cx: &mut Context<Self>) -> Option<AnyElement> {
         (self.is_forum(chat) && self.open_topic(chat).is_some()).then(|| {
-            self.pill("to-topics", "← Темы", cx, move |this, window, cx| this.back_to_topics(chat, window, cx))
+            self.pill("to-topics", tr("← Темы", "← Topics"), cx, move |this, window, cx| this.back_to_topics(chat, window, cx))
                 .into_any_element()
         })
     }
@@ -196,8 +197,8 @@ impl Cielgram {
         );
         let hint = |t: &str| div().p_4().text_color(c(theme::SUB)).child(t.to_string()).into_any_element();
         let rows: Vec<AnyElement> = match self.forum.topics.get(&chat) {
-            None => vec![hint("Загружаю темы…")],
-            Some(list) if list.is_empty() => vec![hint("Тем пока нет")],
+            None => vec![hint(tr("Загружаю темы…", "Loading topics…"))],
+            Some(list) if list.is_empty() => vec![hint(tr("Тем пока нет", "No topics yet"))],
             Some(list) => list.iter().map(|t| self.topic_row(chat, t, cx)).collect(),
         };
         div()
@@ -219,7 +220,7 @@ impl Cielgram {
         let last = if privacy::on() {
             privacy::preview(true, String::new())
         } else if self.filters.list.borrow().matches(chat, &t.last_text) {
-            "Скрыто фильтром".to_string()
+            tr("Скрыто фильтром", "Hidden by a filter").to_string()
         } else {
             short(&t.last_text, 90)
         };
@@ -255,7 +256,7 @@ impl Cielgram {
                     .flex_none()
                     .px_2()
                     .rounded_full()
-                    .bg(c(theme::OUT_BG))
+                    .bg(c(theme::out_bg()))
                     .text_color(c(theme::OUT_FG))
                     .text_xs()
                     .child(t.unread.to_string())

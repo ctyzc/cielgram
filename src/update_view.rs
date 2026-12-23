@@ -1,5 +1,6 @@
 //! Карточка обновления в правом нижнем углу. Ничего не ставит без нажатия.
 
+use crate::lang::tr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -127,7 +128,7 @@ fn button(id: &'static str, label: &str, main: bool, cx: &mut Context<Updates>, 
         .rounded(px(theme::R_BUTTON))
         .text_sm()
         .cursor_pointer()
-        .bg(c(if main { theme::OUT_BG } else { theme::DIALOG_ACTIVE }))
+        .bg(c(if main { theme::out_bg() } else { theme::DIALOG_ACTIVE }))
         .text_color(c(if main { theme::OUT_FG } else { theme::FG }))
         .on_click(cx.listener(move |this, _, _, cx| on(this, cx)))
         .child(label.to_string())
@@ -137,31 +138,31 @@ impl Render for Updates {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (title, hint) = match &self.state {
             State::Idle => return div().into_any_element(),
-            State::Checking => ("Проверяю обновления…".to_string(), String::new()),
-            State::UpToDate => ("Обновлений нет".to_string(), format!("У вас версия {}", update::CURRENT)),
+            State::Checking => (tr("Проверяю обновления…", "Checking for updates…").to_string(), String::new()),
+            State::UpToDate => (tr("Обновлений нет", "No updates").to_string(), tf!("У вас версия {}", "You have version {}", update::CURRENT)),
             State::Available(r) => (
-                format!("Вышла версия {}", r.version),
+                tf!("Вышла версия {}", "Version {} is out", r.version),
                 if update::installed_dir().is_some() {
-                    format!("У вас {}. Программа закроется, обновится и откроется снова.", update::CURRENT)
+                    tf!("У вас {}. Программа закроется, обновится и откроется снова.", "You have {}. The program will close, update and open again.", update::CURRENT)
                 } else {
-                    format!("У вас {}. Эта копия запущена без установки, скачайте новую со страницы релиза.", update::CURRENT)
+                    tf!("У вас {}. Эта копия запущена без установки, скачайте новую со страницы релиза.", "You have {}. This copy runs without installation, download the new one from the release page.", update::CURRENT)
                 },
             ),
             State::Downloading(r, done) => (
-                format!("Скачиваю версию {}", r.version),
-                format!("{:.1} МБ", done.load(Ordering::Relaxed) as f64 / 1_048_576.),
+                tf!("Скачиваю версию {}", "Downloading version {}", r.version),
+                tf!("{:.1} МБ", "{:.1} MB", done.load(Ordering::Relaxed) as f64 / 1_048_576.),
             ),
-            State::Failed(e) => ("Обновление не удалось".to_string(), e.clone()),
+            State::Failed(e) => (tr("Обновление не удалось", "Update failed").to_string(), e.clone()),
         };
         let buttons = match &self.state {
             State::Available(_) => {
-                let label = if update::installed_dir().is_some() { "Обновить" } else { "Открыть страницу" };
+                let label = if update::installed_dir().is_some() { tr("Обновить", "Update") } else { tr("Открыть страницу", "Open page") };
                 vec![
                     button("update-go", label, true, cx, Self::install).into_any_element(),
-                    button("update-later", "Позже", false, cx, Self::close).into_any_element(),
+                    button("update-later", tr("Позже", "Later"), false, cx, Self::close).into_any_element(),
                 ]
             }
-            State::UpToDate | State::Failed(_) => vec![button("update-close", "Закрыть", false, cx, Self::close).into_any_element()],
+            State::UpToDate | State::Failed(_) => vec![button("update-close", tr("Закрыть", "Close"), false, cx, Self::close).into_any_element()],
             _ => Vec::new(),
         };
         deferred(

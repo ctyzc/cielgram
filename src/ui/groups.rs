@@ -1,5 +1,6 @@
 //! Окно «Новая группа или канал», участники в профиле и подтверждение опасных действий.
 
+use crate::lang::tr;
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -52,8 +53,8 @@ pub(super) struct Groups {
 
 impl Groups {
     pub fn new(window: &mut Window, cx: &mut Context<Cielgram>) -> Self {
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Название"));
-        let find = cx.new(|cx| InputState::new(window, cx).placeholder("Поиск по контактам"));
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Название", "Name")));
+        let find = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Поиск по контактам", "Search contacts")));
         for input in [&name, &find] {
             cx.subscribe_in(input, window, |_, _, _: &InputEvent, _, cx| cx.notify()).detach();
         }
@@ -194,7 +195,7 @@ impl Cielgram {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Выбрать фото".into()),
+            prompt: Some(tr("Выбрать фото", "Choose a photo").into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(mut paths))) = paths.await else { return };
@@ -217,9 +218,9 @@ impl Cielgram {
         }
         let members: Vec<i64> = form.picked.iter().copied().collect();
         let problem = match form.mode {
-            Mode::New { .. } if title.is_empty() => Some("Введите название"),
-            Mode::New { channel: false } if members.is_empty() => Some("Выберите хотя бы одного участника"),
-            Mode::Add { .. } if members.is_empty() => Some("Выберите, кого добавить"),
+            Mode::New { .. } if title.is_empty() => Some(tr("Введите название", "Enter a name")),
+            Mode::New { channel: false } if members.is_empty() => Some(tr("Выберите хотя бы одного участника", "Pick at least one member")),
+            Mode::Add { .. } if members.is_empty() => Some(tr("Выберите, кого добавить", "Pick whom to add")),
             _ => None,
         };
         if let Some(problem) = problem {
@@ -240,9 +241,9 @@ impl Cielgram {
         let find = self.groups.find.read(cx).value().to_lowercase();
         let form = self.groups.form.as_ref()?;
         let (title, button) = match form.mode {
-            Mode::New { channel: false } => ("Новая группа", "Создать группу"),
-            Mode::New { channel: true } => ("Новый канал", "Создать канал"),
-            Mode::Add { .. } => ("Добавить участников", "Добавить"),
+            Mode::New { channel: false } => (tr("Новая группа", "New group"), tr("Создать группу", "Create group")),
+            Mode::New { channel: true } => (tr("Новый канал", "New channel"), tr("Создать канал", "Create channel")),
+            Mode::Add { .. } => (tr("Добавить участников", "Add members"), tr("Добавить", "Add")),
         };
         let already: HashSet<i64> = match form.mode {
             Mode::Add { chat } => self.groups.members.get(&chat).map(|m| m.list.iter().map(|x| x.person.id).collect()).unwrap_or_default(),
@@ -257,8 +258,8 @@ impl Cielgram {
             .cloned()
             .collect();
         let empty = match (&self.groups.contacts, people.is_empty()) {
-            (None, _) => Some("Загрузка контактов…"),
-            (_, true) => Some("Никого не нашлось"),
+            (None, _) => Some(tr("Загрузка контактов…", "Loading contacts…")),
+            (_, true) => Some(tr("Никого не нашлось", "Nobody found")),
             _ => None,
         };
         let rows: Vec<_> = people
@@ -324,18 +325,18 @@ impl Cielgram {
                     }))
             };
             card = card
-                .child(div().flex().gap_2().child(kind("new-group", "Группа", false, cx)).child(kind("new-channel", "Канал", true, cx)))
+                .child(div().flex().gap_2().child(kind("new-group", tr("Группа", "Group"), false, cx)).child(kind("new-channel", tr("Канал", "Channel"), true, cx)))
                 .child(field(&self.groups.name))
                 .child(
                     div()
                         .flex()
                         .gap_2()
                         .items_center()
-                        .child(self.pill("form-photo", "🖼 Фото", cx, |this, _, cx| this.pick_photo(cx)))
-                        .child(div().text_sm().text_color(c(theme::SUB)).truncate().child(photo.unwrap_or_else(|| "без фото".into()))),
+                        .child(self.pill("form-photo", tr("🖼 Фото", "🖼 Photo"), cx, |this, _, cx| this.pick_photo(cx)))
+                        .child(div().text_sm().text_color(c(theme::SUB)).truncate().child(photo.unwrap_or_else(|| tr("без фото", "no photo").into()))),
                 );
         }
-        let count = if picked == 0 { String::new() } else { format!("Выбрано: {picked}") };
+        let count = if picked == 0 { String::new() } else { tf!("Выбрано: {picked}", "Selected: {picked}") };
         card = card
             .child(field(&self.groups.find))
             .child(
@@ -353,7 +354,7 @@ impl Cielgram {
                     .justify_between()
                     .items_center()
                     .child(div().text_sm().text_color(c(theme::SUB)).child(count))
-                    .child(self.pill("form-submit", if busy { "Подождите…" } else { button }, cx, |this, _, cx| this.submit_form(cx))),
+                    .child(self.pill("form-submit", if busy { tr("Подождите…", "Please wait…") } else { button }, cx, |this, _, cx| this.submit_form(cx))),
             );
         Some(modal(card))
     }
@@ -376,16 +377,16 @@ impl Cielgram {
         let channel = members.kind == Kind::Channel;
         let mut col = div().flex().flex_col().gap_1().pt_2().children(note);
         if members.can_add {
-            col = col.child(div().flex().child(self.pill("members-add", "➕ Добавить участников", cx, move |this, window, cx| {
+            col = col.child(div().flex().child(self.pill("members-add", tr("➕ Добавить участников", "➕ Add members"), cx, move |this, window, cx| {
                 this.open_form(Mode::Add { chat }, window, cx);
             })));
         }
         if !members.list.is_empty() {
             let shown = members.list.len() as i32;
             let head = if members.total > shown {
-                format!("Участников: {}, показаны первые {shown}", members.total)
+                tf!("Участников: {}, показаны первые {shown}", "Members: {}, showing the first {shown}", members.total)
             } else {
-                format!("Участников: {shown}")
+                tf!("Участников: {shown}", "Members: {shown}")
             };
             col = col.child(div().text_xs().text_color(c(theme::SUB)).child(head));
         }
@@ -393,8 +394,8 @@ impl Cielgram {
             let user = m.person.id;
             let who = crate::privacy::person(crate::privacy::on(), user, &m.person.name);
             let rank = match m.rank {
-                Rank::Owner => "владелец",
-                Rank::Admin => "админ",
+                Rank::Owner => tr("владелец", "owner"),
+                Rank::Admin => tr("админ", "admin"),
                 Rank::Member => "",
             };
             let mut row = div()
@@ -406,39 +407,39 @@ impl Cielgram {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(div().truncate().text_color(c(theme::FG)).child(if m.is_me { format!("{who} (вы)") } else { who.clone() }))
+                        .child(div().truncate().text_color(c(theme::FG)).child(if m.is_me { tf!("{who} (вы)", "{who} (you)") } else { who.clone() }))
                         .children((!rank.is_empty()).then(|| div().text_xs().text_color(c(theme::SUB)).child(rank))),
                 );
             if m.can_change_admin {
                 let on = m.rank != Rank::Admin;
                 let text = if on {
-                    format!("«{name}»: назначить администратором участника {who}?")
+                    tf!("«{name}»: назначить администратором участника {who}?", "“{name}”: make {who} an administrator?")
                 } else {
-                    format!("«{name}»: снять администратора {who}?")
+                    tf!("«{name}»: снять администратора {who}?", "“{name}”: remove {who} from administrators?")
                 };
-                let button = if on { "Назначить" } else { "Снять" };
-                row = row.child(action(("member-admin", i), if on { "★ Назначить" } else { "☆ Снять" }).on_click(cx.listener(move |this, _, _, cx| {
+                let button = if on { tr("Назначить", "Promote") } else { tr("Снять", "Demote") };
+                row = row.child(action(("member-admin", i), if on { tr("★ Назначить", "★ Promote") } else { tr("☆ Снять", "☆ Demote") }).on_click(cx.listener(move |this, _, _, cx| {
                     let request = Request::Admin { chat, user, on };
                     this.groups.confirm = Some(Confirm { text: text.clone(), button, request });
                     cx.notify();
                 })));
             }
             if m.can_remove {
-                let text = format!("«{name}»: удалить участника {who}?");
-                row = row.child(action(("member-remove", i), "Удалить").on_click(cx.listener(move |this, _, _, cx| {
+                let text = tf!("«{name}»: удалить участника {who}?", "“{name}”: remove {who}?");
+                row = row.child(action(("member-remove", i), tr("Удалить", "Delete")).on_click(cx.listener(move |this, _, _, cx| {
                     let request = Request::Remove { chat, user };
-                    this.groups.confirm = Some(Confirm { text: text.clone(), button: "Удалить", request });
+                    this.groups.confirm = Some(Confirm { text: text.clone(), button: tr("Удалить", "Delete"), request });
                     cx.notify();
                 })));
             }
             col = col.child(row);
         }
         if members.can_leave {
-            let mut text = format!("Выйти из {} «{name}»?", if channel { "канала" } else { "группы" });
+            let mut text = tf!("Выйти из {} «{name}»?", "Leave the {} “{name}”?", if channel { tr("канала", "channel") } else { tr("группы", "group") });
             if members.owner {
-                text.push_str(" Вы его владелец: после выхода полноценно управлять им будет некому.");
+                text.push_str(tr(" Вы его владелец: после выхода полноценно управлять им будет некому.", " You own it: after you leave nobody will be able to manage it fully."));
             }
-            let label = if channel { "Покинуть канал" } else { "Покинуть группу" };
+            let label = if channel { tr("Покинуть канал", "Leave channel") } else { tr("Покинуть группу", "Leave group") };
             col = col.child(div().flex().pt_2().child(
                 div()
                     .id("members-leave")
@@ -452,7 +453,7 @@ impl Cielgram {
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let request = Request::Leave { chat };
-                        this.groups.confirm = Some(Confirm { text: text.clone(), button: "Выйти", request });
+                        this.groups.confirm = Some(Confirm { text: text.clone(), button: tr("Выйти", "Leave"), request });
                         cx.notify();
                     })),
             ));
@@ -468,7 +469,7 @@ impl Cielgram {
                 .flex()
                 .justify_end()
                 .gap_2()
-                .child(self.pill("confirm-no", "Отмена", cx, |this, _, cx| {
+                .child(self.pill("confirm-no", tr("Отмена", "Cancel"), cx, |this, _, cx| {
                     this.groups.confirm = None;
                     cx.notify();
                 }))

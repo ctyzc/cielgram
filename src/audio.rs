@@ -1,6 +1,7 @@
 //! Проигрывание голосовых и аудио внутри окна: декодирование, состояние плеера и карточка в пузыре.
 //! Одновременно играет только одно сообщение.
 
+use crate::lang::tr;
 use std::{fs::File, io::BufReader, path::Path, time::Duration};
 
 use gpui_kit::*;
@@ -129,7 +130,7 @@ fn decode_opus(mut reader: opus_pure::OggOpusReader<BufReader<File>>) -> anyhow:
     let head = reader.head().clone();
     let channels = head.channel_count as usize;
     let (Some(count), Some(rate)) = (std::num::NonZero::new(channels as u16), std::num::NonZero::new(RATE as u32)) else {
-        anyhow::bail!("в файле нет звуковых каналов");
+        anyhow::bail!(tr("в файле нет звуковых каналов", "the file has no audio channels"));
     };
     let mut decoder = head.decoder(RATE)?;
     let mut trim = opus_pure::Trim::new(&head, RATE, channels)?;

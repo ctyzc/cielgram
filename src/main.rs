@@ -1,4 +1,7 @@
 #![windows_subsystem = "windows"]
+// Первым: макрос `tf!` нужен всем модулям ниже.
+#[macro_use]
+mod lang;
 mod audio;
 mod emoji;
 mod groups;
@@ -34,9 +37,20 @@ fn data_dir() -> std::path::PathBuf {
 /// Просили перезапуститься (например, после смены прокси).
 pub static RESTART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Размер шрифта из настроек: от него считаются и буквы, и отступы.
+pub fn apply_font(cx: &mut App) {
+    gpui_kit::component::Theme::global_mut(cx).font_size = px(settings::font_size());
+}
+
 fn main() {
     // Настройки нужны раньше сети: режим призрака должен действовать с первого запроса.
     settings::load(&data_dir());
+    // CIEL_DEMO_LOOK=1: английский и голубой акцент в демо, на диск не пишется.
+    if std::env::var_os("CIEL_DEMO").is_some() && std::env::var_os("CIEL_DEMO_LOOK").is_some() {
+        settings::set_english(true);
+        settings::set_accent(1);
+        settings::set_font_size(18);
+    }
     let handle = if std::env::var_os("CIEL_DEMO").is_some() {
         tg::demo()
     } else {
@@ -48,6 +62,7 @@ fn main() {
         gpui_kit::init(cx);
         // Окно всегда тёмное: без этого при светлой теме Windows набранный текст чёрный на чёрном.
         gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);
+        apply_font(cx);
         // Демо-окна открываются на втором мониторе и не забирают фокус, чтобы не мешать.
         let aside = std::env::var_os("CIEL_DEMO").and_then(|_| {
             let main = cx.primary_display()?.id();

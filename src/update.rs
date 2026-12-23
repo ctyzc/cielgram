@@ -6,6 +6,7 @@
 //! подменённую по дороге загрузку. Если чужой человек получит доступ к самому
 //! репозиторию, он заменит и файл, и сумму: от этого защитила бы только подпись.
 
+use crate::lang::tr;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -93,7 +94,7 @@ fn agent(src: &Source) -> Result<ureq::Agent> {
         .user_agent("cielgram");
     let proxy = crate::settings::proxy();
     if !proxy.is_empty() {
-        config = config.proxy(Some(ureq::Proxy::new(&proxy).context("прокси из настроек не подошёл")?));
+        config = config.proxy(Some(ureq::Proxy::new(&proxy).context(tr("прокси из настроек не подошёл", "the proxy from settings did not work"))?));
     }
     Ok(config.build().into())
 }
@@ -117,7 +118,7 @@ fn is_sha256(s: &str) -> bool {
 
 /// Разбирает ответ GitHub. `None`: ставить нечего (не новее, черновик, без установщика).
 fn pick(json: &str, current: &str) -> Result<Option<Release>> {
-    let api: ApiRelease = serde_json::from_str(json).context("непонятный ответ GitHub")?;
+    let api: ApiRelease = serde_json::from_str(json).context(tr("непонятный ответ GitHub", "unexpected answer from GitHub"))?;
     let (Some(new), Some(old)) = (numbers(&api.tag_name), numbers(current)) else { return Ok(None) };
     if api.draft || api.prerelease || new <= old {
         return Ok(None);
@@ -145,7 +146,7 @@ pub fn check() -> Result<Option<Release>> {
         Ok(mut r) => pick(&r.body_mut().with_config().limit(MAX_TEXT).read_to_string()?, CURRENT),
         // Релизов ещё нет.
         Err(ureq::Error::StatusCode(404)) => Ok(None),
-        Err(e) => Err(e).context("GitHub недоступен"),
+        Err(e) => Err(e).context(tr("GitHub недоступен", "GitHub is unavailable")),
     }
 }
 
@@ -172,7 +173,7 @@ fn copy_hashed(mut from: impl Read, mut to: impl Write, limit: u64, done: &Atomi
         }
         total += n as u64;
         if total > limit {
-            bail!("файл обновления слишком большой");
+            bail!(tr("файл обновления слишком большой", "the update file is too large"));
         }
         hash.update(&buf[..n]);
         to.write_all(&buf[..n])?;
@@ -197,7 +198,7 @@ fn verify(path: &Path, expected: &str) -> Result<Verified> {
     let mut file = open_locked(path)?;
     let got = copy_hashed(&mut file, std::io::sink(), MAX_INSTALLER, &AtomicU64::new(0))?;
     if got != expected {
-        bail!("контрольная сумма не совпала, файл не запущен");
+        bail!(tr("контрольная сумма не совпала, файл не запущен", "checksum mismatch, the file was not run"));
     }
     Ok(Verified { path: path.to_path_buf(), _lock: file })
 }
@@ -209,24 +210,24 @@ pub fn download(release: &Release, done: &AtomicU64) -> Result<Verified> {
     let name = release.installer();
     let url = format!("{}/{}/{name}", src.files, release.tag);
 
-    let sums = agent.get(format!("{url}.sha256")).call().context("нет файла с контрольной суммой")?
+    let sums = agent.get(format!("{url}.sha256")).call().context(tr("нет файла с контрольной суммой", "there is no checksum file"))?
         .body_mut().with_config().limit(MAX_TEXT).read_to_string()?;
     let expected = sums.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
     if !is_sha256(&expected) || release.digest.as_ref().is_some_and(|d| *d != expected) {
-        bail!("контрольная сумма в релизе неверная");
+        bail!(tr("контрольная сумма в релизе неверная", "the checksum in the release is invalid"));
     }
 
     let dir = std::env::temp_dir().join("cielgram-rs").join("update");
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(&name);
     let part = dir.join(format!("{name}.part"));
-    let response = agent.get(&url).call().context("не удалось скачать")?;
+    let response = agent.get(&url).call().context(tr("не удалось скачать", "download failed"))?;
     let got = copy_hashed(response.into_body().into_reader(), File::create(&part)?, MAX_INSTALLER, done);
     let ok = matches!(&got, Ok(h) if *h == expected);
     if !ok {
         let _ = std::fs::remove_file(&part);
         got?;
-        return Err(anyhow!("контрольная сумма не совпала, файл удалён"));
+        return Err(anyhow!(tr("контрольная сумма не совпала, файл удалён", "checksum mismatch, the file was deleted")));
     }
     std::fs::rename(&part, &path)?;
     verify(&path, &expected)
@@ -239,7 +240,7 @@ pub fn run_installer(installer: &Verified, dir: &Path) -> Result<()> {
         .args([quiet, "/SP-", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/UPDATE=1"])
         .arg(format!("/DIR={}", dir.display()))
         .spawn()
-        .context("установщик не запустился")?;
+        .context(tr("установщик не запустился", "the installer did not start"))?;
     Ok(())
 }
 

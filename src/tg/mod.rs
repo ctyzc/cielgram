@@ -1,5 +1,6 @@
 //! Связь с Telegram: отдельный поток с tokio, команды внутрь, события наружу.
 
+use crate::lang::tr;
 use std::{collections::{HashMap, HashSet}, path::PathBuf, sync::Arc};
 
 use grammers_client::{
@@ -52,7 +53,7 @@ pub fn spawn(data_dir: PathBuf) -> Handle {
 type Tx = async_channel::Sender<Event>;
 
 fn name_of(p: &grammers_client::peer::Peer) -> String {
-    p.name().unwrap_or("Без имени").to_string()
+    p.name().unwrap_or(tr("Без имени", "No name")).to_string()
 }
 
 fn to_msg(m: &grammers_client::message::Message) -> Msg {
@@ -135,16 +136,16 @@ fn link_preview(m: &grammers_client::message::Message) -> Option<LinkPreview> {
 
 fn service_text(a: &grammers_client::tl::enums::MessageAction, who: &str) -> String {
     use grammers_client::tl::enums::MessageAction as A;
-    let who = if who.is_empty() { "Кто-то" } else { who };
+    let who = if who.is_empty() { tr("Кто-то", "Someone") } else { who };
     match a {
-        A::PinMessage => format!("{who} закрепил(а) сообщение"),
-        A::ChatCreate(_) | A::ChannelCreate(_) => "Чат создан".to_string(),
-        A::ChatAddUser(_) => format!("{who} добавил(а) участника"),
-        A::ChatDeleteUser(_) => format!("{who} удалил(а) участника"),
-        A::ChatJoinedByLink(_) | A::ChatJoinedByRequest => format!("{who} присоединился(ась)"),
-        A::ChatEditTitle(t) => format!("{who} изменил(а) название: {}", t.title),
-        A::ChatEditPhoto(_) => format!("{who} сменил(а) фото чата"),
-        _ => "Служебное сообщение".to_string(),
+        A::PinMessage => tf!("{who} закрепил(а) сообщение", "{who} pinned a message"),
+        A::ChatCreate(_) | A::ChannelCreate(_) => tr("Чат создан", "Chat created").to_string(),
+        A::ChatAddUser(_) => tf!("{who} добавил(а) участника", "{who} added a member"),
+        A::ChatDeleteUser(_) => tf!("{who} удалил(а) участника", "{who} removed a member"),
+        A::ChatJoinedByLink(_) | A::ChatJoinedByRequest => tf!("{who} присоединился(ась)", "{who} joined"),
+        A::ChatEditTitle(t) => tf!("{who} изменил(а) название: {}", "{who} changed the title: {}", t.title),
+        A::ChatEditPhoto(_) => tf!("{who} сменил(а) фото чата", "{who} changed the chat photo"),
+        _ => tr("Служебное сообщение", "Service message").to_string(),
     }
 }
 
@@ -183,7 +184,7 @@ fn media_info(m: &grammers_client::message::Message) -> Option<MediaInfo> {
         }
         Media::Document(d) => {
             let Some(e::Document::Document(doc)) = &d.raw.document else {
-                return Some(mk(MediaKind::File, "Файл".into(), 0, 0, 0, 0, false));
+                return Some(mk(MediaKind::File, tr("Файл", "File").into(), 0, 0, 0, 0, false));
             };
             let mut kind = MediaKind::File;
             let (mut name, mut w, mut h, mut dur) = (String::new(), 0, 0, 0);
@@ -212,12 +213,12 @@ fn media_info(m: &grammers_client::message::Message) -> Option<MediaInfo> {
             }
             mk(kind, name, doc.size.max(0) as u64, w, h, dur, gif && kind == MediaKind::Video)
         }
-        Media::Contact(_) => mk(MediaKind::Other, "👤 Контакт".into(), 0, 0, 0, 0, false),
-        Media::Poll(_) => mk(MediaKind::Other, "📊 Опрос".into(), 0, 0, 0, 0, false),
+        Media::Contact(_) => mk(MediaKind::Other, tr("👤 Контакт", "👤 Contact").into(), 0, 0, 0, 0, false),
+        Media::Poll(_) => mk(MediaKind::Other, tr("📊 Опрос", "📊 Poll").into(), 0, 0, 0, 0, false),
         Media::Geo(_) | Media::Venue(_) | Media::GeoLive(_) => {
-            mk(MediaKind::Other, "📍 Геопозиция".into(), 0, 0, 0, 0, false)
+            mk(MediaKind::Other, tr("📍 Геопозиция", "📍 Location").into(), 0, 0, 0, 0, false)
         }
-        Media::Dice(_) => mk(MediaKind::Other, "🎲 Кубик".into(), 0, 0, 0, 0, false),
+        Media::Dice(_) => mk(MediaKind::Other, tr("🎲 Кубик", "🎲 Dice").into(), 0, 0, 0, 0, false),
         _ => return None,
     })
 }
@@ -480,22 +481,22 @@ async fn run(
                 Ok(id) => break (id, h),
                 Err(_) => {
                     let _ = tx
-                        .send(Event::Error("TG_ID должен быть числом, например 1234567 (это api_id, не api_hash и не телефон)".into()))
+                        .send(Event::Error(tr("TG_ID должен быть числом, например 1234567 (это api_id, не api_hash и не телефон)", "TG_ID must be a number such as 1234567 (this is api_id, not api_hash and not a phone number)").into()))
                         .await;
                 }
             }
         }
         let _ = tx.send(Event::Phase(Phase::NeedKeys)).await;
         loop {
-            let Some(cmd) = cmds.recv().await else { anyhow::bail!("окно закрыто") };
+            let Some(cmd) = cmds.recv().await else { anyhow::bail!(tr("окно закрыто", "the window is closed")) };
             let Cmd::Keys { id, hash } = cmd else { continue };
             let (id, hash) = (id.trim().trim_matches('"').to_string(), hash.trim().trim_matches('"').to_string());
             let Ok(_) = id.parse::<i32>() else {
-                let _ = tx.send(Event::Error("api_id это число, например 1234567".into())).await;
+                let _ = tx.send(Event::Error(tr("api_id это число, например 1234567", "api_id is a number such as 1234567").into())).await;
                 continue;
             };
             if hash.len() < 16 || !hash.chars().all(|c| c.is_ascii_alphanumeric()) {
-                let _ = tx.send(Event::Error("api_hash это длинная строка из букв и цифр (около 32 символов)".into())).await;
+                let _ = tx.send(Event::Error(tr("api_hash это длинная строка из букв и цифр (около 32 символов)", "api_hash is a long string of letters and digits (about 32 characters)").into())).await;
                 continue;
             }
             std::fs::create_dir_all(&dir)?;
@@ -791,7 +792,7 @@ async fn send_album(
         let _ = tx.send(Event::New(to_msg(&m))).await;
     }
     if lost > 0 {
-        let _ = tx.send(Event::Error(format!("Не отправилось файлов: {lost}"))).await;
+        let _ = tx.send(Event::Error(tf!("Не отправилось файлов: {lost}", "Files not sent: {lost}"))).await;
     }
     Ok(())
 }
@@ -815,7 +816,7 @@ async fn login(mut ways: qr::QrLogin<'_>) -> anyhow::Result<()> {
     let mut pass: Option<PasswordToken> = None;
     let _ = tx.send(Event::Phase(Phase::NeedPhone)).await;
     loop {
-        let Some(cmd) = ways.cmds.recv().await else { anyhow::bail!("окно закрыто") };
+        let Some(cmd) = ways.cmds.recv().await else { anyhow::bail!(tr("окно закрыто", "the window is closed")) };
         match cmd {
             Cmd::Qr => {
                 if ways.run().await? == qr::Outcome::SignedIn {
@@ -840,7 +841,7 @@ async fn login(mut ways: qr::QrLogin<'_>) -> anyhow::Result<()> {
                         let _ = tx.send(Event::Phase(Phase::NeedPassword { hint })).await;
                     }
                     Err(SignInError::InvalidCode) => {
-                        let _ = tx.send(Event::Error("Неверный код".into())).await;
+                        let _ = tx.send(Event::Error(tr("Неверный код", "Wrong code").into())).await;
                     }
                     Err(e) => { let _ = tx.send(Event::Error(format!("{e}"))).await; }
                 }
@@ -951,7 +952,7 @@ async fn send_dialogs(
     match archived_dialogs(client, refs, &chats).await {
         Ok(more) => chats.extend(more),
         Err(e) => {
-            let _ = tx.send(Event::Error(format!("Не удалось загрузить архив: {e}"))).await;
+            let _ = tx.send(Event::Error(tf!("Не удалось загрузить архив: {e}", "Could not load the archive: {e}"))).await;
         }
     }
     if let Some(d) = DATA.get() {
@@ -1153,7 +1154,7 @@ async fn handle_cmd(
         Cmd::OpenChat(id) => history(client, tx, refs, id, 0, false).await?,
         Cmd::LoadOlder { chat, before_id } => history(client, tx, refs, chat, before_id, true).await?,
         Cmd::Send { chat, text, reply_to } => {
-            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!("чат не найден"))?;
+            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
             let msg = grammers_client::message::InputMessage::new().text(text.as_str()).reply_to(reply_to);
             let m = client.send_message(peer, msg).await?;
             let _ = tx.send(Event::New(to_msg(&m))).await;
@@ -1162,7 +1163,7 @@ async fn handle_cmd(
             }
         }
         Cmd::Edit { chat, id, text } => {
-            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!("чат не найден"))?;
+            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
             client.edit_message(peer, id, text.as_str()).await?;
             if let Some(m) = client.get_messages_by_id(peer, &[id]).await?.into_iter().flatten().next() {
                 let _ = tx.send(Event::Edited(to_msg(&m))).await;
@@ -1170,7 +1171,7 @@ async fn handle_cmd(
         }
         Cmd::React { chat, id, emoji, remove } => {
             use grammers_client::message::InputReactions;
-            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!("чат не найден"))?;
+            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
             let r = if remove { InputReactions::remove() } else { InputReactions::emoticon(emoji) };
             client.send_reactions(peer, id, r).await?;
             if let Some(m) = client.get_messages_by_id(peer, &[id]).await?.into_iter().flatten().next() {
@@ -1180,15 +1181,15 @@ async fn handle_cmd(
         Cmd::CancelDownload { chat, id } => download::cancel((chat, id)),
         Cmd::Download { chat, id } => {
             let ticket = download::Ticket::new((chat, id));
-            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!("чат не найден"))?;
+            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
             let m = client
                 .get_messages_by_id(peer, &[id])
                 .await?
                 .into_iter()
                 .flatten()
                 .next()
-                .ok_or_else(|| anyhow::anyhow!("сообщение не найдено"))?;
-            let media = m.media().ok_or_else(|| anyhow::anyhow!("во вложении нечего скачивать"))?;
+                .ok_or_else(|| anyhow::anyhow!(tr("сообщение не найдено", "message not found")))?;
+            let media = m.media().ok_or_else(|| anyhow::anyhow!(tr("во вложении нечего скачивать", "the attachment has nothing to download")))?;
             let info = media_info(&m);
             let dir = std::env::var_os("USERPROFILE")
                 .map(|p| PathBuf::from(p).join("Downloads"))
@@ -1260,7 +1261,7 @@ async fn handle_cmd(
             let _ = tx.send(Event::Downloaded { chat, id, path }).await;
         }
         Cmd::SendFiles { chat, paths, caption, reply_to } => {
-            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!("чат не найден"))?;
+            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
             let files = paths
                 .into_iter()
                 .map(|p| {
@@ -1276,14 +1277,14 @@ async fn handle_cmd(
                     // Первый не ушёл: вернём подпись в поле. Дальше подпись уже у получателя.
                     Err(e) if n == 0 => return Err(e),
                     Err(e) => {
-                        let _ = tx.send(Event::Error(format!("Отправилось не всё: {e}"))).await;
+                        let _ = tx.send(Event::Error(tf!("Отправилось не всё: {e}", "Not everything was sent: {e}"))).await;
                         break;
                     }
                 }
             }
         }
         Cmd::Search { chat, query } => {
-            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!("чат не найден"))?;
+            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
             let mut it = client.search_messages(peer).query(&query);
             let mut msgs = Vec::new();
             while let Some(m) = it.next().await? {
@@ -1295,7 +1296,7 @@ async fn handle_cmd(
             let _ = tx.send(Event::SearchResults { chat, query, msgs }).await;
         }
         Cmd::Jump { chat, id } => {
-            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!("чат не найден"))?;
+            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
             let mut it = client.iter_messages(peer).offset_id(id + 21).limit(41);
             let mut msgs = Vec::new();
             while let Some(m) = it.next().await? {
@@ -1310,7 +1311,7 @@ async fn handle_cmd(
         Cmd::Info { chat } => {
             use grammers_client::tl;
             use grammers_session::types::PeerKind;
-            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!("чат не найден"))?;
+            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
             let mut info = ChatInfo::default();
             match peer.id.kind() {
                 PeerKind::User => {
@@ -1370,8 +1371,8 @@ async fn handle_cmd(
             let _ = tx.send(Event::Info { chat, info }).await;
         }
         Cmd::Forward { from, to, id } => {
-            let source = *refs.get(&from).ok_or_else(|| anyhow::anyhow!("чат не найден"))?;
-            let target = *refs.get(&to).ok_or_else(|| anyhow::anyhow!("чат не найден"))?;
+            let source = *refs.get(&from).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
+            let target = *refs.get(&to).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
             for m in client.forward_messages(target, &[id], source).await?.into_iter().flatten() {
                 if let Some(p) = previews() {
                     p.want(client, tx, to, &m);
@@ -1382,7 +1383,7 @@ async fn handle_cmd(
             }
         }
         Cmd::Mute { chat, on } => {
-            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!("чат не найден"))?;
+            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
             client
                 .invoke(&tl::functions::account::UpdateNotifySettings {
                     peer: tl::enums::InputNotifyPeer::Peer(tl::types::InputNotifyPeer { peer: peer.into() }),
@@ -1400,7 +1401,7 @@ async fn handle_cmd(
             let _ = tx.send(Event::ChatFlags { chat, muted: Some(on), archived: None, unread_mark: None }).await;
         }
         Cmd::Archive { chat, on } => {
-            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!("чат не найден"))?;
+            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
             client
                 .invoke(&tl::functions::folders::EditPeerFolders {
                     folder_peers: vec![tl::enums::InputFolderPeer::Peer(tl::types::InputFolderPeer {
@@ -1412,7 +1413,7 @@ async fn handle_cmd(
             let _ = tx.send(Event::ChatFlags { chat, muted: None, archived: Some(on), unread_mark: None }).await;
         }
         Cmd::MarkUnread { chat, on } => {
-            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!("чат не найден"))?;
+            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
             client
                 .invoke(&tl::functions::messages::MarkDialogUnread {
                     unread: on,
@@ -1433,13 +1434,13 @@ async fn handle_cmd(
             }
         }
         Cmd::Pin { chat, id, pin } => {
-            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!("чат не найден"))?;
+            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
             if pin { client.pin_message(peer, id).await?; } else { client.unpin_message(peer, id).await?; }
             let msg = latest_pinned(client, peer).await;
             let _ = tx.send(Event::Pinned { chat, msg }).await;
         }
         Cmd::Delete { chat, id } => {
-            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!("чат не найден"))?;
+            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
             client.delete_messages(peer, &[id]).await?;
             let _ = tx.send(Event::Deleted { chat: Some(chat), ids: vec![id] }).await;
         }
@@ -1466,7 +1467,7 @@ async fn history(
     before_id: i32,
     older: bool,
 ) -> anyhow::Result<()> {
-    let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!("чат не найден"))?;
+    let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
     let cache = if older { None } else { chat_cache_path(chat) };
     if let Some(msgs) = cache.as_deref().and_then(load_json::<Vec<Msg>>) {
         let _ = tx.send(Event::History { chat, msgs, older: false }).await;

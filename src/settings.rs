@@ -1,7 +1,8 @@
 //! Настройки приложения: хранятся в `settings.json` рядом с данными.
 
+use crate::lang::tr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 static NOTIFY: AtomicBool = AtomicBool::new(true);
@@ -13,6 +14,9 @@ static PROXY: Mutex<String> = Mutex::new(String::new());
 static CHECK_UPDATES: AtomicBool = AtomicBool::new(true);
 static STREAMER: AtomicBool = AtomicBool::new(false);
 static LANGUAGE: Mutex<String> = Mutex::new(String::new());
+static ENGLISH: AtomicBool = AtomicBool::new(false);
+static FONT: AtomicU8 = AtomicU8::new(16);
+static ACCENT: AtomicU8 = AtomicU8::new(0);
 static FILE: OnceLock<PathBuf> = OnceLock::new();
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -35,6 +39,16 @@ struct Stored {
     streamer: bool,
     #[serde(default)]
     language: String,
+    #[serde(default)]
+    english: bool,
+    #[serde(default = "normal_font")]
+    font_size: u8,
+    #[serde(default)]
+    accent: u8,
+}
+
+fn normal_font() -> u8 {
+    16
 }
 
 fn yes() -> bool {
@@ -53,13 +67,16 @@ pub fn load(dir: &Path) {
         CHECK_UPDATES.store(s.check_updates, Ordering::Relaxed);
         STREAMER.store(s.streamer, Ordering::Relaxed);
         set_language(&s.language);
+        set_english(s.english);
+        set_font_size(s.font_size);
+        set_accent(s.accent);
     }
     let _ = FILE.set(file);
 }
 
 pub fn save() {
     let Some(file) = FILE.get() else { return };
-    let s = Stored { notify: notify(), flash: flash(), close_to_tray: close_to_tray(), ghost: ghost(), keep_deleted: keep_deleted(), proxy: proxy(), check_updates: check_updates(), streamer: streamer(), language: language().into() };
+    let s = Stored { notify: notify(), flash: flash(), close_to_tray: close_to_tray(), ghost: ghost(), keep_deleted: keep_deleted(), proxy: proxy(), check_updates: check_updates(), streamer: streamer(), language: language().into(), english: english(), font_size: FONT.load(Ordering::Relaxed), accent: accent() };
     if let Ok(bytes) = serde_json::to_vec_pretty(&s) {
         if let Some(parent) = file.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -80,17 +97,17 @@ pub fn set_proxy(v: String) {
 
 /// Приводит введённый адрес к виду для библиотеки или объясняет, что с ним не так.
 pub fn parse_proxy(input: &str) -> Result<String, &'static str> {
-    const FORMAT: &str = "Нужен вид адрес:порт или имя:пароль@адрес:порт";
+    let format = tr("Нужен вид адрес:порт или имя:пароль@адрес:порт", "Expected host:port or user:password@host:port");
     let s = input.trim();
     if s.is_empty() {
         return Ok(String::new());
     }
     if s.contains("t.me/proxy") || s.starts_with("tg://proxy") || s.starts_with("mtproxy:") {
-        return Err("MTProxy пока не поддерживается, только SOCKS5");
+        return Err(tr("MTProxy пока не поддерживается, только SOCKS5", "MTProxy is not supported yet, only SOCKS5"));
     }
     let rest = s.strip_prefix("socks5://").unwrap_or(s);
     if rest.contains("://") {
-        return Err("Поддерживается только SOCKS5");
+        return Err(tr("Поддерживается только SOCKS5", "Only SOCKS5 is supported"));
     }
     let rest = rest.trim_end_matches('/');
     let (login, server) = match rest.rsplit_once('@') {
@@ -102,16 +119,39 @@ pub fn parse_proxy(input: &str) -> Result<String, &'static str> {
         let plain = |c: char| c.is_ascii_alphanumeric() || "-._~!$&'()*+,".contains(c);
         let (user, pass) = login.split_once(':').unwrap_or((login, ""));
         if user.is_empty() || !user.chars().chain(pass.chars()).all(plain) {
-            return Err("В имени и пароле можно только латиницу, цифры и -._~!$&'()*+,");
+            return Err(tr("В имени и пароле можно только латиницу, цифры и -._~!$&'()*+,", "User and password may contain only Latin letters, digits and -._~!$&'()*+,"));
         }
     }
-    let (host, port) = server.rsplit_once(':').ok_or(FORMAT)?;
+    let (host, port) = server.rsplit_once(':').ok_or(format)?;
     let v6 = host.starts_with('[') && host.ends_with(']');
     let host_ok = v6 || (!host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_'));
     if !host_ok || port.parse::<u16>().map_or(true, |p| p == 0) {
-        return Err(FORMAT);
+        return Err(format);
     }
     Ok(format!("socks5://{rest}"))
+}
+
+/// Интерфейс на английском.
+pub fn english() -> bool {
+    ENGLISH.load(Ordering::Relaxed)
+}
+pub fn set_english(v: bool) {
+    ENGLISH.store(v, Ordering::Relaxed);
+}
+/// Размеры шрифта на выбор, в пикселях.
+pub const FONT_SIZES: [u8; 4] = [14, 16, 18, 20];
+pub fn font_size() -> f32 {
+    f32::from(FONT.load(Ordering::Relaxed))
+}
+pub fn set_font_size(v: u8) {
+    FONT.store(if FONT_SIZES.contains(&v) { v } else { 16 }, Ordering::Relaxed);
+}
+/// Номер цвета акцента, см. `theme::ACCENTS`.
+pub fn accent() -> u8 {
+    ACCENT.load(Ordering::Relaxed)
+}
+pub fn set_accent(v: u8) {
+    ACCENT.store(v, Ordering::Relaxed);
 }
 
 /// Папка данных (там же, где настройки).

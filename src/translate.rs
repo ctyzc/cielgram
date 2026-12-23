@@ -1,5 +1,6 @@
 //! Перевод сообщений самим Telegram: только по клику, текст в другие службы не уходит.
 
+use crate::lang::tr;
 use std::collections::HashMap;
 
 /// Языки, на которые можно переводить: код для Telegram и название.
@@ -21,17 +22,17 @@ pub fn known(code: &str) -> &'static str {
 
 /// Отказ Telegram простыми словами.
 pub fn explain(error: &str) -> String {
-    const KNOWN: [(&str, &str); 5] = [
-        ("PREMIUM_ACCOUNT_REQUIRED", "Telegram переводит такое только с подпиской Premium"),
-        ("TRANSLATIONS_DISABLED", "В этом чате перевод отключён"),
-        ("TO_LANG_INVALID", "Telegram не переводит на этот язык"),
-        ("QUOTA_EXCEEDED", "Лимит переводов Telegram исчерпан, попробуйте позже"),
-        ("FLOOD_WAIT", "Telegram просит подождать: слишком много запросов"),
+    let known = [
+        ("PREMIUM_ACCOUNT_REQUIRED", tr("Telegram переводит такое только с подпиской Premium", "Telegram translates this only with Premium")),
+        ("TRANSLATIONS_DISABLED", tr("В этом чате перевод отключён", "Translation is turned off in this chat")),
+        ("TO_LANG_INVALID", tr("Telegram не переводит на этот язык", "Telegram cannot translate into this language")),
+        ("QUOTA_EXCEEDED", tr("Лимит переводов Telegram исчерпан, попробуйте позже", "Telegram translation limit reached, try later")),
+        ("FLOOD_WAIT", tr("Telegram просит подождать: слишком много запросов", "Telegram asks to wait: too many requests")),
     ];
-    KNOWN
+    known
         .iter()
         .find(|(code, _)| error.contains(code))
-        .map_or_else(|| format!("Telegram не перевёл: {error}"), |(_, text)| text.to_string())
+        .map_or_else(|| tf!("Telegram не перевёл: {error}", "Telegram did not translate: {error}"), |(_, text)| text.to_string())
 }
 
 #[derive(Debug, PartialEq)]

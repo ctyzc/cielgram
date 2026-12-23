@@ -1,5 +1,6 @@
 //! Создание групп и каналов и управление участниками.
 
+use crate::lang::tr;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -28,12 +29,12 @@ fn remember(user: tl::enums::User) -> Option<(Person, bool)> {
     let auth = PeerAuth::from_hash(u.access_hash.unwrap_or(0));
     people().insert(u.id, PeerRef { id, auth });
     let name = [u.first_name.unwrap_or_default(), u.last_name.unwrap_or_default()].join(" ").trim().to_string();
-    let name = if u.deleted || name.is_empty() { "Удалённый аккаунт".to_string() } else { name };
+    let name = if u.deleted || name.is_empty() { tr("Удалённый аккаунт", "Deleted account").to_string() } else { name };
     Some((Person { id: u.id, name }, u.is_self))
 }
 
 fn person(id: i64) -> anyhow::Result<PeerRef> {
-    people().get(&id).copied().context("человек не найден, откройте список ещё раз")
+    people().get(&id).copied().context(tr("человек не найден, откройте список ещё раз", "person not found, open the list again"))
 }
 
 pub(super) async fn run(client: Client, tx: Tx, refs: Refs, request: Request) -> bool {
@@ -61,21 +62,21 @@ pub(super) async fn run(client: Client, tx: Tx, refs: Refs, request: Request) ->
 
 /// Частые отказы Telegram по-человечески.
 fn explain(error: &str) -> String {
-    const KNOWN: [(&str, &str); 8] = [
-        ("USERS_TOO_FEW", "в группу нужно добавить хотя бы одного человека"),
-        ("USER_PRIVACY_RESTRICTED", "настройки приватности этого человека не дают его добавить"),
-        ("USER_NOT_MUTUAL_CONTACT", "добавить можно только того, у кого вы тоже в контактах"),
-        ("CHAT_ADMIN_REQUIRED", "у вас нет прав на это действие"),
-        ("RIGHT_FORBIDDEN", "у вас нет права выдать такие полномочия"),
-        ("CHANNELS_TOO_MUCH", "вы состоите в слишком большом числе групп и каналов"),
-        ("USER_CHANNELS_TOO_MUCH", "этот человек состоит в слишком большом числе групп и каналов"),
-        ("FLOOD_WAIT", "Telegram просит подождать: слишком много запросов"),
+    let known = [
+        ("USERS_TOO_FEW", tr("в группу нужно добавить хотя бы одного человека", "add at least one person to the group")),
+        ("USER_PRIVACY_RESTRICTED", tr("настройки приватности этого человека не дают его добавить", "this person's privacy settings do not allow adding them")),
+        ("USER_NOT_MUTUAL_CONTACT", tr("добавить можно только того, у кого вы тоже в контактах", "you can only add people who have you in their contacts")),
+        ("CHAT_ADMIN_REQUIRED", tr("у вас нет прав на это действие", "you have no permission to do this")),
+        ("RIGHT_FORBIDDEN", tr("у вас нет права выдать такие полномочия", "you have no permission to grant these rights")),
+        ("CHANNELS_TOO_MUCH", tr("вы состоите в слишком большом числе групп и каналов", "you are in too many groups and channels")),
+        ("USER_CHANNELS_TOO_MUCH", tr("этот человек состоит в слишком большом числе групп и каналов", "this person is in too many groups and channels")),
+        ("FLOOD_WAIT", tr("Telegram просит подождать: слишком много запросов", "Telegram asks to wait: too many requests")),
     ];
-    KNOWN.iter().find(|(code, _)| error.contains(code)).map_or_else(|| error.to_string(), |(_, text)| text.to_string())
+    known.iter().find(|(code, _)| error.contains(code)).map_or_else(|| error.to_string(), |(_, text)| text.to_string())
 }
 
 async fn handle(client: &Client, refs: &Refs, request: Request) -> anyhow::Result<Reply> {
-    let peer = |chat: i64| refs.lock().ok().and_then(|r| r.get(&chat).copied()).context("чат не найден");
+    let peer = |chat: i64| refs.lock().ok().and_then(|r| r.get(&chat).copied()).context(tr("чат не найден", "chat not found"));
     Ok(match request {
         Request::Contacts => {
             let found = client.invoke(&tl::functions::contacts::GetContacts { hash: 0 }).await?;
@@ -111,7 +112,7 @@ async fn handle(client: &Client, refs: &Refs, request: Request) -> anyhow::Resul
                     client
                         .invoke(&tl::functions::messages::DeleteChatUser {
                             revoke_history: false,
-                            chat_id: peer.id.bare_id().context("чат не найден")?,
+                            chat_id: peer.id.bare_id().context(tr("чат не найден", "chat not found"))?,
                             user_id: tl::enums::InputUser::UserSelf,
                         })
                         .await?;
@@ -123,7 +124,7 @@ async fn handle(client: &Client, refs: &Refs, request: Request) -> anyhow::Resul
 }
 
 fn missed_note(missed: usize) -> Option<String> {
-    (missed > 0).then(|| format!("Не добавлено: {missed}. Мешают настройки приватности — отправьте им ссылку-приглашение."))
+    (missed > 0).then(|| tf!("Не добавлено: {missed}. Мешают настройки приватности — отправьте им ссылку-приглашение.", "Not added: {missed}. Their privacy settings forbid it, send them an invite link."))
 }
 
 /// Добавляет людей и отдаёт число тех, кого Telegram пропустил.
@@ -146,7 +147,7 @@ async fn add(client: &Client, chat: PeerRef, users: &[i64]) -> anyhow::Result<us
                 .await?,
         ),
         _ => {
-            let chat_id = chat.id.bare_id().context("чат не найден")?;
+            let chat_id = chat.id.bare_id().context(tr("чат не найден", "chat not found"))?;
             let mut count = 0;
             for user in users {
                 // Старая переписка новому участнику не показывается.
@@ -160,9 +161,9 @@ async fn add(client: &Client, chat: PeerRef, users: &[i64]) -> anyhow::Result<us
 
 /// Картинка для группы: только JPEG или PNG разумного размера.
 fn check_photo(path: &Path) -> anyhow::Result<()> {
-    anyhow::ensure!(std::fs::metadata(path)?.len() <= 10 << 20, "фото больше 10 МБ");
+    anyhow::ensure!(std::fs::metadata(path)?.len() <= 10 << 20, tr("фото больше 10 МБ", "the photo is larger than 10 MB"));
     let format = image::ImageReader::open(path)?.with_guessed_format()?.format();
-    anyhow::ensure!(matches!(format, Some(image::ImageFormat::Jpeg | image::ImageFormat::Png)), "нужна картинка JPEG или PNG");
+    anyhow::ensure!(matches!(format, Some(image::ImageFormat::Jpeg | image::ImageFormat::Png)), tr("нужна картинка JPEG или PNG", "a JPEG or PNG picture is required"));
     Ok(())
 }
 
@@ -174,7 +175,7 @@ async fn set_photo(client: &Client, chat: PeerRef, path: &Path) -> anyhow::Resul
             client.invoke(&tl::functions::channels::EditPhoto { channel: chat.into(), photo }).await?;
         }
         _ => {
-            let chat_id = chat.id.bare_id().context("чат не найден")?;
+            let chat_id = chat.id.bare_id().context(tr("чат не найден", "chat not found"))?;
             client.invoke(&tl::functions::messages::EditChatPhoto { chat_id, photo }).await?;
         }
     }
@@ -228,7 +229,7 @@ async fn create(
         notes.extend(missed_note(i.missing_invitees.len()));
         created(i.updates)
     };
-    let peer = peer.context("чат создан, но Telegram не прислал его: он появится в списке чуть позже")?;
+    let peer = peer.context(tr("чат создан, но Telegram не прислал его: он появится в списке чуть позже", "the chat was created, but Telegram did not return it: it will appear in the list shortly"))?;
     let id = peer.id.bot_api_dialog_id_unchecked();
     if let Ok(mut r) = refs.lock() {
         r.insert(id, peer);
@@ -237,12 +238,12 @@ async fn create(
     if channel {
         match add(client, peer, &members).await {
             Ok(missed) => notes.extend(missed_note(missed)),
-            Err(e) => notes.push(format!("Участники не добавлены: {}", explain(&e.to_string()))),
+            Err(e) => notes.push(tf!("Участники не добавлены: {}", "Members not added: {}", explain(&e.to_string()))),
         }
     }
     if let Some(path) = &photo {
         if let Err(e) = set_photo(client, peer, path).await {
-            notes.push(format!("Фото не установлено: {}", explain(&e.to_string())));
+            notes.push(tf!("Фото не установлено: {}", "Photo not set: {}", explain(&e.to_string())));
         }
     }
     let chat = new_chat(id, title, channel);
@@ -309,12 +310,12 @@ struct Raw {
 }
 
 async fn list(client: &Client, chat: i64, peer: PeerRef, note: Option<String>) -> anyhow::Result<Reply> {
-    let wanted = peer.id.bare_id().context("чат не найден")?;
+    let wanted = peer.id.bare_id().context(tr("чат не найден", "chat not found"))?;
     let (room, raw, users, total) = match peer.id.kind() {
         PeerKind::Channel => {
             let tl::enums::messages::ChatFull::Full(full) =
                 client.invoke(&tl::functions::channels::GetFullChannel { channel: peer.into() }).await?;
-            let room = full.chats.iter().find(|c| bare(c) == wanted).and_then(room).context("чат недоступен")?;
+            let room = full.chats.iter().find(|c| bare(c) == wanted).and_then(room).context(tr("чат недоступен", "chat unavailable"))?;
             let (visible, total) = match &full.full_chat {
                 tl::enums::ChatFull::ChannelFull(c) => (c.can_view_participants, c.participants_count.unwrap_or(0)),
                 _ => (false, 0),
@@ -354,8 +355,8 @@ async fn list(client: &Client, chat: i64, peer: PeerRef, note: Option<String>) -
         PeerKind::Chat => {
             let tl::enums::messages::ChatFull::Full(full) =
                 client.invoke(&tl::functions::messages::GetFullChat { chat_id: wanted }).await?;
-            let room = full.chats.iter().find(|c| bare(c) == wanted).and_then(room).context("чат недоступен")?;
-            let tl::enums::ChatFull::Full(info) = full.full_chat else { anyhow::bail!("чат недоступен") };
+            let room = full.chats.iter().find(|c| bare(c) == wanted).and_then(room).context(tr("чат недоступен", "chat unavailable"))?;
+            let tl::enums::ChatFull::Full(info) = full.full_chat else { anyhow::bail!(tr("чат недоступен", "chat unavailable")) };
             let raw: Vec<Raw> = match info.participants {
                 tl::enums::ChatParticipants::Participants(p) => p
                     .participants
@@ -375,7 +376,7 @@ async fn list(client: &Client, chat: i64, peer: PeerRef, note: Option<String>) -
             let total = raw.len() as i32;
             (room, raw, full.users, total)
         }
-        PeerKind::User => anyhow::bail!("это личный чат"),
+        PeerKind::User => anyhow::bail!(tr("это личный чат", "this is a private chat")),
     };
     let known: HashMap<i64, (Person, bool)> = users.into_iter().filter_map(remember).map(|(p, me)| (p.id, (p, me))).collect();
     let my_id = known.values().find(|(_, me)| *me).map_or(0, |(p, _)| p.id);
@@ -434,16 +435,16 @@ fn admin_rights(channel: bool, mine: Option<&tl::types::ChatAdminRights>) -> tl:
 
 async fn set_admin(client: &Client, chat: PeerRef, user: PeerRef, on: bool) -> anyhow::Result<()> {
     if chat.id.kind() != PeerKind::Channel {
-        let chat_id = chat.id.bare_id().context("чат не найден")?;
+        let chat_id = chat.id.bare_id().context(tr("чат не найден", "chat not found"))?;
         client.invoke(&tl::functions::messages::EditChatAdmin { chat_id, user_id: user.into(), is_admin: on }).await?;
         return Ok(());
     }
-    let wanted = chat.id.bare_id().context("чат не найден")?;
+    let wanted = chat.id.bare_id().context(tr("чат не найден", "chat not found"))?;
     let tl::enums::messages::ChatFull::Full(full) =
         client.invoke(&tl::functions::channels::GetFullChannel { channel: chat.into() }).await?;
-    let room = full.chats.iter().find(|c| bare(c) == wanted).and_then(room).context("чат недоступен")?;
+    let room = full.chats.iter().find(|c| bare(c) == wanted).and_then(room).context(tr("чат недоступен", "chat unavailable"))?;
     let rights = if on {
-        let mine = if room.me.owner { None } else { Some(room.mine.context("у вас нет прав на это действие")?) };
+        let mine = if room.me.owner { None } else { Some(room.mine.context(tr("у вас нет прав на это действие", "you have no permission to do this"))?) };
         admin_rights(room.kind == Kind::Channel, mine.as_ref())
     } else {
         // Пустой набор прав снимает администратора.

@@ -1,6 +1,7 @@
 //! Значок в области уведомлений и всплывающие уведомления о новых сообщениях.
 //! Клик по значку возвращает окно на передний план.
 
+use crate::lang::tr;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -97,8 +98,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     WM_LBUTTONUP => show_main(),
                     WM_RBUTTONUP => {
                         let menu = CreatePopupMenu();
-                        AppendMenuW(menu, MF_STRING, 1, wide("Открыть").as_ptr());
-                        AppendMenuW(menu, MF_STRING, 2, wide("Выход").as_ptr());
+                        AppendMenuW(menu, MF_STRING, 1, wide(tr("Открыть", "Open")).as_ptr());
+                        AppendMenuW(menu, MF_STRING, 2, wide(tr("Выход", "Quit")).as_ptr());
                         let mut pt = std::mem::zeroed();
                         GetCursorPos(&mut pt);
                         SetForegroundWindow(hwnd);

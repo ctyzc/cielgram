@@ -1,5 +1,6 @@
 //! Окно «Фильтры сообщений» и заглушка на месте скрытого сообщения.
 
+use crate::lang::tr;
 use gpui_kit::{
     component::input::{Input, InputEvent, InputState},
     prelude::FluentBuilder as _,
@@ -24,7 +25,7 @@ pub(super) struct FilterUi {
 
 impl FilterUi {
     pub fn new(window: &mut Window, cx: &mut Context<Cielgram>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Слово или /шаблон/, Enter"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Слово или /шаблон/, Enter", "Word or /pattern/, Enter")));
         cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
             if matches!(ev, InputEvent::PressEnter { .. }) {
                 this.add_filter(window, cx);
@@ -49,7 +50,7 @@ pub(super) fn placeholder(chat: i64, id: i32, weak: &WeakEntity<Cielgram>) -> Di
             .text_sm()
             .text_color(c(theme::SUB))
             .cursor_pointer()
-            .child("Скрыто фильтром · показать")
+            .child(tr("Скрыто фильтром · показать", "Hidden by a filter · show"))
             .on_click(move |_, _, cx| {
                 weak.update(cx, |this, cx| {
                     this.filters.list.borrow_mut().reveal(chat, id);
@@ -90,13 +91,13 @@ impl Cielgram {
             return None;
         }
         let hide = privacy::on();
-        let name = |id: i64| self.chats.iter().find(|ch| ch.id == id).map_or_else(|| "другой чат".to_string(), |ch| privacy::chat_name(hide, ch));
+        let name = |id: i64| self.chats.iter().find(|ch| ch.id == id).map_or_else(|| tr("другой чат", "another chat").to_string(), |ch| privacy::chat_name(hide, ch));
         let rows: Vec<(String, String)> = self
             .filters
             .list
             .borrow()
             .list()
-            .map(|f| (f.pattern.clone(), f.chat.map_or_else(|| "все чаты".to_string(), name)))
+            .map(|f| (f.pattern.clone(), f.chat.map_or_else(|| tr("все чаты", "all chats").to_string(), name)))
             .collect();
         let empty = rows.is_empty();
         let rows = rows.into_iter().enumerate().map(|(i, (pattern, place))| {
@@ -138,9 +139,9 @@ impl Cielgram {
                     cx.notify();
                 }))
         };
-        let mut scopes = div().flex().gap_2().child(scope("filter-all", "Во всех чатах", false, cx));
+        let mut scopes = div().flex().gap_2().child(scope("filter-all", tr("Во всех чатах", "In all chats"), false, cx));
         if self.selected.is_some() {
-            scopes = scopes.child(scope("filter-here", "Только в открытом", true, cx));
+            scopes = scopes.child(scope("filter-here", tr("Только в открытом", "Only in the open one"), true, cx));
         }
         let card = div()
             .w(px(420.))
@@ -157,13 +158,13 @@ impl Cielgram {
                     .flex()
                     .justify_between()
                     .items_center()
-                    .child(div().text_lg().text_color(c(theme::FG)).child("Фильтры сообщений"))
+                    .child(div().text_lg().text_color(c(theme::FG)).child(tr("Фильтры сообщений", "Message filters")))
                     .child(self.pill("filters-close", "✕", cx, |this, _, cx| {
                         this.filters.open = false;
                         cx.notify();
                     })),
             )
-            .child(div().text_xs().text_color(c(theme::SUB)).child("Чужие сообщения с этими словами прячутся только на этом компьютере. Шаблон — регулярное выражение между косыми чертами."))
+            .child(div().text_xs().text_color(c(theme::SUB)).child(tr("Чужие сообщения с этими словами прячутся только на этом компьютере. Шаблон — регулярное выражение между косыми чертами.", "Messages from others with these words are hidden on this computer only. A pattern is a regular expression between slashes.")))
             .child(div().px_3().py_1().rounded(px(theme::R_BUTTON)).bg(c(theme::COMPOSE)).child(Input::new(&self.filters.input).appearance(false).bordered(false)))
             .child(scopes)
             .children(self.filters.error.map(|e| div().text_sm().text_color(c(theme::RED)).child(e)))
@@ -172,7 +173,7 @@ impl Cielgram {
                     .id("filter-list")
                     .max_h(px(260.))
                     .overflow_y_scroll()
-                    .children(empty.then(|| div().text_sm().text_color(c(theme::SUB)).child("Фильтров пока нет")))
+                    .children(empty.then(|| div().text_sm().text_color(c(theme::SUB)).child(tr("Фильтров пока нет", "No filters yet"))))
                     .children(rows),
             );
         let backdrop = div()

@@ -1,5 +1,6 @@
 //! Перевод под сообщением и выбор языка в настройках.
 
+use crate::lang::tr;
 use gpui_kit::{prelude::FluentBuilder as _, *};
 
 use super::Cielgram;
@@ -14,7 +15,7 @@ pub(super) fn under(translations: &Translations, m: &Msg, card: Option<AnyElemen
     let Some(state) = translations.get(m.chat_id, m.id, &m.text) else { return card };
     let block = div().mt_1().pt_1().border_t_1().border_color(hsla(0., 0., 0.5, 0.4));
     let block = match state {
-        State::Waiting => block.text_sm().opacity(0.6).child("Перевожу…"),
+        State::Waiting => block.text_sm().opacity(0.6).child(tr("Перевожу…", "Translating…")),
         State::Done(text) => block.child(text.clone()),
         State::Refused(why) => block.text_sm().opacity(0.6).child(why.clone()),
     };
@@ -25,8 +26,8 @@ impl Cielgram {
     /// Подпись пункта меню для этого сообщения.
     pub(super) fn translate_label(&self, m: &Msg) -> &'static str {
         match self.translations.borrow().get(m.chat_id, m.id, &m.text) {
-            Some(State::Waiting | State::Done(_)) => "Скрыть перевод",
-            _ => "Перевести",
+            Some(State::Waiting | State::Done(_)) => tr("Скрыть перевод", "Hide translation"),
+            _ => tr("Перевести", "Translate"),
         }
     }
 
@@ -68,7 +69,7 @@ impl Cielgram {
         div()
             .px_3()
             .py_2()
-            .child(div().text_color(c(theme::FG)).child("Переводить на"))
+            .child(div().text_color(c(theme::FG)).child(tr("Переводить на", "Translate into")))
             .child(div().flex().flex_wrap().gap_1().children(pills.collect::<Vec<_>>()))
     }
 }

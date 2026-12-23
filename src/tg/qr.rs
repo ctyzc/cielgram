@@ -2,6 +2,7 @@
 //!
 //! Токен входа равносилен паролю, поэтому он не пишется ни в лог, ни в текст ошибок.
 
+use crate::lang::tr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use grammers_client::{Client, SignInError, client::PasswordToken, tl};
@@ -60,7 +61,7 @@ impl QrLogin<'_> {
                             let _ = self.tx.send(Event::Phase(Phase::NeedQr(code))).await;
                         }
                         None => {
-                            let _ = self.tx.send(Event::Error("Не удалось нарисовать код".into())).await;
+                            let _ = self.tx.send(Event::Error(tr("Не удалось нарисовать код", "Could not draw the code").into())).await;
                         }
                     }
                     lifetime(expires, unix_now())
@@ -80,10 +81,10 @@ impl QrLogin<'_> {
                     update = self.updates.recv() => match update {
                         Some(u) if is_login_token(&u) => break,
                         Some(_) => {}
-                        None => anyhow::bail!("соединение закрыто"),
+                        None => anyhow::bail!(tr("соединение закрыто", "connection closed")),
                     },
                     cmd = self.cmds.recv() => match cmd {
-                        None => anyhow::bail!("окно закрыто"),
+                        None => anyhow::bail!(tr("окно закрыто", "the window is closed")),
                         Some(Cmd::QrCancel) => return Ok(Outcome::Back),
                         Some(_) => {}
                     },
@@ -127,7 +128,7 @@ impl QrLogin<'_> {
     /// То же, что библиотека делает после входа по коду: запоминает себя и начальную точку обновлений.
     async fn finish(&self, authorization: tl::enums::auth::Authorization) -> Result<(), InvocationError> {
         let tl::enums::auth::Authorization::Authorization(a) = authorization else {
-            return Err(InvocationError::Io(std::io::Error::other("аккаунт не зарегистрирован")));
+            return Err(InvocationError::Io(std::io::Error::other(tr("аккаунт не зарегистрирован", "this number is not registered"))));
         };
         let state = self.client.invoke(&tl::functions::updates::GetState {}).await.ok();
         if let tl::enums::User::User(u) = a.user {
@@ -179,7 +180,7 @@ impl QrLogin<'_> {
             }
             let password = loop {
                 match self.cmds.recv().await {
-                    None => anyhow::bail!("окно закрыто"),
+                    None => anyhow::bail!(tr("окно закрыто", "the window is closed")),
                     Some(Cmd::Password(p)) => break p,
                     Some(_) => {}
                 }
@@ -189,7 +190,7 @@ impl QrLogin<'_> {
             match self.client.check_password(token, password.trim()).await {
                 Ok(_) => return Ok(Outcome::SignedIn),
                 Err(SignInError::InvalidPassword(_)) => {
-                    let _ = self.tx.send(Event::Error("Неверный пароль".into())).await;
+                    let _ = self.tx.send(Event::Error(tr("Неверный пароль", "Wrong password").into())).await;
                 }
                 Err(e) => {
                     let _ = self.tx.send(Event::Error(format!("{e}"))).await;

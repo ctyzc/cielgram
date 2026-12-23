@@ -1,5 +1,6 @@
 //! Скачивание вложения кусками: с процентами и отменой.
 
+use crate::lang::tr;
 use std::{
     collections::{HashMap, VecDeque},
     io::Write as _,
@@ -124,6 +125,6 @@ async fn write_parts(
         got += bytes.len() as u64;
     }
     // Обрезанный файл не выдаём за скачанный.
-    anyhow::ensure!(size == 0 || got >= size, "файл скачался не полностью");
+    anyhow::ensure!(size == 0 || got >= size, tr("файл скачался не полностью", "the file was not downloaded completely"));
     Ok(true)
 }

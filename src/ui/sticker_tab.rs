@@ -1,6 +1,7 @@
 //! Вкладка стикеров в панели эмодзи: недавние и установленные наборы.
 //! Наборы и картинки запрашиваются, только когда их показывают.
 
+use crate::lang::tr;
 use std::{cell::RefCell, collections::{HashMap, HashSet}, path::PathBuf, rc::Rc};
 
 use gpui_kit::{prelude::FluentBuilder as _, *};
@@ -81,10 +82,10 @@ pub(super) fn view(
                 redraw(cx);
             })
     };
-    let chips = std::iter::once(chip(0, None, "🕘 Недавние".into()))
+    let chips = std::iter::once(chip(0, None, tr("🕘 Недавние", "🕘 Recent").into()))
         .chain(sets.iter().enumerate().map(|(i, (set, title))| chip(i + 1, Some(*set), title.chars().take(24).collect())));
     let body = if count == 0 {
-        let empty = if chosen.is_none() { "Недавних пока нет" } else { "Загрузка…" };
+        let empty = if chosen.is_none() { tr("Недавних пока нет", "No recent ones yet") } else { tr("Загрузка…", "Loading…") };
         div().h(px(200.)).flex().items_center().justify_center().text_sm().opacity(0.6).child(empty).into_any_element()
     } else {
         let (state, cmds) = (state.clone(), cmds.clone());

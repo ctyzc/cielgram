@@ -1,5 +1,6 @@
 //! Стикеры для панели: недавние, установленные наборы, картинки для сетки и отправка.
 
+use crate::lang::tr;
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -58,7 +59,7 @@ pub(super) async fn run(
     match cmd {
         Cmd::Stickers => lists(client, tx).await?,
         Cmd::StickerSet { set } => {
-            let access_hash = *known().sets.get(&set).context("набор не найден")?;
+            let access_hash = *known().sets.get(&set).context(tr("набор не найден", "set not found"))?;
             let input = tl::types::InputStickerSetId { id: set, access_hash }.into();
             let stickers = fetch_set(client, input).await?;
             let _ = tx.send(Event::StickerSet { set, stickers }).await;
@@ -70,7 +71,7 @@ pub(super) async fn run(
             }
         }
         Cmd::SendSticker { chat, id, reply_to } => {
-            let peer = *refs.get(&chat).context("чат не найден")?;
+            let peer = *refs.get(&chat).context(tr("чат не найден", "chat not found"))?;
             send(client, tx, peer, chat, id, reply_to).await?;
         }
         _ => {}
@@ -209,7 +210,7 @@ async fn send(
 ) -> anyhow::Result<()> {
     let message = || -> anyhow::Result<InputMessage> {
         let known = known();
-        let d = known.documents.get(&id).context("стикер не найден")?;
+        let d = known.documents.get(&id).context(tr("стикер не найден", "sticker not found"))?;
         let media = tl::types::InputMediaDocument {
             spoiler: false,
             id: tl::types::InputDocument { id: d.id, access_hash: d.access_hash, file_reference: d.file_reference.clone() }.into(),
@@ -229,7 +230,7 @@ async fn send(
                     _ => None,
                 })
             });
-            fetch_set(client, set.context("стикер не найден")?).await?;
+            fetch_set(client, set.context(tr("стикер не найден", "sticker not found"))?).await?;
             client.send_message(peer, message()?).await?
         }
         sent => sent?,

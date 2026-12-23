@@ -1,6 +1,7 @@
 //! Фильтры сообщений: прячут у себя то, что подходит под слова или шаблоны пользователя.
 //! Слово ищется как часть текста без учёта регистра, `/шаблон/` — регулярное выражение.
 
+use crate::lang::tr;
 use std::{collections::HashSet, path::PathBuf};
 
 use regex::{Regex, RegexBuilder};
@@ -19,10 +20,10 @@ fn compile(pattern: &str) -> Result<Regex, &'static str> {
         None => regex::escape(pattern),
     };
     let built = RegexBuilder::new(&source).case_insensitive(true).size_limit(1 << 20).build();
-    let built = built.map_err(|_| "Шаблон между / не разобран или слишком сложный")?;
+    let built = built.map_err(|_| tr("Шаблон между / не разобран или слишком сложный", "The pattern between / / is invalid or too complex"))?;
     // Шаблон, подходящий к пустой строке, спрятал бы все сообщения.
     if built.is_match("") {
-        return Err("Такой фильтр спрятал бы всё подряд");
+        return Err(tr("Такой фильтр спрятал бы всё подряд", "This filter would hide everything"));
     }
     Ok(built)
 }
@@ -60,11 +61,11 @@ impl Filters {
     pub fn add(&mut self, pattern: &str, chat: Option<i64>) -> Result<(), &'static str> {
         let pattern = pattern.trim();
         if pattern.is_empty() {
-            return Err("Введите слово или /шаблон/");
+            return Err(tr("Введите слово или /шаблон/", "Type a word or a /pattern/"));
         }
         let filter = Filter { pattern: pattern.to_string(), chat };
         if self.list().any(|f| *f == filter) {
-            return Err("Такой фильтр уже есть");
+            return Err(tr("Такой фильтр уже есть", "This filter already exists"));
         }
         let regex = compile(pattern)?;
         self.list.push((filter, regex));

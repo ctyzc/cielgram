@@ -6,10 +6,12 @@ mod filters;
 mod forum;
 mod gifs;
 mod groups;
+mod look;
 mod qr;
 mod sticker_tab;
 mod translate;
 
+use crate::lang::tr;
 use crate::outgoing;
 use crate::privacy;
 use std::{cell::{Cell, RefCell}, collections::HashMap, ops::Range, path::PathBuf, rc::Rc};
@@ -195,17 +197,17 @@ fn flash_if_unfocused() {
 
 impl Cielgram {
     pub fn new(tg: tg::Handle, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let phone = cx.new(|cx| InputState::new(window, cx).placeholder("Номер телефона, +7…"));
-        let code = cx.new(|cx| InputState::new(window, cx).placeholder("Код из Telegram"));
+        let phone = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Номер телефона, +7…", "Phone number, +7…")));
+        let code = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Код из Telegram", "Code from Telegram")));
         let password =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Облачный пароль").masked(true));
-        let compose = cx.new(|cx| InputState::new(window, cx).placeholder("Написать сообщение…"));
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Поиск"));
-        let key_id = cx.new(|cx| InputState::new(window, cx).placeholder("api_id, например 1234567"));
-        let key_hash = cx.new(|cx| InputState::new(window, cx).placeholder("api_hash, длинная строка"));
-        let forward_search = cx.new(|cx| InputState::new(window, cx).placeholder("Кому переслать"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Облачный пароль", "Cloud password")).masked(true));
+        let compose = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Написать сообщение…", "Write a message…")));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Поиск", "Search")));
+        let key_id = cx.new(|cx| InputState::new(window, cx).placeholder(tr("api_id, например 1234567", "api_id, for example 1234567")));
+        let key_hash = cx.new(|cx| InputState::new(window, cx).placeholder(tr("api_hash, длинная строка", "api_hash, a long string")));
+        let forward_search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Кому переслать", "Forward to")));
         cx.subscribe_in(&forward_search, window, |_, _, _: &InputEvent, _, cx| cx.notify()).detach();
-        let proxy_input = cx.new(|cx| InputState::new(window, cx).placeholder("адрес:порт или имя:пароль@адрес:порт"));
+        let proxy_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("адрес:порт или имя:пароль@адрес:порт", "host:port or user:password@host:port")));
         proxy_input.update(cx, |s, cx| s.set_value(crate::settings::proxy(), window, cx));
         cx.subscribe_in(&proxy_input, window, |this, _, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::PressEnter { .. }) {
@@ -213,7 +215,7 @@ impl Cielgram {
             }
         })
         .detach();
-        let msg_search = cx.new(|cx| InputState::new(window, cx).placeholder("Поиск по сообщениям, Enter"));
+        let msg_search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Поиск по сообщениям, Enter", "Search messages, Enter")));
         let scroller = cx.new(|cx| {
             MessageScrollerState::new(0, cx).with_alignment(ListAlignment::Bottom)
         });
@@ -391,7 +393,7 @@ impl Cielgram {
                 self.error = None;
             }
             Event::SendFailed { chat, text, reply_to, edit, error } => {
-                self.error = Some(format!("Не отправлено: {error}"));
+                self.error = Some(tf!("Не отправлено: {error}", "Not sent: {error}"));
                 if !text.is_empty() {
                     if self.selected == Some(chat) {
                         let typed = self.compose.read(cx).value().to_string();
@@ -417,7 +419,7 @@ impl Cielgram {
                 }
                 self.audio.forget((chat, id));
                 self.sync_audio(cx);
-                self.error = Some(format!("Не скачалось: {error}"));
+                self.error = Some(tf!("Не скачалось: {error}", "Download failed: {error}"));
                 if self.selected == Some(chat) {
                     self.refresh_list(false, false, cx);
                 }
@@ -521,7 +523,7 @@ impl Cielgram {
                 if self.is_forum(chat) {
                     msgs.retain(|m| self.topic_shows(m));
                     if !msgs.iter().any(|m| m.id == target) {
-                        self.error = Some("Это сообщение в другой теме".into());
+                        self.error = Some(tr("Это сообщение в другой теме", "This message is in another topic").into());
                         cx.notify();
                         return;
                     }
@@ -779,7 +781,7 @@ impl Cielgram {
                 self.live.insert((chat, m.id));
                 // Один и тот же ответ может прийти дважды: счётчик растёт только на новом.
                 if !self.msgs.get(&chat).is_some_and(|l| l.iter().any(|x| x.id == m.id)) {
-                    let text = if m.text.is_empty() { "Вложение" } else { m.text.as_str() };
+                    let text = if m.text.is_empty() { tr("Вложение", "Attachment") } else { m.text.as_str() };
                     let seen = self.selected == Some(chat) && window_focused() && self.topic_shows(&m);
                     crate::model::bump_chat(&mut self.chats, chat, text, m.date, m.outgoing, seen);
                 }
@@ -794,7 +796,7 @@ impl Cielgram {
                             flash_if_unfocused();
                         }
                         let name = self.chats.iter().find(|c| c.id == chat).map(|c| c.name.clone()).unwrap_or_default();
-                        let body = if m.text.is_empty() { "Вложение".to_string() } else { short(&m.text, 120) };
+                        let body = if m.text.is_empty() { tr("Вложение", "Attachment").to_string() } else { short(&m.text, 120) };
                         if crate::settings::notify() {
                             let (name, body) = privacy::notification(privacy::on(), name, body);
                             crate::tray::notify(&name, &body);
@@ -1036,7 +1038,7 @@ impl Cielgram {
             Ok(url) => {
                 crate::settings::set_proxy(url);
                 crate::settings::save();
-                "Сохранено. Заработает после перезапуска.".to_string()
+                tr("Сохранено. Заработает после перезапуска.", "Saved. Takes effect after a restart.").to_string()
             }
             Err(e) => e.to_string(),
         });
@@ -1061,22 +1063,22 @@ impl Cielgram {
         let col = div().id("results").size_full().overflow_y_scroll().px_3();
         let hint = |t: &str| div().p_4().text_color(c(theme::SUB)).child(t.to_string()).into_any_element();
         if self.searching {
-            return col.child(hint("Ищу…")).into_any_element();
+            return col.child(hint(tr("Ищу…", "Searching…"))).into_any_element();
         }
         let Some((rc, query, msgs)) = &self.results else {
-            return col.child(hint("Введите слово и нажмите Enter.")).into_any_element();
+            return col.child(hint(tr("Введите слово и нажмите Enter.", "Type a word and press Enter."))).into_any_element();
         };
         if *rc != chat {
-            return col.child(hint("Введите слово и нажмите Enter.")).into_any_element();
+            return col.child(hint(tr("Введите слово и нажмите Enter.", "Type a word and press Enter."))).into_any_element();
         }
         if msgs.is_empty() {
-            return col.child(hint(&format!("По запросу «{query}» ничего не найдено."))).into_any_element();
+            return col.child(hint(&tf!("По запросу «{query}» ничего не найдено.", "Nothing found for “{query}”."))).into_any_element();
         }
         let rows: Vec<_> = msgs
             .iter()
             .map(|m| {
                 let id = m.id;
-                let who = if m.outgoing { "Вы".to_string() } else if privacy::on() { String::new() } else { m.sender.clone() };
+                let who = if m.outgoing { tr("Вы", "You").to_string() } else if privacy::on() { String::new() } else { m.sender.clone() };
                 div()
                     .id(("res", id as usize))
                     .px_3()
@@ -1095,7 +1097,7 @@ impl Cielgram {
                             .child(format!("{} {}  {}", fmt_date(m.date), fmt_time(m.date), who)),
                     )
                     .child(div().text_color(c(theme::FG)).child(if self.filters.list.borrow().hides(chat, id, m.outgoing, &m.text) {
-                        "Скрыто фильтром".to_string()
+                        tr("Скрыто фильтром", "Hidden by a filter").to_string()
                     } else {
                         short(&m.text, 140)
                     }))
@@ -1108,10 +1110,10 @@ impl Cielgram {
         let members = self.members_section(chat, cx);
         let ch = self.chats.iter().find(|c| c.id == chat);
         let kind = match ch.map(|c| c.kind) {
-            Some(crate::model::ChatKind::Bot) => "бот",
-            Some(crate::model::ChatKind::Group) => "группа",
-            Some(crate::model::ChatKind::Channel) => "канал",
-            _ => "личный чат",
+            Some(crate::model::ChatKind::Bot) => tr("бот", "bot"),
+            Some(crate::model::ChatKind::Group) => tr("группа", "group"),
+            Some(crate::model::ChatKind::Channel) => tr("канал", "channel"),
+            _ => tr("личный чат", "private chat"),
         };
         let mut col = div()
             .id("info-panel")
@@ -1135,7 +1137,7 @@ impl Cielgram {
                     .flex()
                     .justify_between()
                     .items_center()
-                    .child(div().text_sm().text_color(c(theme::SUB)).child("Профиль"))
+                    .child(div().text_sm().text_color(c(theme::SUB)).child(tr("Профиль", "Profile")))
                     .child(self.pill("info-close", "✕", cx, |this, _, cx| {
                         this.info_open = false;
                         cx.notify();
@@ -1156,22 +1158,22 @@ impl Cielgram {
                 .child(div().text_color(c(theme::FG)).child(value))
         };
         match self.info.get(&chat).map(|i| privacy::info(privacy::on(), i)) {
-            None => col = col.child(div().text_color(c(theme::SUB)).child("Загрузка…")),
+            None => col = col.child(div().text_color(c(theme::SUB)).child(tr("Загрузка…", "Loading…"))),
             Some(i) => {
                 if !i.username.is_empty() {
-                    col = col.child(row("Имя пользователя", format!("@{}", i.username)));
+                    col = col.child(row(tr("Имя пользователя", "Username"), format!("@{}", i.username)));
                 }
                 if !i.phone.is_empty() {
-                    col = col.child(row("Телефон", i.phone.clone()));
+                    col = col.child(row(tr("Телефон", "Phone"), i.phone.clone()));
                 }
                 if !i.about.is_empty() {
-                    col = col.child(row("О себе", i.about.clone()));
+                    col = col.child(row(tr("О себе", "Bio"), i.about.clone()));
                 }
                 if i.members > 0 && !self.groups.lists(chat) {
-                    col = col.child(row("Участников", i.members.to_string()));
+                    col = col.child(row(tr("Участников", "Members"), i.members.to_string()));
                 }
                 if !i.list.is_empty() && members.is_none() {
-                    col = col.child(div().text_xs().text_color(c(theme::SUB)).pt_2().child("Участники"));
+                    col = col.child(div().text_xs().text_color(c(theme::SUB)).pt_2().child(tr("Участники", "Members")));
                     col = col.children(i.list.iter().map(|n| div().py_1().text_color(c(theme::FG)).child(n.clone())));
                 }
             }
@@ -1213,9 +1215,9 @@ impl Cielgram {
                         .py_1()
                         .rounded_full()
                         .text_sm()
-                        .bg(if on { c(theme::OUT_BG) } else { c(theme::DIALOG_ACTIVE) })
+                        .bg(if on { c(theme::out_bg()) } else { c(theme::DIALOG_ACTIVE) })
                         .text_color(if on { c(theme::OUT_FG) } else { c(theme::SUB) })
-                        .child(if on { "Вкл" } else { "Выкл" }),
+                        .child(if on { tr("Вкл", "On") } else { tr("Выкл", "Off") }),
                 )
         };
         let card = div()
@@ -1234,21 +1236,22 @@ impl Cielgram {
                     .justify_between()
                     .items_center()
                     .pb_2()
-                    .child(div().text_lg().text_color(c(theme::FG)).child("Настройки"))
+                    .child(div().text_lg().text_color(c(theme::FG)).child(tr("Настройки", "Settings")))
                     .child(self.pill("settings-close", "✕", cx, |this, _, cx| {
                         this.settings_open = false;
                         cx.notify();
                     })),
             )
-            .child(toggle(self, "set-notify", "Уведомления", "Всплывающее окно о новом сообщении, когда окно не в фокусе", crate::settings::notify(), cx, crate::settings::set_notify))
-            .child(toggle(self, "set-flash", "Мигание на панели задач", "Кнопка окна мигает при новом сообщении", crate::settings::flash(), cx, crate::settings::set_flash))
-            .child(toggle(self, "set-tray", "Сворачивать в трей", "Крестик прячет окно в трей, выйти можно из меню значка", crate::settings::close_to_tray(), cx, crate::settings::set_close_to_tray))
-            .child(toggle(self, "set-ghost", "Режим призрака", "Собеседник не видит, что вы прочитали", crate::settings::ghost(), cx, crate::settings::set_ghost))
-            .child(toggle(self, "set-keep", "Сохранять удалённые и изменённые", "Удалённые собеседником остаются у вас, у изменённых виден прежний текст", crate::settings::keep_deleted(), cx, crate::settings::set_keep_deleted))
-            .child(toggle(self, "set-streamer", "Режим стримера", "Прячет имена, номера, аватарки и превью и убирает окно из захвата экрана", privacy::on(), cx, crate::settings::set_streamer))
-            .children((!privacy::apply_capture()).then(|| div().px_3().text_xs().text_color(c(theme::RED)).child("Windows не дала убрать окно из захвата экрана")))
+            .child(toggle(self, "set-notify", tr("Уведомления", "Notifications"), tr("Всплывающее окно о новом сообщении, когда окно не в фокусе", "A popup for a new message while the window is not focused"), crate::settings::notify(), cx, crate::settings::set_notify))
+            .child(toggle(self, "set-flash", tr("Мигание на панели задач", "Taskbar flashing"), tr("Кнопка окна мигает при новом сообщении", "The window button flashes on a new message"), crate::settings::flash(), cx, crate::settings::set_flash))
+            .child(toggle(self, "set-tray", tr("Сворачивать в трей", "Close to tray"), tr("Крестик прячет окно в трей, выйти можно из меню значка", "The close button hides the window in the tray; quit from the icon menu"), crate::settings::close_to_tray(), cx, crate::settings::set_close_to_tray))
+            .child(toggle(self, "set-ghost", tr("Режим призрака", "Ghost mode"), tr("Собеседник не видит, что вы прочитали", "Others do not see that you have read their messages"), crate::settings::ghost(), cx, crate::settings::set_ghost))
+            .child(toggle(self, "set-keep", tr("Сохранять удалённые и изменённые", "Keep deleted and edited"), tr("Удалённые собеседником остаются у вас, у изменённых виден прежний текст", "Messages deleted by others stay with you, edited ones show the old text"), crate::settings::keep_deleted(), cx, crate::settings::set_keep_deleted))
+            .child(toggle(self, "set-streamer", tr("Режим стримера", "Streamer mode"), tr("Прячет имена, номера, аватарки и превью и убирает окно из захвата экрана", "Hides names, numbers, avatars and previews and removes the window from screen capture"), privacy::on(), cx, crate::settings::set_streamer))
+            .children((!privacy::apply_capture()).then(|| div().px_3().text_xs().text_color(c(theme::RED)).child(tr("Windows не дала убрать окно из захвата экрана", "Windows did not allow removing the window from screen capture"))))
             .child(self.language_setting(cx))
-            .child(div().px_3().py_1().flex().child(self.pill("open-filters", "Фильтры сообщений…", cx, |this, _, cx| this.open_filters(cx))));
+            .child(div().px_3().py_1().flex().child(self.pill("open-filters", tr("Фильтры сообщений…", "Message filters…"), cx, |this, _, cx| this.open_filters(cx))));
+        let card = card.child(self.look_settings(cx));
         let card = card.child(
             div()
                 .px_3()
@@ -1256,15 +1259,15 @@ impl Cielgram {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(div().text_color(c(theme::FG)).child("Прокси SOCKS5"))
-                .child(div().text_xs().text_color(c(theme::SUB)).child("Пусто — без прокси. Пароль хранится на этом компьютере без шифрования."))
+                .child(div().text_color(c(theme::FG)).child(tr("Прокси SOCKS5", "SOCKS5 proxy")))
+                .child(div().text_xs().text_color(c(theme::SUB)).child(tr("Пусто — без прокси. Пароль хранится на этом компьютере без шифрования.", "Empty means no proxy. The password is stored on this computer unencrypted.")))
                 .child(Input::new(&self.proxy_input))
                 .child(
                     div()
                         .flex()
                         .gap_2()
-                        .child(self.pill("proxy-save", "Сохранить", cx, |this, _, cx| this.save_proxy(cx)))
-                        .child(self.pill("proxy-restart", "Перезапустить", cx, |_, _, cx| {
+                        .child(self.pill("proxy-save", tr("Сохранить", "Save"), cx, |this, _, cx| this.save_proxy(cx)))
+                        .child(self.pill("proxy-restart", tr("Перезапустить", "Restart"), cx, |_, _, cx| {
                             crate::RESTART.store(true, std::sync::atomic::Ordering::Relaxed);
                             cx.quit();
                         })),
@@ -1272,8 +1275,8 @@ impl Cielgram {
                 .children(self.proxy_note.clone().map(|n| div().text_xs().text_color(c(theme::SUB)).child(n))),
         );
         let card = card
-            .child(toggle(self, "set-updates", "Проверять обновления", "Раз в сутки спрашивает GitHub о новой версии, ставит только после нажатия", crate::settings::check_updates(), cx, crate::settings::set_check_updates))
-            .child(div().flex().px_3().pt_2().child(self.pill("check-updates", &format!("Проверить сейчас (версия {})", crate::update::CURRENT), cx, |this, _, cx| {
+            .child(toggle(self, "set-updates", tr("Проверять обновления", "Check for updates"), tr("Раз в сутки спрашивает GitHub о новой версии, ставит только после нажатия", "Asks GitHub for a new version once a day, installs only after you click"), crate::settings::check_updates(), cx, crate::settings::set_check_updates))
+            .child(div().flex().px_3().pt_2().child(self.pill("check-updates", &tf!("Проверить сейчас (версия {})", "Check now (version {})", crate::update::CURRENT), cx, |this, _, cx| {
                 this.updates.update(cx, |u, cx| u.check(true, cx));
             })));
         deferred(
@@ -1341,7 +1344,7 @@ impl Cielgram {
                     .flex()
                     .justify_between()
                     .items_center()
-                    .child(div().text_lg().text_color(c(theme::FG)).child("Переслать"))
+                    .child(div().text_lg().text_color(c(theme::FG)).child(tr("Переслать", "Forward")))
                     .child(self.pill("forward-close", "✕", cx, |this, _, cx| {
                         this.forwarding = None;
                         cx.notify();
@@ -1389,10 +1392,10 @@ impl Cielgram {
         let Some(ch) = self.chats.iter().find(|c| c.id == chat) else { return div().into_any_element() };
         let unread = ch.unread > 0 || ch.unread_mark;
         let items = [
-            (if ch.muted { "Включить звук" } else { "Выключить звук" }, Cmd::Mute { chat, on: !ch.muted }),
-            (if ch.archived { "Вернуть из архива" } else { "В архив" }, Cmd::Archive { chat, on: !ch.archived }),
+            (if ch.muted { tr("Включить звук", "Unmute") } else { tr("Выключить звук", "Mute") }, Cmd::Mute { chat, on: !ch.muted }),
+            (if ch.archived { tr("Вернуть из архива", "Unarchive") } else { tr("В архив", "Archive") }, Cmd::Archive { chat, on: !ch.archived }),
             (
-                if unread { "Отметить прочитанным" } else { "Отметить непрочитанным" },
+                if unread { tr("Отметить прочитанным", "Mark as read") } else { tr("Отметить непрочитанным", "Mark as unread") },
                 Cmd::MarkUnread { chat, on: !unread },
             ),
         ];
@@ -1646,7 +1649,7 @@ impl Cielgram {
                 if !v.saved {
                     match save_to_downloads(&v.path) {
                         Ok(()) => v.saved = true,
-                        Err(e) => self.error = Some(format!("Не удалось сохранить: {e}")),
+                        Err(e) => self.error = Some(tf!("Не удалось сохранить: {e}", "Could not save: {e}")),
                     }
                 }
             }
@@ -1786,9 +1789,9 @@ impl Cielgram {
         let count = files.len();
         let albums = outgoing::albums(files).len();
         let hint = match (count, albums) {
-            (1, _) => "Отправить? Текст из поля уйдёт подписью.".to_string(),
-            (_, 1) => format!("Файлов: {count}, уйдут одним альбомом. Текст из поля станет общей подписью."),
-            _ => format!("Файлов: {count}, уйдут частями: {albums}. Подпись достанется первой."),
+            (1, _) => tr("Отправить? Текст из поля уйдёт подписью.", "Send? The text in the field becomes the caption.").to_string(),
+            (_, 1) => tf!("Файлов: {count}, уйдут одним альбомом. Текст из поля станет общей подписью.", "{count} files will go as one album. The text in the field becomes the shared caption."),
+            _ => tf!("Файлов: {count}, уйдут частями: {albums}. Подпись достанется первой.", "{count} files will go in {albums} parts. The caption goes with the first."),
         };
         div()
             .mx_3()
@@ -1805,8 +1808,8 @@ impl Cielgram {
                     .items_center()
                     .gap_3()
                     .child(div().flex_1().min_w_0().text_sm().text_color(c(theme::DIALOG_TEXT)).child(hint))
-                    .child(self.pill("paste-send", "Отправить", cx, |this, window, cx| this.send_staged(window, cx)))
-                    .child(self.pill("paste-cancel", "Отмена", cx, |this, _, cx| this.cancel_staged(cx))),
+                    .child(self.pill("paste-send", tr("Отправить", "Send"), cx, |this, window, cx| this.send_staged(window, cx)))
+                    .child(self.pill("paste-cancel", tr("Отмена", "Cancel"), cx, |this, _, cx| this.cancel_staged(cx))),
             )
     }
 
@@ -1899,7 +1902,7 @@ impl Cielgram {
                 .bg(c(theme::PANEL))
                 .border_1()
                 .border_color(c(0x2a2c33))
-                .child(item("m-copy", "Копировать текст", false, cx, Box::new(move |_, _, cx| {
+                .child(item("m-copy", tr("Копировать текст", "Copy text"), false, cx, Box::new(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                 })));
             return deferred(anchored().position(pos).snap_to_window_with_margin(px(8.)).child(div().occlude().child(only)))
@@ -1914,16 +1917,16 @@ impl Cielgram {
             .border_1()
             .border_color(c(0x2a2c33))
             .overflow_hidden()
-            .child(item("m-reply", "Ответить", false, cx, Box::new(move |this, _, _| {
+            .child(item("m-reply", tr("Ответить", "Reply"), false, cx, Box::new(move |this, _, _| {
                 this.reply = Some(id);
                 this.editing = None;
             })))
-            .child(item("m-pin", if is_pinned { "Открепить" } else { "Закрепить" }, false, cx, Box::new(move |this, _, _| {
+            .child(item("m-pin", if is_pinned { tr("Открепить", "Unpin") } else { tr("Закрепить", "Pin") }, false, cx, Box::new(move |this, _, _| {
                 if let Some(chat) = this.selected {
                     let _ = this.tg.cmds.send(Cmd::Pin { chat, id, pin: !is_pinned });
                 }
             })));
-        list = list.child(item("m-forward", "Переслать", false, cx, Box::new(move |this, window, cx| {
+        list = list.child(item("m-forward", tr("Переслать", "Forward"), false, cx, Box::new(move |this, window, cx| {
             if let Some(chat) = this.selected {
                 this.forwarding = Some((chat, id));
                 this.forward_search.update(cx, |s, cx| s.set_value("", window, cx));
@@ -1939,20 +1942,20 @@ impl Cielgram {
         }
         if !m.text.is_empty() {
             let text = m.text.clone();
-            list = list.child(item("m-copy", "Копировать текст", false, cx, Box::new(move |_, _, cx| {
+            list = list.child(item("m-copy", tr("Копировать текст", "Copy text"), false, cx, Box::new(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
             })));
         }
         if m.outgoing {
             let text = m.text.clone();
             list = list
-                .child(item("m-edit", "Изменить", false, cx, Box::new(move |this, window, cx| {
+                .child(item("m-edit", tr("Изменить", "Edit"), false, cx, Box::new(move |this, window, cx| {
                     this.editing = Some(id);
                     this.reply = None;
                     let t = text.clone();
                     this.compose.update(cx, |s, cx| s.set_value(t, window, cx));
                 })))
-                .child(item("m-del", "Удалить", true, cx, Box::new(move |this, _, _| {
+                .child(item("m-del", tr("Удалить", "Delete"), true, cx, Box::new(move |this, _, _| {
                     if let Some(chat) = this.selected {
                         this.own_deleted.insert((chat, id));
                     let _ = this.tg.cmds.send(Cmd::Delete { chat, id });
@@ -2085,7 +2088,7 @@ impl Cielgram {
                                     .truncate()
                                     .text_sm()
                                     .text_color(c(theme::DIALOG_TEXT))
-                                    .child(if self.is_typing(chat.id) { "печатает…".to_string() } else { chat.last_text.replace('\n', " ") }),
+                                    .child(if self.is_typing(chat.id) { tr("печатает…", "typing…").to_string() } else { chat.last_text.replace('\n', " ") }),
                             )
                             .children((chat.unread > 0 || chat.unread_mark).then(|| {
                                 div()
@@ -2200,7 +2203,7 @@ impl Cielgram {
             .map(|ch| {
                 let mut ch = privacy::chat(privacy::on(), ch);
                 if !privacy::on() && self.filters.list.borrow().matches(ch.id, &ch.last_text) {
-                    ch.last_text = "Скрыто фильтром".into();
+                    ch.last_text = tr("Скрыто фильтром", "Hidden by a filter").into();
                 }
                 ch
             })
@@ -2230,11 +2233,11 @@ impl Cielgram {
             )
             .children((!self.folders.is_empty() || self.chats.iter().any(|c| c.archived)).then(|| {
                 let mut tabs = div().id("folders").px_3().pb_2().flex().gap_1().overflow_x_scroll();
-                let mut names = vec!["Все".to_string()];
+                let mut names = vec![tr("Все", "All").to_string()];
                 names.extend(self.folders.iter().map(|f| f.title.clone()));
                 let mut entries: Vec<(usize, String)> = names.into_iter().enumerate().collect();
                 if self.chats.iter().any(|c| c.archived) {
-                    entries.push((ARCHIVE, "Архив".to_string()));
+                    entries.push((ARCHIVE, tr("Архив", "Archive").to_string()));
                 }
                 for (i, name) in entries {
                     let active = self.folder == i;
@@ -2260,11 +2263,11 @@ impl Cielgram {
                 tabs
             }))
             .child(div().id("chats").flex_1().overflow_y_scroll().children(rows))
-            .child(div().px_3().py_2().flex().gap_2().child(self.pill("open-settings", "⚙ Настройки", cx, |this, _, cx| {
+            .child(div().px_3().py_2().flex().gap_2().child(self.pill("open-settings", tr("⚙ Настройки", "⚙ Settings"), cx, |this, _, cx| {
                 this.settings_open = true;
                 cx.notify();
             }))
-            .child(self.pill("open-new-chat", "✚ Создать", cx, |this, window, cx| this.open_new_chat(window, cx))));
+            .child(self.pill("open-new-chat", tr("✚ Создать", "✚ New"), cx, |this, window, cx| this.open_new_chat(window, cx))));
 
         // Строка ленты: пузырь с ответом, пометкой «изменено» и подсветкой выбранного.
         let shown = self.shown.clone();
@@ -2297,12 +2300,12 @@ impl Cielgram {
             let quote = m.reply_to.map(|rid| {
                 let text = all.iter().find(|x| x.id == rid).map(|x| {
                     if filter_list.borrow().hides(x.chat_id, x.id, x.outgoing, &x.text) {
-                        "Скрыто фильтром".to_string()
+                        tr("Скрыто фильтром", "Hidden by a filter").to_string()
                     } else {
                         privacy::preview(privacy::on(), short(&x.text, 60))
                     }
                 });
-                (rid, text.unwrap_or_else(|| "Ответ на сообщение".to_string()))
+                (rid, text.unwrap_or_else(|| tr("Ответ на сообщение", "Reply to a message").to_string()))
             });
             drop(all);
             let id = m.id;
@@ -2334,15 +2337,15 @@ impl Cielgram {
         let mut context = None;
         if let Some(rid) = self.reply {
             let t = self.shown.borrow().iter().find(|x| x.id == rid).map(|x| short(&x.text, 80));
-            context = Some(format!("Ответ: {}", privacy::preview(privacy::on(), t.unwrap_or_default())));
+            context = Some(tf!("Ответ: {}", "Reply: {}", privacy::preview(privacy::on(), t.unwrap_or_default())));
         } else if self.editing.is_some() {
-            context = Some("Изменение сообщения".to_string());
+            context = Some(tr("Изменение сообщения", "Editing a message").to_string());
         }
         if let Some(text) = context {
             has_strip = true;
             strip = strip
                 .child(div().flex_1().truncate().text_sm().text_color(c(theme::SUB)).child(text))
-                .child(self.pill("act-cancel", "Отмена", cx, |this, window, cx| {
+                .child(self.pill("act-cancel", tr("Отмена", "Cancel"), cx, |this, window, cx| {
                     if this.editing.take().is_some() {
                         this.compose.update(cx, |s, cx| s.set_value("", window, cx));
                     }
@@ -2358,7 +2361,7 @@ impl Cielgram {
                 .items_center()
                 .justify_center()
                 .text_color(c(theme::SUB))
-                .child("Выберите чат"),
+                .child(tr("Выберите чат", "Select a chat")),
             Some(id) if self.shows_topics(id) => self.topics_pane(id, cx),
             Some(id) => {
                 let title = self
@@ -2397,7 +2400,7 @@ impl Cielgram {
                                             }))
                                             .child(self.topic_title(id, &title)),
                                     )
-                                    .children(self.is_typing(id).then(|| div().text_xs().text_color(c(theme::SUB)).child("печатает…"))),
+                                    .children(self.is_typing(id).then(|| div().text_xs().text_color(c(theme::SUB)).child(tr("печатает…", "typing…")))),
                             )
                             .child(
                                 div()
@@ -2405,7 +2408,7 @@ impl Cielgram {
                                     .gap_2()
                                     .children(self.topic_back(id, cx))
                                     .children(self.detached.contains(&id).then(|| {
-                                        self.pill("to-last", "К последним ↓", cx, move |this, _, cx| {
+                                        self.pill("to-last", tr("К последним ↓", "To latest ↓"), cx, move |this, _, cx| {
                                             this.detached.remove(&id);
                                             this.ready.remove(&id);
                                             this.reload(id);
@@ -2449,7 +2452,7 @@ impl Cielgram {
                             .text_color(c(theme::DIALOG_TEXT))
                             .truncate()
                             .child(format!("📌 {}", if self.filters.list.borrow().hides(id, p.id, p.outgoing, &p.text) {
-                                "Скрыто фильтром".to_string()
+                                tr("Скрыто фильтром", "Hidden by a filter").to_string()
                             } else {
                                 privacy::preview(privacy::on(), short(&p.text, 100))
                             }))
@@ -2665,7 +2668,7 @@ fn demo_paste() -> Option<PathBuf> {
 fn link_card(m: &Msg, st: &MediaState) -> Option<AnyElement> {
     let p = m.link.as_ref()?;
     let picture = p.photo.then(|| st.previews.get(&(m.chat_id, m.id)).cloned()).flatten();
-    let (accent, sub) = if m.outgoing { (c(0x1d5fbf), c(theme::OUT_DATE)) } else { (c(0x7ab3ff), c(theme::IN_DATE)) };
+    let (accent, sub) = if m.outgoing { (c(0x1d5fbf), c(theme::out_date())) } else { (c(0x7ab3ff), c(theme::IN_DATE)) };
     let url = p.url.clone();
     Some(
         div()
@@ -2755,7 +2758,7 @@ fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<
     let (chat, id) = key;
     let click = media_press(chat, id, weak.clone());
     let tint = hsla(0., 0., 0.5, 0.15);
-    let loading = st.progress.get(&key).map(|p| format!("загрузка {p}% · отменить"));
+    let loading = st.progress.get(&key).map(|p| tf!("загрузка {p}% · отменить", "loading {p}% · cancel"));
     Some(match mi.kind {
         MediaKind::Photo => {
             let (bw, bh) = fit_box(mi.w, mi.h);
@@ -2795,15 +2798,15 @@ fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<
         MediaKind::Other => div().mb_1().child(mi.label.clone()).into_any_element(),
         MediaKind::Voice | MediaKind::Audio => {
             let title = match (mi.kind, mi.label.is_empty()) {
-                (MediaKind::Voice, _) => "Голосовое сообщение".to_string(),
-                (_, true) => "Аудио".to_string(),
+                (MediaKind::Voice, _) => tr("Голосовое сообщение", "Voice message").to_string(),
+                (_, true) => tr("Аудио", "Audio").to_string(),
                 _ => mi.label.clone(),
             };
             let state = st.playback.filter(|p| p.key == key);
             let note = if let Some(l) = &loading {
                 l.clone()
             } else if st.busy.contains(&key) {
-                "загрузка…".to_string()
+                tr("загрузка…", "loading…").to_string()
             } else if let Some(p) = state {
                 format!("{} / {}", fmt_duration(p.pos.as_secs() as i32), fmt_duration(p.total.as_secs_f32().round() as i32))
             } else {
@@ -2834,19 +2837,19 @@ fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<
             } else if mi.duration > 0 {
                 fmt_duration(mi.duration)
             } else {
-                "Видео".to_string()
+                tr("Видео", "Video").to_string()
             };
             if let Some(l) = &loading {
                 note = format!("{note} · {l}");
             } else if st.busy.contains(&key) {
-                note.push_str(" · загрузка…");
+                note.push_str(tr(" · загрузка…", " · loading…"));
             } else if !st.done.contains_key(&key) && mi.size > 0 {
                 note = format!("{note} · {}", fmt_size(mi.size));
             }
             video::thumb(id, fit_box(mi.w, mi.h), st.previews.get(&key).cloned(), note, click)
         }
         MediaKind::File => {
-            let (icon, title) = ("📄", if mi.label.is_empty() { "Файл".into() } else { mi.label.clone() });
+            let (icon, title) = ("📄", if mi.label.is_empty() { tr("Файл", "File").into() } else { mi.label.clone() });
             let mut sub = Vec::new();
             if mi.duration > 0 {
                 sub.push(fmt_duration(mi.duration));
@@ -2857,11 +2860,11 @@ fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<
             let state = if let Some(l) = &loading {
                 l.as_str()
             } else if st.busy.contains(&key) {
-                "скачивается…"
+                tr("скачивается…", "downloading…")
             } else if st.done.contains_key(&key) {
-                "открыть"
+                tr("открыть", "open")
             } else {
-                "скачать"
+                tr("скачать", "download")
             };
             sub.push(state.to_string());
             div()
@@ -2912,19 +2915,19 @@ fn bubble(
         );
     }
     let (bg, fg, date) = if m.outgoing {
-        (theme::OUT_BG, theme::OUT_FG, theme::OUT_DATE)
+        (theme::out_bg(), theme::OUT_FG, theme::out_date())
     } else {
         (theme::IN_BG, theme::FG, theme::IN_DATE)
     };
     let row = div().w_full().px_4().py_1().flex();
     let row = if m.outgoing { row.justify_end() } else { row.justify_start() };
     let mut stamp = if m.edited {
-        format!("изменено  {}", fmt_time(m.date))
+        tf!("изменено  {}", "edited  {}", fmt_time(m.date))
     } else {
         fmt_time(m.date)
     };
     if m.deleted {
-        stamp = format!("🗑 удалено  {stamp}");
+        stamp = tf!("🗑 удалено  {stamp}", "🗑 deleted  {stamp}");
     }
     if m.outgoing {
         stamp.push_str(if m.read { "  ✓✓" } else { "  ✓" });
@@ -2954,7 +2957,7 @@ fn bubble(
                     .child(q)
             }))
             .children(m.forwarded.as_ref().map(|who| {
-                let label = if who.is_empty() { "Переслано".to_string() } else { format!("Переслано от {who}") };
+                let label = if who.is_empty() { tr("Переслано", "Forwarded").to_string() } else { tf!("Переслано от {who}", "Forwarded from {who}") };
                 div().text_sm().text_color(c(date)).child(label)
             }))
             .children(extra)
@@ -2987,7 +2990,7 @@ impl Render for Cielgram {
                 .items_center()
                 .justify_center()
                 .text_color(c(theme::SUB))
-                .child(self.error.clone().unwrap_or_else(|| "Подключение…".into())),
+                .child(self.error.clone().unwrap_or_else(|| tr("Подключение…", "Connecting…").into())),
             Phase::NeedKeys => div().size_full().flex().items_center().justify_center().child(
                 div()
                     .w(px(440.))
@@ -2998,35 +3001,35 @@ impl Render for Cielgram {
                     .rounded(px(theme::R_PANEL))
                     .bg(c(theme::PANEL))
                     .child(div().text_xl().text_color(c(theme::FG)).child("ciel"))
-                    .child(div().text_color(c(theme::FG)).child("Нужны ключи Telegram API"))
+                    .child(div().text_color(c(theme::FG)).child(tr("Нужны ключи Telegram API", "Telegram API keys are needed")))
                     .child(div().text_sm().text_color(c(theme::SUB)).child(
-                        "Откройте my.telegram.org, войдите, выберите «API development tools», создайте приложение и скопируйте api_id и api_hash сюда. Они сохранятся только на этом компьютере, в файле config.txt рядом с данными программы. Никому их не показывайте.",
+                        tr("Откройте my.telegram.org, войдите, выберите «API development tools», создайте приложение и скопируйте api_id и api_hash сюда. Они сохранятся только на этом компьютере, в файле config.txt рядом с данными программы. Никому их не показывайте.", "Open my.telegram.org, sign in, choose “API development tools”, create an application and copy api_id and api_hash here. They are saved only on this computer, in config.txt next to the program data. Do not show them to anyone."),
                     ))
-                    .child(self.pill("open-my-telegram", "Открыть my.telegram.org", cx, |_, _, cx| {
+                    .child(self.pill("open-my-telegram", tr("Открыть my.telegram.org", "Open my.telegram.org"), cx, |_, _, cx| {
                         cx.open_url("https://my.telegram.org/apps");
                     }))
                     .child(Input::new(&self.key_id))
                     .child(Input::new(&self.key_hash))
-                    .child(self.pill("keys-save", "Сохранить и продолжить", cx, |this, window, cx| {
+                    .child(self.pill("keys-save", tr("Сохранить и продолжить", "Save and continue"), cx, |this, window, cx| {
                         this.submit(4, window, cx);
                     }))
                     .children(self.error.clone().map(|e| div().text_sm().text_color(c(theme::RED)).child(e))),
             ),
             Phase::NeedPhone => {
-                let qr = self.pill("qr-open", "Войти по QR-коду", cx, |this, _, _| {
+                let qr = self.pill("qr-open", tr("Войти по QR-коду", "Sign in with a QR code"), cx, |this, _, _| {
                     let _ = this.tg.cmds.send(Cmd::Qr);
                 });
                 // Обёртка не даёт кнопке растянуться на всю ширину панели.
                 let qr = div().flex().justify_center().child(qr).into_any_element();
-                self.login_view("Введите номер телефона", &self.phone, Some(qr))
+                self.login_view(tr("Введите номер телефона", "Enter your phone number"), &self.phone, Some(qr))
             }
             Phase::NeedQr(code) => self.qr_view(&code, cx),
-            Phase::NeedCode => self.login_view("Введите код из Telegram", &self.code, None),
+            Phase::NeedCode => self.login_view(tr("Введите код из Telegram", "Enter the code from Telegram"), &self.code, None),
             Phase::NeedPassword { hint } => {
                 let t = if hint.is_empty() {
-                    "Введите облачный пароль".to_string()
+                    tr("Введите облачный пароль", "Enter your cloud password").to_string()
                 } else {
-                    format!("Облачный пароль (подсказка: {hint})")
+                    tf!("Облачный пароль (подсказка: {hint})", "Cloud password (hint: {hint})")
                 };
                 self.login_view(&t, &self.password, None)
             }
@@ -3035,7 +3038,7 @@ impl Render for Cielgram {
         // До входа главного окна нет, а прокси бывает нужен именно тут.
         let before_login = !matches!(self.phase, Phase::Ready { .. });
         let proxy_button = before_login.then(|| {
-            div().absolute().bottom(px(16.)).left(px(16.)).child(self.pill("proxy-open", "Прокси", cx, |this, _, cx| {
+            div().absolute().bottom(px(16.)).left(px(16.)).child(self.pill("proxy-open", tr("Прокси", "Proxy"), cx, |this, _, cx| {
                 this.settings_open = true;
                 cx.notify();
             }))

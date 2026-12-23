@@ -354,13 +354,13 @@ pub enum Event {
 pub fn fmt_size(bytes: u64) -> String {
     let b = bytes as f64;
     if b >= 1024.0 * 1024.0 * 1024.0 {
-        format!("{:.1} ГБ", b / 1024.0 / 1024.0 / 1024.0).replace('.', ",")
+        tf!("{:.1} ГБ", "{:.1} GB", b / 1024.0 / 1024.0 / 1024.0).replace('.', ",")
     } else if b >= 1024.0 * 1024.0 {
-        format!("{:.1} МБ", b / 1024.0 / 1024.0).replace('.', ",")
+        tf!("{:.1} МБ", "{:.1} MB", b / 1024.0 / 1024.0).replace('.', ",")
     } else if b >= 1024.0 {
-        format!("{:.0} КБ", b / 1024.0)
+        tf!("{:.0} КБ", "{:.0} KB", b / 1024.0)
     } else {
-        format!("{bytes} Б")
+        tf!("{bytes} Б", "{bytes} B")
     }
 }
 

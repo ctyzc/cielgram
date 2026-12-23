@@ -1,6 +1,7 @@
 //! Режим стримера: на этом компьютере прячутся имена, номера, аватарки и превью сообщений,
 //! а окно не попадает в захват экрана. Сами данные не меняются — только то, что нарисовано.
 
+use crate::lang::tr;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::model::{Chat, ChatInfo, ChatKind, Msg};
@@ -9,7 +10,6 @@ pub fn on() -> bool {
     crate::settings::streamer()
 }
 
-const HIDDEN: &str = "скрыто";
 
 fn number(id: i64) -> u64 {
     id.unsigned_abs() % 1000
@@ -18,10 +18,10 @@ fn number(id: i64) -> u64 {
 /// Замена имени чата: вид и номер, чтобы чаты всё же различались.
 fn chat_alias(id: i64, kind: ChatKind) -> String {
     let what = match kind {
-        ChatKind::Contact | ChatKind::NonContact => "Контакт",
-        ChatKind::Bot => "Бот",
-        ChatKind::Group => "Группа",
-        ChatKind::Channel => "Канал",
+        ChatKind::Contact | ChatKind::NonContact => tr("Контакт", "Contact"),
+        ChatKind::Bot => tr("Бот", "Bot"),
+        ChatKind::Group => tr("Группа", "Group"),
+        ChatKind::Channel => tr("Канал", "Channel"),
     };
     format!("{what} {}", number(id))
 }
@@ -37,14 +37,14 @@ pub fn chat(hide: bool, chat: &Chat) -> Chat {
         out.name = chat_alias(chat.id, chat.kind);
         out.username.clear();
         if !out.last_text.is_empty() {
-            out.last_text = "Сообщение скрыто".into();
+            out.last_text = tr("Сообщение скрыто", "Message hidden").into();
         }
     }
     out
 }
 
 pub fn person(hide: bool, id: i64, name: &str) -> String {
-    if hide { format!("Участник {}", number(id)) } else { name.to_string() }
+    if hide { tf!("Участник {}", "Member {}", number(id)) } else { name.to_string() }
 }
 
 /// Имена внутри сообщения: автор, откуда переслано, служебные строки.
@@ -57,17 +57,17 @@ pub fn message(hide: bool, m: &mut Msg) {
         m.forwarded = Some(String::new());
     }
     if m.service.is_some() {
-        m.service = Some("Служебное сообщение".into());
+        m.service = Some(tr("Служебное сообщение", "Service message").into());
     }
 }
 
 /// Кусок чужого сообщения вне самой переписки: цитата, закреплённое.
 pub fn preview(hide: bool, text: String) -> String {
-    if hide { "Сообщение скрыто".into() } else { text }
+    if hide { tr("Сообщение скрыто", "Message hidden").into() } else { text }
 }
 
 pub fn notification(hide: bool, name: String, body: String) -> (String, String) {
-    if hide { ("ciel".into(), "Новое сообщение".into()) } else { (name, body) }
+    if hide { ("ciel".into(), tr("Новое сообщение", "New message").into()) } else { (name, body) }
 }
 
 pub fn info(hide: bool, info: &ChatInfo) -> ChatInfo {
@@ -75,12 +75,12 @@ pub fn info(hide: bool, info: &ChatInfo) -> ChatInfo {
     if hide {
         for field in [&mut out.username, &mut out.phone, &mut out.about] {
             if !field.is_empty() {
-                *field = HIDDEN.into();
+                *field = tr("скрыто", "hidden").into();
             }
         }
         // Имя пользователя рисуется с «@»: проще не показывать строку совсем.
         out.username.clear();
-        out.list = (1..=out.list.len()).map(|i| format!("Участник {i}")).collect();
+        out.list = (1..=out.list.len()).map(|i| tf!("Участник {i}", "Member {i}")).collect();
     }
     out
 }
