@@ -306,8 +306,7 @@ impl Cielgram {
         let mut out = Vec::new();
         out.extend(menu.map(|((chat, at), shown, open)| layer(self.send_menu_view(chat, at, shown, cx), open)));
         out.extend(list.map(|(chat, shown, open)| layer(self.scheduled_list_view(chat, shown, cx), open)));
-        let tall = window.viewport_size().height - px(16.);
-        out.extend(picker.map(|(p, shown, open)| layer(self.picker_view(&p, tall, shown, cx), open)));
+        out.extend(picker.map(|(p, shown, open)| layer(self.picker_view(&p, shown, cx), open)));
         out
     }
 
@@ -364,7 +363,7 @@ impl Cielgram {
         .into_any_element()
     }
 
-    fn picker_view(&self, p: &Picker, tall: Pixels, shown: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn picker_view(&self, p: &Picker, shown: f32, cx: &mut Context<Self>) -> AnyElement {
         let own = self.schedule.own.contains(&p.chat);
         let moving = matches!(p.target, Target::Move(_));
         let title = match (moving, own) {
@@ -505,8 +504,6 @@ impl Cielgram {
             .children(silent)
             .children(p.error.clone().map(|e| div().text_sm().text_color(c(theme::RED)).child(e)))
             .child(mac::primary("picker-ok", &button).on_click(cx.listener(|this, _, window, cx| this.confirm_picker(window, cx))));
-        // В низком окне календарь не помещается целиком: прокручивается.
-        let sheet = div().id("picker-scroll").max_h(tall).overflow_y_scroll().child(sheet);
         deferred(mac::overlay_at(sheet, shown)).with_priority(9).into_any_element()
     }
 
