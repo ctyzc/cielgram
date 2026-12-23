@@ -365,6 +365,10 @@ impl Cielgram {
             }
             reply => reply,
         };
+        // Кого-то убрали, вернули или назначили: список участников в профиле читается заново.
+        if matches!(reply, Reply::Restrictions { .. } | Reply::Admins { .. }) {
+            self.groups.asked.remove(&chat);
+        }
         if let Reply::Info(info) = &reply {
             if let Some(found) = self.chats.iter_mut().find(|c| c.id == chat) {
                 found.name = info.title.clone();

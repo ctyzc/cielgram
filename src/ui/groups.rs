@@ -49,7 +49,7 @@ pub(super) struct Groups {
     contacts: Option<Vec<Person>>,
     members: HashMap<i64, Members>,
     /// Участников чего уже запросили, пока открыта панель профиля.
-    asked: HashSet<i64>,
+    pub(super) asked: HashSet<i64>,
     /// Что не получилось с участниками; показывается в панели.
     notes: HashMap<i64, String>,
     confirm: Option<Confirm>,

@@ -146,6 +146,9 @@ impl Msg {
 
     /// Чем показать сообщение одной строкой: у опроса нет своего текста.
     pub fn line(&self) -> String {
+        if let Some(service) = &self.service {
+            return service.clone();
+        }
         match self.poll() {
             Some(p) if self.text.is_empty() => p.preview(),
             _ => crate::markup::mask(&self.text, &self.spans),
