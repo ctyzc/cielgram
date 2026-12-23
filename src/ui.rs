@@ -33,6 +33,7 @@ mod schedule;
 mod select;
 mod sticker_tab;
 mod stories;
+mod story_post;
 mod ticks;
 mod translate;
 mod voice;
@@ -369,7 +370,7 @@ impl Cielgram {
             } else if this.photo_viewer.is_some() {
                 this.photo_key(&ev.keystroke, window, cx);
             } else if ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified() {
-                if this.proxy_offer.take().is_some() || this.account.dismiss() || this.me.dismiss() || this.bots.dialog.take().is_some() {
+                if this.proxy_offer.take().is_some() || this.close_story_post(window, cx) || this.account.dismiss() || this.me.dismiss() || this.bots.dialog.take().is_some() {
                     cx.notify();
                 } else if this.voice.is_some() {
                     this.cancel_voice(cx);
@@ -1653,6 +1654,7 @@ impl Cielgram {
             || self.video.is_some()
             || self.filters.open
             || self.groups.covering()
+            || self.stories.post.covering()
             || self.composer.covering()
             || self.confirm_cleanup.is_some()
             || self.manage.covering()
@@ -2607,8 +2609,13 @@ impl Cielgram {
             )
             .child(mac::traffic_lights())
             .children((!in_settings && !self.contacts_open).then(|| {
-                mac::icon_button("open-new-chat", IconName::SquarePen)
-                    .on_click(cx.listener(|this, _, window, cx| this.open_new_chat(window, cx)))
+                let story = (crate::settings::stories() && !privacy::on()).then(|| {
+                    mac::icon_button("open-new-story", IconName::Plus)
+                        .on_click(cx.listener(|this, _, window, cx| this.open_story_post(window, cx)))
+                });
+                let chat = mac::icon_button("open-new-chat", IconName::SquarePen)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_new_chat(window, cx)));
+                div().flex().gap_1().children(story).child(chat)
             }));
         let search = div()
             .mx_3()
@@ -3007,6 +3014,7 @@ impl Cielgram {
             self.manage.panel_closed();
         }
         let new_chat = self.group_form(window, cx);
+        let new_story = self.story_post_form(window, cx);
         let confirm = self.group_confirm(window, cx);
         let manage_confirm = self.manage_confirm(window, cx);
         if !self.settings_open {
@@ -3052,7 +3060,7 @@ impl Cielgram {
             || self.export.sheet_open();
         let taken = self.covered || self.photo_viewer.is_some() || self.stories.open() || self.video.is_some();
         self.window_keys.step(taken, window, cx);
-        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(confirm).children(manage_confirm).children(account_confirm).children(me_confirm).children(filters).children(export).children(polls).children(scheduled).children(bot_dialog).children(story_menu).children(link).children(cleanup).children(proxy_confirm)
+        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(new_story).children(confirm).children(manage_confirm).children(account_confirm).children(me_confirm).children(filters).children(export).children(polls).children(scheduled).children(bot_dialog).children(story_menu).children(link).children(cleanup).children(proxy_confirm)
     }
 
     /// Шапка открытого чата: капсула с собеседником и капсула с кнопками.

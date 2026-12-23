@@ -1,10 +1,24 @@
 //! Придуманные истории для CIEL_DEMO_STORIES=1. Никуда ничего не отправляется.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Mutex};
 
 use super::{Tx, demo_photo, demo_video};
 use crate::model::{Chat, ChatKind, Event};
-use crate::stories::{Person, Reply, Request, Story};
+use crate::stories::{Draft, Person, Reply, Request, Story};
+
+/// Свой номер в демо.
+const OWN: i64 = 900;
+
+/// Опубликованные за этот запуск — вместе с файлами.
+static MINE: Mutex<Vec<(Story, PathBuf)>> = Mutex::new(Vec::new());
+
+fn mine() -> Vec<(Story, PathBuf)> {
+    MINE.lock().map(|m| m.clone()).unwrap_or_default()
+}
+
+fn me() -> Person {
+    Person { id: OWN, name: "Я".into(), me: true, stories: mine().into_iter().map(|(s, _)| s).collect(), ..Default::default() }
+}
 
 fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
@@ -70,7 +84,36 @@ pub async fn run(tx: &Tx, request: Request) {
     let send = |r: Reply| tx.send(Event::Stories(r));
     match request {
         Request::Fetch => {
-            let _ = send(Reply::All(people())).await;
+            let _ = send(Reply::Own { peer: OWN }).await;
+            let _ = send(Reply::All(std::iter::once(me()).chain(people()).collect())).await;
+        }
+        Request::Sample { video } => {
+            if let Some(path) = if video { demo_video() } else { demo_photo(27) } {
+                let _ = send(Reply::Picked(path)).await;
+            }
+        }
+        Request::Post(draft) => {
+            // Видно, что окно ждёт.
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            if let Ok(mut m) = MINE.lock() {
+                let id = 1000 + m.last().map_or(0, |(s, _)| s.id - 999);
+                let video = Draft::video(&draft.path) == Some(true);
+                let story = Story { id, date: now(), expires: now() + i64::from(draft.hours) * 3600, caption: draft.caption, video, reaction: None };
+                m.push((story, draft.path));
+            }
+            let _ = send(Reply::Published).await;
+            let _ = send(Reply::Peer(me())).await;
+        }
+        Request::Delete { id } => {
+            if let Ok(mut m) = MINE.lock() {
+                m.retain(|(s, _)| s.id != id);
+            }
+            let _ = send(Reply::Deleted { id }).await;
+        }
+        Request::Media { peer, id } if peer == OWN => {
+            if let Some((story, path)) = mine().into_iter().find(|(s, _)| s.id == id) {
+                let _ = send(Reply::Ready { peer, story, path }).await;
+            }
         }
         Request::Media { peer, id } => {
             let active = people().into_iter().filter(|p| p.id == peer).flat_map(|p| p.stories);
