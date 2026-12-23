@@ -393,6 +393,10 @@ pub mod index {
             None => all.remove(&chat),
         };
         if let Ok(bytes) = serde_json::to_vec(&all) {
+            // Папки настроек может ещё не быть.
+            if let Some(parent) = file().parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
             let _ = std::fs::write(file(), bytes);
         }
     }
