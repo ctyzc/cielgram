@@ -66,6 +66,13 @@ pub(super) struct Polls {
     refreshing: bool,
 }
 
+impl Polls {
+    /// Закрывает меню скрепки, список голосов или вопрос об остановке. Форму нового опроса не трогает.
+    pub(super) fn close_top(&mut self) -> bool {
+        self.attach.take().is_some() || self.stop.take().is_some() || self.voters.take().is_some()
+    }
+}
+
 /// Кружок или квадратик выбора; отмеченный залит и с галочкой.
 fn mark(square: bool, on: bool, color: u32) -> Div {
     div()
