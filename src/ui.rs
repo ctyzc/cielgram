@@ -13,6 +13,7 @@ mod look;
 mod mac;
 mod motion;
 mod photo_viewer;
+mod poll;
 mod profile;
 mod settings_view;
 mod qr;
@@ -60,6 +61,7 @@ struct MediaState {
     stickers: sticker::Stickers,
     emoji: emoji_text::Emoji,
     gifs: gifs::Gifs,
+    polls: poll::Local,
     /// Где в окне сейчас нарисованы фото: оттуда просмотр их открывает.
     places: Rc<RefCell<HashMap<(i64, i32), Bounds<Pixels>>>>,
 }
@@ -190,6 +192,7 @@ pub struct Cielgram {
     /// Счётчик смены экрана: от него зависит id анимации появления.
     screen_gen: usize,
     motion: motion::State,
+    polls: poll::Polls,
 }
 
 fn short(s: &str, n: usize) -> String {
@@ -404,6 +407,7 @@ impl Cielgram {
             search,
             screen_gen: 0,
             motion: Default::default(),
+            polls: Default::default(),
         };
         for event in cached {
             this.on_event(event, window, cx);
@@ -509,6 +513,7 @@ impl Cielgram {
                 self.error = Some(e);
             }
             Event::Group(reply) => self.group_event(reply, window, cx),
+            Event::Poll(reply) => self.poll_event(reply, cx),
             Event::Translated { chat, id, result } => self.translated(chat, id, result, cx),
             Event::TextTranslated { ticket, result } => self.draft_translated(ticket, result, cx),
             Event::Seen { chat, seen } => self.seen_changed(chat, seen, cx),
@@ -888,7 +893,8 @@ impl Cielgram {
                 let listed = crate::model::already_listed(&self.chats, chat, m.id);
                 // Один и тот же ответ может прийти дважды: счётчик растёт только на новом.
                 if !self.msgs.get(&chat).is_some_and(|l| l.iter().any(|x| x.id == m.id)) {
-                    let text = if m.text.is_empty() { tr("Вложение", "Attachment") } else { m.text.as_str() };
+                    let line = m.line();
+                    let text = if line.is_empty() { tr("Вложение", "Attachment") } else { line.as_str() };
                     let seen = self.selected == Some(chat) && window_focused() && self.topic_shows(&m);
                     crate::model::bump_chat(&mut self.chats, chat, m.id, text, m.date, m.outgoing, seen);
                 }
@@ -903,7 +909,8 @@ impl Cielgram {
                             flash_if_unfocused();
                         }
                         let name = self.chats.iter().find(|c| c.id == chat).map(|c| c.name.clone()).unwrap_or_default();
-                        let body = if m.text.is_empty() { tr("Вложение", "Attachment").to_string() } else { short(&m.text, 120) };
+                        let line = m.line();
+                        let body = if line.is_empty() { tr("Вложение", "Attachment").to_string() } else { short(&line, 120) };
                         if crate::settings::notify() {
                             let (name, body) = privacy::notification(privacy::on(), name, body);
                             crate::tray::notify(&name, &body);
@@ -946,6 +953,10 @@ impl Cielgram {
                     self.msgs.get_mut(&chat).and_then(|l| l.iter_mut().find(|x| x.id == m.id))
                 {
                     let mut m = m;
+                    // Правка приходит без сведений о своём голосе: берём их из прежней копии.
+                    if let (Some(new), Some(old)) = (m.media.as_mut().and_then(|i| i.poll.as_mut()), slot.poll()) {
+                        new.inherit(old);
+                    }
                     m.history = std::mem::take(&mut slot.history);
                     if crate::settings::keep_deleted() && slot.text != m.text {
                         m.history.push(slot.text.clone());
@@ -1186,6 +1197,7 @@ impl Cielgram {
         self.refresh_list(true, true, cx);
         self.reload(id);
         self.ask_seen(id);
+        self.polls_opened(id, cx);
         cx.notify();
     }
 
@@ -2021,15 +2033,21 @@ impl Cielgram {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
             })));
         }
+        for (key, label, action) in self.poll_actions(&m) {
+            list = list.child(item(key, label, false, cx, Box::new(move |this, _, _| this.poll_action(action, id))));
+        }
         if m.outgoing {
             let text = m.text.clone();
-            list = list
-                .child(item("m-edit", tr("Изменить", "Edit"), false, cx, Box::new(move |this, window, cx| {
+            // У опроса нет текста, который можно изменить.
+            if m.poll().is_none() {
+                list = list.child(item("m-edit", tr("Изменить", "Edit"), false, cx, Box::new(move |this, window, cx| {
                     this.editing = Some(id);
                     this.reply = None;
                     let t = text.clone();
                     this.compose.update(cx, |s, cx| s.set_value(t, window, cx));
-                })))
+                })));
+            }
+            list = list
                 .child(item("m-del", tr("Удалить", "Delete"), true, cx, Box::new(move |this, _, _| {
                     if let Some(chat) = this.selected {
                         this.own_deleted.insert((chat, id));
@@ -2475,7 +2493,7 @@ impl Cielgram {
                     if filter_list.borrow().hides(x.chat_id, x.id, x.outgoing, &x.text) {
                         tr("Скрыто фильтром", "Hidden by a filter").to_string()
                     } else {
-                        privacy::preview(privacy::on(), short(&x.text, 60))
+                        privacy::preview(privacy::on(), short(&x.line(), 60))
                     }
                 });
                 (rid, text.unwrap_or_else(|| tr("Ответ на сообщение", "Reply to a message").to_string()))
@@ -2529,7 +2547,7 @@ impl Cielgram {
         let mut has_strip = false;
         let mut context = None;
         if let Some(rid) = self.reply {
-            let t = self.shown.borrow().iter().find(|x| x.id == rid).map(|x| short(&x.text, 80));
+            let t = self.shown.borrow().iter().find(|x| x.id == rid).map(|x| short(&x.line(), 80));
             context = Some(tf!("Ответ: {}", "Reply: {}", privacy::preview(privacy::on(), t.unwrap_or_default())));
         } else if self.editing.is_some() {
             context = Some(tr("Изменение сообщения", "Editing a message").to_string());
@@ -2615,7 +2633,7 @@ impl Cielgram {
                             .child(format!("📌 {}", if self.filters.list.borrow().hides(id, p.id, p.outgoing, &p.text) {
                                 tr("Скрыто фильтром", "Hidden by a filter").to_string()
                             } else {
-                                privacy::preview(privacy::on(), short(&p.text, 100))
+                                privacy::preview(privacy::on(), short(&p.line(), 100))
                             }))
                     }))
                     .child(div().flex_1().min_h_0().child(if self.search_open {
@@ -2688,6 +2706,7 @@ impl Cielgram {
         let new_chat = self.group_form(cx);
         let confirm = self.group_confirm(cx);
         let filters = self.filters_view(cx);
+        let polls = self.poll_layers(cx);
         let chat_menu = self.motion.chat_menu.sample("chat-menu", self.chat_menu, theme::MENU, window, cx).map(|((chat, pos), shown, open)| {
             let menu = self.chat_menu_view(chat, pos, shown, cx);
             if open { menu } else { motion::shield(menu) }
@@ -2696,7 +2715,7 @@ impl Cielgram {
             let view = self.forward_view(from, id, shown, cx);
             if open { view } else { motion::shield(view) }
         });
-        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(confirm).children(filters)
+        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(confirm).children(filters).children(polls)
     }
 
     /// Шапка открытого чата: капсула с собеседником и капсула с кнопками.
@@ -2787,7 +2806,7 @@ impl Cielgram {
             .items_end()
             .gap_2()
             .child(mac::round_button("attach", IconName::Paperclip, false)
-                .on_click(cx.listener(|this, _, window, cx| this.pick_files(window, cx))))
+                .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| this.attach_click(ev.position(), window, cx))))
             .child(
                 mac::capsule()
                     .flex_1()
@@ -3069,7 +3088,10 @@ fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<
             }
             None => div().size(px(160.)).text_size(px(64.)).child(mi.label.clone()).into_any_element(),
         },
-        MediaKind::Other => div().mb_1().child(mi.label.clone()).into_any_element(),
+        MediaKind::Other => match &mi.poll {
+            Some(p) => poll::card(m, p, st, weak),
+            None => div().mb_1().child(mi.label.clone()).into_any_element(),
+        },
         MediaKind::Voice | MediaKind::Audio => {
             let title = match (mi.kind, mi.label.is_empty()) {
                 (MediaKind::Voice, _) => tr("Голосовое сообщение", "Voice message").to_string(),

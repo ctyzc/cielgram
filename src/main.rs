@@ -20,6 +20,7 @@ mod model;
 mod outgoing;
 mod phone;
 mod photo;
+mod poll;
 mod settings;
 mod sticker;
 mod sticker_check;
