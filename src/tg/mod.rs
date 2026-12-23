@@ -12,6 +12,7 @@ use grammers_mtsender::{ConnectionParams, SenderPool, UpdatesConfiguration};
 use grammers_session::{storages::SqliteSession, types::PeerRef};
 use tokio::sync::mpsc;
 
+mod account;
 mod bots;
 mod cleanup;
 mod download;
@@ -25,6 +26,8 @@ mod schedule;
 mod shared;
 mod shared_demo;
 mod stickers;
+mod stories;
+mod stories_demo;
 mod translate;
 
 use crate::outgoing;
@@ -794,9 +797,16 @@ async fn run(
                             }
                         });
                     }
+                    Cmd::Account(request) => {
+                        tokio::spawn(account::run(client.clone(), tx.clone(), refs.clone(), request));
+                    }
                     Cmd::Poll(request) => {
                         let (client, tx, refs) = (client.clone(), tx.clone(), refs.clone());
                         tokio::spawn(async move { polls::run(&client, &tx, &refs, request).await });
+                    }
+                    Cmd::Stories(request) => {
+                        let (client, tx, refs) = (client.clone(), tx.clone(), refs.clone());
+                        tokio::spawn(async move { stories::run(&client, &tx, &refs, request).await });
                     }
                     cmd => {
                         let (client, tx, refs) = (client.clone(), tx.clone(), refs.clone());
@@ -1283,6 +1293,7 @@ fn raw_event(u: &grammers_client::tl::enums::Update) -> Option<Event> {
     };
     match u {
         e::Update::MessagePoll(_) => polls::event(u),
+        e::Update::Story(_) | e::Update::ReadStories(_) => stories::event(u),
         e::Update::NewScheduledMessage(x) => match &x.message {
             e::Message::Message(m) => Some(Event::Scheduled(crate::schedule::Reply::Changed { chat: peer(&m.peer_id) })),
             _ => None,
@@ -1862,9 +1873,15 @@ pub fn demo() -> Handle {
                 chats.splice(1..1, bots::demo_chats());
             }
             let mut bot_sent = 0;
+            // CIEL_DEMO_STORIES=1: придуманные истории и список подлиннее.
+            let with_stories = std::env::var_os("CIEL_DEMO_STORIES").is_some();
+            if with_stories {
+                chats.extend(stories_demo::chats());
+            }
             let _ = ev_tx.send(Event::Phase(Phase::Ready { me: "demo".into() })).await;
             let mut demo_groups = groups::Demo::new(&chats);
             let mut demo_polls = polls::Demo::default();
+            let mut demo_account = account::Demo::default();
             let mut demo_scheduled = schedule::Demo::default();
             let _ = ev_tx.send(Event::Chats(chats)).await;
             let folders = vec![
@@ -1933,6 +1950,11 @@ pub fn demo() -> Handle {
                     Cmd::DeleteChat { chat, .. } => {
                         let _ = ev_tx.send(Event::ChatGone { chat }).await;
                     }
+                    Cmd::Account(request) => {
+                        for reply in demo_account.handle(request) {
+                            let _ = ev_tx.send(Event::Account(reply)).await;
+                        }
+                    }
                     Cmd::Group(request) => {
                         let _ = ev_tx.send(Event::Group(demo_groups.handle(request))).await;
                     }
@@ -1945,6 +1967,7 @@ pub fn demo() -> Handle {
                         let _ = ev_tx.send(Event::Mentions { chat, list }).await;
                     }
                     Cmd::Shared(request) => shared_demo::run(&ev_tx, request).await,
+                    Cmd::Stories(request) if with_stories => stories_demo::run(&ev_tx, request).await,
                     Cmd::Jump { chat, id } => {
                         shared_demo::around(&ev_tx, chat, id).await;
                     }

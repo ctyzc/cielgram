@@ -2,7 +2,7 @@
 
 use gpui_kit::{assets::IconName, component::input::Input, prelude::FluentBuilder as _, *};
 
-use super::{Cielgram, mac, motion};
+use super::{Cielgram, account, mac, motion};
 use crate::{
     lang::tr,
     privacy, settings,
@@ -52,6 +52,7 @@ impl Cielgram {
                 .when(!on, |d| d.hover(|s| s.bg(c(theme::DIALOG_OVER))))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.settings_section = i;
+                    this.account.page = None;
                     cx.notify();
                 }))
                 .child(
@@ -74,6 +75,11 @@ impl Cielgram {
     /// Правая часть: кнопка назад, заголовок и карточки раздела.
     pub(super) fn settings_pane(&mut self, cx: &mut Context<Self>) -> Div {
         let section = self.settings_section.min(SECTIONS.len() - 1);
+        if section == account::SECTION {
+            if let Some(page) = self.account.page {
+                return self.account_pane(page, cx);
+            }
+        }
         let (.., ru, en) = SECTIONS[section];
         let content = self.settings_cards(section, cx);
         div()
@@ -165,6 +171,7 @@ impl Cielgram {
             0 => vec![
                 mac::card(vec![
                     self.toggle_row("set-tray", tr("Сворачивать в трей", "Close to tray"), tr("Крестик прячет окно в трей, выйти можно из меню значка", "The close button hides the window in the tray; quit from the icon menu"), settings::close_to_tray(), settings::set_close_to_tray, cx),
+                    self.toggle_row("set-stories", tr("Истории", "Stories"), tr("Ряд над списком чатов и кольца вокруг аватаров", "A row above the chat list and rings around avatars"), settings::stories(), settings::set_stories, cx),
                 ])
                 .into_any_element(),
                 mac::section_title(tr("Язык", "Language")).into_any_element(),
@@ -205,6 +212,7 @@ impl Cielgram {
                 if !privacy::apply_capture() {
                     list.push(div().px_3().text_xs().text_color(c(theme::RED)).child(tr("Windows не дала убрать окно из захвата экрана", "Windows did not allow removing the window from screen capture")).into_any_element());
                 }
+                list.extend(self.account_cards(cx));
                 list
             }
             3 => self.look_cards(cx),

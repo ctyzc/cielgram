@@ -589,6 +589,21 @@ impl Viewer {
         self.image.replace(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
     }
 
+    pub fn set_paused(&mut self, paused: bool) {
+        if self.paused != paused {
+            self.toggle();
+        }
+    }
+
+    pub fn position(&self) -> Duration {
+        self.pos
+    }
+
+    /// Кадр на экране.
+    pub fn frame(&self) -> Option<Arc<RenderImage>> {
+        self.image.clone()
+    }
+
     /// Кадр, который надо выгрузить при закрытии.
     pub fn take_image(&mut self) -> Option<Arc<RenderImage>> {
         self.image.take()

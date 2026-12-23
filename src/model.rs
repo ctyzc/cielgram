@@ -324,6 +324,7 @@ pub enum Cmd {
     Mentions { chat: i64 },
     /// Группы и каналы: создание и участники.
     Group(crate::groups::Request),
+    Account(crate::account::Request),
     /// Общие медиа чата для профиля.
     Shared(crate::shared::Request),
     Export(crate::export::Request),
@@ -336,6 +337,7 @@ pub enum Cmd {
     TranslateText { ticket: u64, text: String, lang: &'static str },
     /// Когда собеседник был в сети.
     Seen { chat: i64 },
+    Stories(crate::stories::Request),
 }
 
 /// Участник, которого можно упомянуть.
@@ -423,11 +425,13 @@ pub enum Event {
     Cleared { chat: i64 },
     /// Чат удалён или покинут.
     ChatGone { chat: i64 },
+    Account(crate::account::Reply),
     Shared(crate::shared::Reply),
     Export(crate::export::Reply),
     Poll(crate::poll::Reply),
     Scheduled(crate::schedule::Reply),
     Bot(crate::bots::Reply),
+    Stories(crate::stories::Reply),
     Translated { chat: i64, id: i32, result: Result<String, String> },
     TextTranslated { ticket: u64, result: Result<String, String> },
     Seen { chat: i64, seen: crate::seen::Seen },
