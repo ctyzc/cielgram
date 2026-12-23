@@ -119,6 +119,7 @@ impl Cielgram {
         if let Some(members) = members {
             content.push(mac::card(vec![div().px_3().pb_3().child(members).into_any_element()]).into_any_element());
         }
+        content.extend(self.posted_section(chat, cx));
         content.extend(self.shared_section(chat, cx));
         div()
             .flex_1()

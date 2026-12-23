@@ -33,7 +33,7 @@ pub async fn run(client: &Client, tx: &Tx, refs: &Refs, request: Request) {
         _ => None,
     };
     // Обновление списка в фоне: не вышло — ряда просто нет.
-    let quiet = matches!(request, Request::Fetch | Request::Peer { .. } | Request::Seen { .. });
+    let quiet = matches!(request, Request::Fetch | Request::Peer { .. } | Request::Seen { .. } | Request::Viewed { .. } | Request::Posted { .. } | Request::Thumbs { .. });
     if let Err(e) = handle(client, tx, refs, request).await {
         let error = e.to_string();
         let reply = match failed {
@@ -66,6 +66,25 @@ fn dialog_id(p: &tl::enums::Peer) -> i64 {
         tl::enums::Peer::Channel(x) => PeerId::channel_unchecked(x.channel_id),
     }
     .bot_api_dialog_id_unchecked()
+}
+
+/// Просмотр истории из профиля. `None` — сообщать нельзя.
+fn viewed_request(ghost: bool, own: bool, peer: tl::enums::InputPeer, id: i32) -> Option<tl::functions::stories::IncrementStoryViews> {
+    may_report(ghost, own).then_some(tl::functions::stories::IncrementStoryViews { peer, id: vec![id] })
+}
+
+fn own(peer: i64) -> bool {
+    OWN.lock().ok().is_some_and(|o| *o == Some(peer))
+}
+
+/// Убраны ли истории этого собеседника из ряда.
+fn is_hidden(who: &peer::Peer) -> bool {
+    match who {
+        peer::Peer::User(u) => matches!(&u.raw, tl::enums::User::User(x) if x.stories_hidden),
+        peer::Peer::Channel(c) => c.raw.stories_hidden,
+        peer::Peer::Group(g) => matches!(&g.raw, tl::enums::Chat::Channel(x) if x.stories_hidden),
+        _ => false,
+    }
 }
 
 /// Описание истории. У пропущенных подробностей нет: они придут вместе с файлом.
@@ -129,6 +148,7 @@ fn person(found: &tl::enums::PeerStories, known: &HashMap<i64, peer::Peer>) -> P
         name: known.get(&id).and_then(|p| p.name()).unwrap_or(tr("Без имени", "No name")).to_string(),
         avatar: None,
         me: OWN.lock().ok().is_some_and(|o| *o == Some(id)),
+        hidden: known.get(&id).is_some_and(is_hidden),
         read: x.max_read_id.unwrap_or(0),
         stories: x.stories.iter().filter_map(|s| story(id, s)).collect(),
     }
@@ -163,11 +183,11 @@ fn avatars(client: &Client, tx: &Tx, people: &mut [Person], known: &HashMap<i64,
     });
 }
 
-async fn all(client: &Client) -> anyhow::Result<(Vec<tl::enums::PeerStories>, Vec<tl::enums::User>, Vec<tl::enums::Chat>)> {
+async fn all(client: &Client, hidden: bool) -> anyhow::Result<(Vec<tl::enums::PeerStories>, Vec<tl::enums::User>, Vec<tl::enums::Chat>)> {
     let (mut stories, mut users, mut chats) = (Vec::new(), Vec::new(), Vec::new());
     let mut state = None;
     for _ in 0..PAGES {
-        let request = tl::functions::stories::GetAllStories { next: state.is_some(), hidden: false, state: state.take() };
+        let request = tl::functions::stories::GetAllStories { next: state.is_some(), hidden, state: state.take() };
         let tl::enums::stories::AllStories::Stories(page) = client.invoke(&request).await? else { break };
         stories.extend(page.peer_stories);
         users.extend(page.users);
@@ -184,10 +204,13 @@ async fn handle(client: &Client, tx: &Tx, refs: &Refs, request: Request) -> anyh
     let send = |r: Reply| tx.send(Event::Stories(r));
     match request {
         Request::Fetch => {
-            let (found, users, chats) = all(client).await?;
-            let known = peers(client, users, chats);
-            let mut people: Vec<Person> = found.iter().map(|s| person(s, &known)).collect();
-            avatars(client, tx, &mut people, &known);
+            let mut people = Vec::new();
+            for hidden in [false, true] {
+                let (found, users, chats) = all(client, hidden).await?;
+                let known = peers(client, users, chats);
+                people.extend(found.iter().map(|s| Person { hidden, ..person(s, &known) }));
+                avatars(client, tx, &mut people, &known);
+            }
             let _ = send(Reply::All(people)).await;
         }
         Request::Peer { peer } => {
@@ -211,8 +234,7 @@ async fn handle(client: &Client, tx: &Tx, refs: &Refs, request: Request) -> anyh
             let _ = send(Reply::Ready { peer, story, path }).await;
         }
         Request::Seen { peer, id } => {
-            let own = OWN.lock().ok().is_some_and(|o| *o == Some(peer));
-            if let Some(request) = seen_request(crate::settings::ghost(), own, input(refs, peer)?, id) {
+            if let Some(request) = seen_request(crate::settings::ghost(), own(peer), input(refs, peer)?, id) {
                 client.invoke(&request).await?;
             }
         }
@@ -229,8 +251,33 @@ async fn handle(client: &Client, tx: &Tx, refs: &Refs, request: Request) -> anyh
             reply(client, input(refs, peer)?, id, text).await?;
             let _ = send(Reply::Sent { peer }).await;
         }
-        Request::Hide { peer } => {
-            client.invoke(&tl::functions::stories::TogglePeerStoriesHidden { peer: input(refs, peer)?, hidden: true }).await?;
+        Request::Hide { peer, hidden } => {
+            let request = tl::functions::stories::TogglePeerStoriesHidden { peer: input(refs, peer)?, hidden };
+            if let Err(e) = client.invoke(&request).await {
+                // Окно уже переставило: возвращаем как есть на самом деле.
+                Box::pin(handle(client, tx, refs, Request::Fetch)).await?;
+                return Err(e.into());
+            }
+        }
+        Request::Viewed { peer, id } => {
+            if let Some(request) = viewed_request(crate::settings::ghost(), own(peer), input(refs, peer)?, id) {
+                client.invoke(&request).await?;
+            }
+        }
+        Request::Posted { peer, before } => {
+            let request = tl::functions::stories::GetPinnedStories { peer: input(refs, peer)?, offset_id: before, limit: 30 };
+            let tl::enums::stories::Stories::Stories(x) = client.invoke(&request).await?;
+            peers(client, x.users, x.chats);
+            let stories = x.stories.iter().filter_map(|s| story(peer, s)).collect();
+            let _ = send(Reply::Posted { peer, before, total: x.count, stories }).await;
+        }
+        Request::Thumbs { peer, ids } => {
+            for id in ids {
+                // Не вышло — в сетке останется пустая плитка.
+                if let Ok(path) = thumb(client, peer, id).await {
+                    let _ = send(Reply::Thumb { peer, id, path }).await;
+                }
+            }
         }
     }
     Ok(())
@@ -283,6 +330,33 @@ async fn media(client: &Client, refs: &Refs, peer: i64, id: i32) -> anyhow::Resu
     Ok((found, path))
 }
 
+/// Картинка для сетки в профиле: само фото или обложка видео.
+async fn thumb(client: &Client, peer: i64, id: i32) -> anyhow::Result<PathBuf> {
+    use grammers_client::media::PhotoSize as S;
+    let gone = || anyhow::anyhow!("no thumbnail");
+    let raw = FILES.lock().ok().and_then(|f| f.get(&(peer, id)).cloned()).ok_or_else(gone)?;
+    let dir = super::previews().map(|p| p.dir.clone()).ok_or_else(gone)?;
+    match Media::from_raw(raw) {
+        Some(Media::Document(d)) => {
+            let path = dir.join(format!("story_{peer}_{id}_thumb.jpg"));
+            if !path.exists() {
+                let size = d.thumbs().into_iter().filter(|s| matches!(s, S::Size(_) | S::Progressive(_) | S::Cached(_))).max_by_key(|s| s.size()).ok_or_else(gone)?;
+                let part = path.with_extension("part");
+                client.download_media(&size, &part).await?;
+                std::fs::rename(&part, &path)?;
+            }
+            Ok(path)
+        }
+        media => {
+            let path = dir.join(format!("story_{peer}_{id}.jpg"));
+            if !path.exists() {
+                download(client, media, &path).await?;
+            }
+            Ok(path)
+        }
+    }
+}
+
 async fn download(client: &Client, media: Option<Media>, path: &Path) -> anyhow::Result<()> {
     let unsupported = || anyhow::anyhow!(tr("такую историю показать не получается", "this story cannot be shown"));
     let part = path.with_extension("part");
@@ -307,11 +381,14 @@ pub fn event(update: &tl::enums::Update) -> Option<Event> {
 
 #[cfg(test)]
 mod tests {
-    use super::{seen_request, tl};
+    use super::{seen_request, tl, viewed_request};
 
     #[test]
     fn no_view_leaves_the_computer_in_ghost_mode() {
         let peer = || tl::enums::InputPeer::PeerSelf;
+        assert!(viewed_request(true, false, peer(), 5).is_none());
+        assert!(viewed_request(false, true, peer(), 5).is_none());
+        assert_eq!(viewed_request(false, false, peer(), 5).map(|r| r.id), Some(vec![5]));
         assert!(seen_request(true, false, peer(), 5).is_none());
         assert!(seen_request(false, true, peer(), 5).is_none());
         assert_eq!(seen_request(false, false, peer(), 5).map(|r| r.max_id), Some(5));

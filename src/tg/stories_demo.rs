@@ -49,7 +49,21 @@ fn people() -> Vec<Person> {
         person(200, "Знакомый 1", 0, vec![story(50, 100, false, "")]),
         person(201, "Знакомый 2", 0, vec![story(60, 200, false, "")]),
         person(202, "Знакомый 3", 0, vec![story(70, 300, false, "")]),
+        Person { hidden: true, ..person(5, "Саша", 0, vec![story(80, 400, false, "Скрытая история")]) },
     ]
+}
+
+/// Опубликованные в профиле: давно истёкшие, от новых к старым.
+fn posted(peer: i64) -> Vec<Story> {
+    if peer != 1 {
+        return Vec::new();
+    }
+    (0..7)
+        .map(|i| {
+            let date = now() - 86400 * (3 + i64::from(i) * 9);
+            Story { id: 9 - i, date, expires: date + 86400, caption: format!("Из профиля, № {}", i + 1), video: i == 1, reaction: None }
+        })
+        .collect()
 }
 
 pub async fn run(tx: &Tx, request: Request) {
@@ -59,10 +73,24 @@ pub async fn run(tx: &Tx, request: Request) {
             let _ = send(Reply::All(people())).await;
         }
         Request::Media { peer, id } => {
-            let Some(story) = people().into_iter().find(|p| p.id == peer).and_then(|p| p.stories.into_iter().find(|s| s.id == id)) else { return };
+            let active = people().into_iter().filter(|p| p.id == peer).flat_map(|p| p.stories);
+            let Some(story) = active.chain(posted(peer)).find(|s| s.id == id) else { return };
             let path: Option<PathBuf> = if story.video { demo_video() } else { demo_photo(if id % 2 == 0 { 30 } else { 27 }) };
             if let Some(path) = path {
                 let _ = send(Reply::Ready { peer, story, path }).await;
+            }
+        }
+        Request::Posted { peer, before } => {
+            let all = posted(peer);
+            let total = all.len() as i32;
+            let stories = all.into_iter().filter(|s| before == 0 || s.id < before).take(4).collect();
+            let _ = send(Reply::Posted { peer, before, total, stories }).await;
+        }
+        Request::Thumbs { peer, ids } => {
+            for id in ids {
+                if let Some(path) = demo_photo(if id % 2 == 0 { 30 } else { 27 }) {
+                    let _ = send(Reply::Thumb { peer, id, path }).await;
+                }
             }
         }
         Request::Reply { peer, .. } => {
