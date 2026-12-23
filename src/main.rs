@@ -3,8 +3,12 @@
 #[macro_use]
 mod lang;
 mod audio;
+mod calc;
 mod emoji;
 mod export;
+mod extras;
+mod rates;
+mod seen;
 mod groups;
 mod history_cache;
 mod filters;
@@ -54,6 +58,7 @@ pub fn apply_font(cx: &mut App) {
 fn main() {
     // Настройки нужны раньше сети: режим призрака должен действовать с первого запроса.
     settings::load(&data_dir());
+    extras::load(&data_dir());
     // Кэш переписок. В демо только по просьбе и в своей временной папке.
     if std::env::var_os("CIEL_DEMO").is_none() {
         history_cache::init(data_dir().join("cache"));

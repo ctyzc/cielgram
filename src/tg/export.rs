@@ -11,7 +11,7 @@ use std::{
 use grammers_client::{Client, InvocationError, client::MessageIter, media::Media, tl};
 use grammers_session::types::{PeerKind, PeerRef};
 
-use super::{Tx, image_ext, media_info, to_msg};
+use super::{Tx, image_ext, to_msg};
 use crate::{
     export::{Options, Reply, Request, Skip, run::{self, Halt, Item, Job, Outcome, Source, Stop, index}},
     lang::tr,

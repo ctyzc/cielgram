@@ -30,3 +30,20 @@ pub(super) async fn run(
     };
     request.await.map_err(|e: anyhow::Error| crate::translate::explain(&e.to_string()))
 }
+
+/// Перевод набранного, ещё не отправленного текста.
+pub(super) async fn text(client: &Client, text: String, lang: String) -> Result<String, String> {
+    let request = async {
+        let request = tl::functions::messages::TranslateText {
+            peer: None,
+            id: None,
+            text: Some(vec![tl::types::TextWithEntities { text, entities: Vec::new() }.into()]),
+            to_lang: lang,
+            tone: None,
+        };
+        let tl::enums::messages::TranslatedText::TranslateResult(found) = client.invoke(&request).await?;
+        let text = found.result.into_iter().map(|tl::enums::TextWithEntities::Entities(t)| t.text).next();
+        text.filter(|t| !t.is_empty()).context(tr("пустой ответ", "empty answer"))
+    };
+    request.await.map_err(|e: anyhow::Error| crate::translate::explain(&e.to_string()))
+}
