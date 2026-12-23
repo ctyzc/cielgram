@@ -192,6 +192,7 @@ mod tests {
             link: None,
             group: None,
             topic: 0,
+            markup: None,
         }
     }
 

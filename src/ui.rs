@@ -2,6 +2,7 @@
 
 mod album;
 mod bench;
+mod bots;
 mod contacts;
 mod emoji_text;
 mod extras;
@@ -60,6 +61,8 @@ struct MediaState {
     stickers: sticker::Stickers,
     emoji: emoji_text::Emoji,
     gifs: gifs::Gifs,
+    /// Кнопки ботов, на нажатие которых ещё не ответили.
+    pressed: std::collections::HashSet<bots::Pressed>,
     /// Где в окне сейчас нарисованы фото: оттуда просмотр их открывает.
     places: Rc<RefCell<HashMap<(i64, i32), Bounds<Pixels>>>>,
 }
@@ -122,6 +125,7 @@ pub struct Cielgram {
     unsent_voice: Option<voice::Unsent>,
     groups: groups::Groups,
     filters: filters::FilterUi,
+    bots: bots::Bots,
     translations: Rc<RefCell<crate::translate::Translations>>,
     /// Состояние возможностей cielgram, см. `ui/extras.rs`.
     extra: extras::State,
@@ -303,7 +307,9 @@ impl Cielgram {
             if this.photo_viewer.is_some() {
                 this.photo_key(&ev.keystroke, window, cx);
             } else if ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified() {
-                if this.voice.is_some() {
+                if this.bots.dialog.take().is_some() {
+                    cx.notify();
+                } else if this.voice.is_some() {
                     this.cancel_voice(cx);
                 } else {
                     this.close_profile_on_esc(cx);
@@ -342,6 +348,7 @@ impl Cielgram {
             unsent_voice: None,
             groups: groups::Groups::new(window, cx),
             filters: filters::FilterUi::new(window, cx),
+            bots: Default::default(),
             translations: Default::default(),
             extra: Default::default(),
             info: HashMap::new(),
@@ -509,6 +516,7 @@ impl Cielgram {
                 self.error = Some(e);
             }
             Event::Group(reply) => self.group_event(reply, window, cx),
+            Event::Bot(reply) => self.bot_reply(reply, window, cx),
             Event::Translated { chat, id, result } => self.translated(chat, id, result, cx),
             Event::TextTranslated { ticket, result } => self.draft_translated(ticket, result, cx),
             Event::Seen { chat, seen } => self.seen_changed(chat, seen, cx),
@@ -927,6 +935,9 @@ impl Cielgram {
                     self.count_new(&m);
                 }
                 let read_now = !m.outgoing && self.is_forum(chat) && self.selected == Some(chat) && window_focused();
+                if self.selected == Some(chat) {
+                    self.bot_force_reply(&m);
+                }
                 let list = self.msgs.entry(chat).or_default();
                 if !self.detached.contains(&chat) && !list.iter().any(|x| x.id == m.id) {
                     list.push(m);
@@ -1186,6 +1197,7 @@ impl Cielgram {
         self.refresh_list(true, true, cx);
         self.reload(id);
         self.ask_seen(id);
+        self.bot_opened(id);
         cx.notify();
     }
 
@@ -1217,6 +1229,7 @@ impl Cielgram {
         };
         if let Some(id) = found.map(|c| c.id) {
             self.open_chat(id, window, cx);
+        } else if self.open_bot_link(&format!("https://t.me/{who}"), window, cx) {
         } else if !who.is_empty() && who.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && who.parse::<i64>().is_err() {
             cx.open_url(&format!("https://t.me/{who}"));
         }
@@ -2502,7 +2515,8 @@ impl Cielgram {
             } else {
                 extra = media_block(&m, &media_state.borrow(), &weak);
             }
-            let row = bubble(&m, quote, picked.get() == Some(id), visual, extra, card, &weak, text)
+            let under = bots::inline(&m, &media_state.borrow().pressed, &weak);
+            let row = bubble(&m, quote, picked.get() == Some(id), visual, extra, card, &weak, text, under)
                 .id(("msg", id as usize))
                 .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
                     let twice = ev.click_count == 2;
@@ -2641,14 +2655,18 @@ impl Cielgram {
                             }))
                     }))
                     .children(self.hint_strip(cx))
+                    .children(self.command_list(id, cx))
                     .children(self.translate_panel(cx))
                     .children((!self.staged.is_empty()).then(|| self.staged_view(cx)))
                     .children(self.emoji_open.then(|| self.emoji_view(cx)))
                     .children(self.unsent_voice_strip(id, cx))
-                    .child(match &self.voice {
-                        Some(rec) => self.recording_bar(rec, cx),
-                        None => self.compose_bar(cx),
+                    .child(match (&self.voice, self.start_bar(id, cx)) {
+                        (Some(rec), _) => self.recording_bar(rec, cx),
+                        (None, Some(start)) => start,
+                        (None, None) => self.compose_bar(cx),
                     })
+                    .children(self.reply_keyboard(id, cx))
+                    .children(self.bot_toast())
             }
         };
 
@@ -2692,11 +2710,12 @@ impl Cielgram {
             let menu = self.chat_menu_view(chat, pos, shown, cx);
             if open { menu } else { motion::shield(menu) }
         });
+        let bot_dialog = self.bot_dialog(cx);
         let forward = self.motion.forward.sample("forward", self.forwarding, theme::BOX, window, cx).map(|((from, id), shown, open)| {
             let view = self.forward_view(from, id, shown, cx);
             if open { view } else { motion::shield(view) }
         });
-        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(confirm).children(filters)
+        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(confirm).children(filters).children(bot_dialog)
     }
 
     /// Шапка открытого чата: капсула с собеседником и капсула с кнопками.
@@ -2807,6 +2826,8 @@ impl Cielgram {
                         }),
                     ))
                     .children(self.translate_button(cx))
+                    .children(self.command_button(cx))
+                    .children(self.keyboard_button(cx))
                     .child(mac::icon_button("emoji-toggle", IconName::Sticker).on_click(cx.listener(|this, _, _, cx| {
                         this.emoji_open = !this.emoji_open;
                         cx.notify();
@@ -2865,7 +2886,7 @@ fn rich_text(m: &Msg, weak: &WeakEntity<Cielgram>) -> (AnyElement, Option<TextLa
             into.underline = Some(UnderlineStyle { thickness: px(1.), color: Some(ink), wavy: false })
         }
         // На тёмном и на светлом пузыре нужен свой оттенок синего.
-        SpanKind::Mention(_) | SpanKind::Hashtag => {
+        SpanKind::Mention(_) | SpanKind::Hashtag | SpanKind::BotCommand => {
             into.color = Some(c(theme::link(m.outgoing)))
         }
     };
@@ -2892,7 +2913,7 @@ fn rich_text(m: &Msg, weak: &WeakEntity<Cielgram>) -> (AnyElement, Option<TextLa
     }
     let hits: Vec<(Range<usize>, SpanKind)> = spans
         .iter()
-        .filter(|sp| matches!(sp.kind, SpanKind::Link(_) | SpanKind::Mention(_) | SpanKind::Hashtag))
+        .filter(|sp| matches!(sp.kind, SpanKind::Link(_) | SpanKind::Mention(_) | SpanKind::Hashtag | SpanKind::BotCommand))
         .map(|sp| (sp.range.clone(), sp.kind.clone()))
         .collect();
     let styled = StyledText::new(m.text.clone()).with_highlights(highlights);
@@ -2908,7 +2929,15 @@ fn rich_text(m: &Msg, weak: &WeakEntity<Cielgram>) -> (AnyElement, Option<TextLa
             let Some((range, kind)) = hits.get(ix) else { return };
             match kind {
                 // Открываем только обычные веб-ссылки.
-                SpanKind::Link(u) if u.starts_with("http://") || u.starts_with("https://") => cx.open_url(u),
+                SpanKind::Link(u) if u.starts_with("http://") || u.starts_with("https://") => {
+                    if !weak.update(cx, |this, cx| this.open_bot_link(u, window, cx)).unwrap_or(false) {
+                        cx.open_url(u);
+                    }
+                }
+                SpanKind::BotCommand => {
+                    let line = text.get(range.clone()).unwrap_or_default().to_string();
+                    weak.update(cx, |this, cx| this.tap_command(line, window, cx)).ok();
+                }
                 SpanKind::Mention(who) => {
                     weak.update(cx, |this, cx| this.open_mention(who, window, cx)).ok();
                 }
@@ -3182,6 +3211,7 @@ fn bubble(
     card: Option<AnyElement>,
     weak: &WeakEntity<Cielgram>,
     text: Option<AnyElement>,
+    under: Option<AnyElement>,
 ) -> Div {
     if let Some(text) = &m.service {
         return div().w_full().py_2().flex().justify_center().child(
@@ -3288,8 +3318,13 @@ fn bubble(
         .map(|d| if m.outgoing { d.rounded_br(px(TAIL)) } else { d.rounded_bl(px(TAIL)) })
         .text_color(c(fg))
         .when(picked, |d| d.border_2().border_color(c(0x8e8f92)));
+    // Кнопки бота лежат под пузырём и тянутся по его ширине.
+    let stack = |bubble: Div, under: Option<AnyElement>| match under {
+        Some(under) => div().flex().flex_col().max_w(px(520.)).min_w(px(340.)).child(bubble).child(under),
+        None => bubble,
+    };
     let Some(visual) = visual else {
-        return row.child(
+        return row.child(stack(
             shell
                 .max_w(px(520.))
                 .px_3()
@@ -3303,7 +3338,8 @@ fn bubble(
                 .children(card)
                 .children(reactions)
                 .children(stamp),
-        );
+            under,
+        ));
     };
 
     let head = quote.is_some() || forwarded.is_some();
@@ -3316,7 +3352,7 @@ fn bubble(
     };
     // Рамка выделения не должна съедать ширину снимка.
     let width = visual.width + if picked { 4. } else { 0. };
-    row.child(
+    row.child(stack(
         shell
             .w(px(width))
             .flex_none()
@@ -3324,7 +3360,8 @@ fn bubble(
             .children(head.then(|| div().px_3().pt(px(6.)).pb(px(4.)).children(quote).children(forwarded)))
             .child(div().relative().child((visual.draw)(corners)).children(pill))
             .children((!footless).then(|| div().px_3().py(px(6.)).children(history).children(text).children(card).children(reactions).children(stamp))),
-    )
+        under,
+    ))
 }
 
 /// Скругление «хвостика».
