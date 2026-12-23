@@ -70,22 +70,33 @@ struct FocusTrail<F> {
     open: bool,
     before: Option<F>,
     inside: Option<F>,
+    /// Фокус сняли сами, когда окно открылось.
+    took: bool,
 }
 
 impl<F> Default for FocusTrail<F> {
     fn default() -> Self {
-        Self { open: false, before: None, inside: None }
+        Self { open: false, before: None, inside: None, took: false }
     }
 }
 
 impl<F: Clone + PartialEq> FocusTrail<F> {
+    /// Окно только что открылось, а фокус остался там, где был, под ним: его пора снять,
+    /// иначе набранное уходит в поле за окном.
+    fn take(&mut self, open: bool, now: &Option<F>) -> bool {
+        let take = open && !self.open && now.is_some() && *now == self.before;
+        self.took |= take;
+        take
+    }
+
     /// `Some(куда)` — окно только что закрыли, а фокус остался в нём: вернуть его туда (`None` — снять).
     fn step(&mut self, open: bool, now: Option<F>) -> Option<Option<F>> {
         if open {
             self.open = true;
             self.inside = now;
         } else if std::mem::take(&mut self.open) {
-            let stuck = now.is_some() && now == self.inside && now != self.before;
+            let took = std::mem::take(&mut self.took);
+            let stuck = if now.is_none() { took } else { now == self.inside && now != self.before };
             return stuck.then(|| self.before.clone());
         } else {
             self.before = now;
@@ -100,6 +111,9 @@ pub(super) struct Borrowed(FocusTrail<FocusHandle>);
 
 impl Borrowed {
     pub(super) fn step(&mut self, open: bool, window: &mut Window, cx: &mut App) {
+        if self.0.take(open, &window.focused(cx)) {
+            window.blur(cx);
+        }
         give_back(&mut self.0, open, window, cx);
     }
 }
@@ -437,6 +451,46 @@ mod tests {
             }
         }
         assert!(seen > 10);
+    }
+
+    #[test]
+    fn a_window_takes_the_keys_from_under_it_and_returns_them() {
+        let mut t = FocusTrail::default();
+        assert_eq!(t.step(false, Some(1)), None);
+        assert!(t.take(true, &Some(1)));
+        assert_eq!(t.step(true, None), None);
+        assert!(!t.take(true, &None));
+        assert_eq!(t.step(false, None), Some(Some(1)));
+        // Окно со своим полем ввода: фокус уже там, снимать нечего.
+        assert_eq!(t.step(false, Some(1)), None);
+        assert!(!t.take(true, &Some(2)));
+        assert_eq!(t.step(true, Some(2)), None);
+        assert_eq!(t.step(false, Some(2)), Some(Some(1)));
+    }
+
+    /// Окно поверх переписки должно числиться в `covered`, иначе Enter за ним отправит набранное.
+    #[test]
+    fn every_window_over_the_chat_keeps_enter_to_itself() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui.rs");
+        let text = std::fs::read_to_string(path).unwrap();
+        let (before, after) = text.split_once("self.covered = ").expect("covered");
+        let covered = after.split(';').next().unwrap();
+        let taken = after.split("let taken = ").nth(1).unwrap().split(';').next().unwrap();
+        let root = after.split("div().size_full()").nth(1).unwrap().lines().next().unwrap();
+        let mut seen = 0;
+        for part in root.split(".children(").skip(1) {
+            let name = part.split(')').next().unwrap();
+            // Меню переписку не закрывают.
+            if ["menu", "chat_menu", "story_menu"].contains(&name) {
+                continue;
+            }
+            let word = |line: &str| line.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == name);
+            // Экспорт свёрнутым переписку не закрывает, поэтому спрашивают само окно.
+            assert!(word(covered) || word(taken), "окно `{name}` не числится в covered");
+            assert!(before.contains(name));
+            seen += 1;
+        }
+        assert!(seen > 12);
     }
 
     /// Всё, что закрывается с анимацией, проходит через `layer`.

@@ -3049,6 +3049,7 @@ impl Cielgram {
         // Меню и свёрнутый экспорт переписку не закрывают.
         self.covered = forward.is_some()
             || new_chat.is_some()
+            || new_story.is_some()
             || confirm.is_some()
             || manage_confirm.is_some()
             || account_confirm.is_some()
