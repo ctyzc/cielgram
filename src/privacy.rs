@@ -53,6 +53,7 @@ pub fn message(hide: bool, m: &mut Msg) {
         return;
     }
     m.sender.clear();
+    m.markup = None;
     if m.forwarded.is_some() {
         m.forwarded = Some(String::new());
     }
