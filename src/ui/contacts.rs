@@ -30,19 +30,22 @@ impl Cielgram {
             _ if people.is_empty() => Some(tr("Никого не нашлось", "Nobody found").to_string()),
             _ => None,
         };
-        let rows: Vec<AnyElement> = people
-            .into_iter()
-            .map(|p| {
+        // Строятся только видимые строки: контактов бывают тысячи.
+        let count = people.len();
+        let list = uniform_list("contacts", count, cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+            people[range]
+                .iter()
+                .cloned()
+                .map(|p| {
                 let id = p.id;
                 let name = privacy::person(hide, id, &p.name);
-                let picture = self.avatars.get(&id).filter(|_| !hide).cloned();
-                let active = self.selected == Some(id);
-                div()
+                let picture = this.avatars.get(&id).filter(|_| !hide).cloned();
+                let active = this.selected == Some(id);
+                let row = div()
                     .id(("contact", id as usize))
                     .flex()
                     .items_center()
                     .gap_3()
-                    .mx_2()
                     .px_2()
                     .py_1()
                     .rounded(px(theme::R_BOX))
@@ -58,10 +61,16 @@ impl Cielgram {
                         }
                     }))
                     .child(mac::avatar(id, &name, picture, 36.))
-                    .child(div().flex_1().min_w_0().truncate().child(name))
-                    .into_any_element()
-            })
-            .collect();
+                    .child(div().flex_1().min_w_0().truncate().child(name));
+                // Отступ по бокам у обёртки: у строк списка внешние поля не работают.
+                div().w_full().px_2().child(row).into_any_element()
+                })
+                .collect::<Vec<AnyElement>>()
+        }))
+        .flex_1()
+        .min_h_0()
+        .pt_1()
+        .pb(px(70.));
         let search = div()
             .mx_3()
             .mb_1()
@@ -86,7 +95,7 @@ impl Cielgram {
             .child({
                 // Список проявляется, когда контакты пришли.
                 let loaded = usize::from(all.is_some());
-                let list = div().id("contacts").flex_1().min_h_0().pt_1().pb(px(70.)).overflow_y_scroll().children(note.map(|n| mac::note(&n))).children(rows);
+                let list = div().flex_1().min_h_0().flex().flex_col().children(note.map(|n| mac::note(&n))).child(list);
                 motion::enter(list, ("contacts-list", loaded), theme::FADE, |el, t| el.opacity(t))
             })
     }

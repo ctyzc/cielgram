@@ -235,13 +235,24 @@ impl Reorder {
     }
 }
 
+/// Сколько строк за краями окна рисовать про запас.
+const SPARE: usize = 4;
+
+/// Какие из `len` строк высотой `row` видно, если прокручено на `scrolled` при окне высотой `view`.
+pub(super) fn visible(scrolled: f32, view: f32, row: f32, len: usize) -> std::ops::Range<usize> {
+    let row = row.max(1.0);
+    let page = (view / row).ceil() as usize + 1;
+    // Список мог укоротиться, а прокрутка ещё старая: показываем конец.
+    let first = ((scrolled.max(0.0) / row) as usize).min(len.saturating_sub(page));
+    first.saturating_sub(SPARE)..(first + page + SPARE).min(len)
+}
+
 /// Строки списка одной высоты на своих местах, с переездом. Поднимающиеся рисуются поверх.
-pub(super) fn moving_list(rows: Vec<(f32, AnyElement)>, height_rems: f32, backdrop: u32) -> Div {
-    let count = rows.len();
+/// Даются только видимые из `count` строк: (место, смещение, строка).
+pub(super) fn moving_list(rows: Vec<(usize, f32, AnyElement)>, count: usize, height_rems: f32, backdrop: u32) -> Div {
     let mut placed: Vec<(f32, Div)> = rows
         .into_iter()
-        .enumerate()
-        .map(|(i, (offset, row))| {
+        .map(|(i, offset, row)| {
             let at = div()
                 .absolute()
                 .left_0()
@@ -379,7 +390,7 @@ pub(super) fn list_key(folder: usize, search: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     // Не `super::*`: вместе с ним приедет макрос `test` из gpui.
-    use super::{FocusTrail, MAX_TRAVEL, Reorder, SHIELD_PRIORITY, spring, wheel_step};
+    use super::{FocusTrail, MAX_TRAVEL, Reorder, SHIELD_PRIORITY, spring, visible, wheel_step};
     use std::time::{Duration, Instant};
 
     /// Закрывающееся окно не должно принимать щелчки: щит выше всех окон (кроме замера `bench`).
@@ -477,6 +488,15 @@ mod tests {
         let peak = (0..=100).map(|i| spring(i as f32 / 100.0)).fold(0.0f32, f32::max);
         assert!(peak > 1.02 && peak < 1.1, "{peak}");
         assert!((spring(0.999) - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn only_the_rows_in_sight_are_built() {
+        assert_eq!(visible(0.0, 500.0, 50.0, 1000), 0..15);
+        assert_eq!(visible(5000.0, 500.0, 50.0, 1000), 96..115);
+        assert_eq!(visible(0.0, 500.0, 50.0, 3), 0..3);
+        // Прокрутка осталась от длинного списка.
+        assert_eq!(visible(40_000.0, 500.0, 50.0, 20), 5..20);
     }
 
     #[test]

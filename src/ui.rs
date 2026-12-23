@@ -3,6 +3,7 @@
 mod account;
 mod album;
 mod bench;
+pub use bench::launched;
 mod bots;
 mod cleanup;
 mod compose;
@@ -19,6 +20,7 @@ mod mac;
 mod me;
 mod manage;
 mod motion;
+mod perf;
 mod photo_viewer;
 mod poll;
 mod rows;
@@ -380,6 +382,7 @@ impl Cielgram {
         .detach();
         sticker_timer(cx);
         bench::start(window, cx);
+        perf::start(window, cx);
         extras::tick(cx);
 
         let mut this = Self {
@@ -606,7 +609,7 @@ impl Cielgram {
             Event::MediaReady { chat, id, path } => {
                 self.media.borrow_mut().previews.insert((chat, id), path);
                 if self.selected == Some(chat) {
-                    self.refresh_list(false, false, cx);
+                    self.remeasure_message(id, cx);
                 }
             }
             Event::EmojiReady { id, path } => {
@@ -647,7 +650,7 @@ impl Cielgram {
                     }
                 }
                 if self.selected == Some(chat) {
-                    self.refresh_list(false, false, cx);
+                    self.remeasure_message(id, cx);
                 }
             }
             Event::Downloaded { chat, id, path } => {
@@ -1044,7 +1047,9 @@ impl Cielgram {
                 self.apply_read(chat);
                 self.remember(chat);
                 if self.selected == Some(chat) {
-                    self.show_fresh(cx);
+                    if !self.append_shown(chat, cx) {
+                        self.show_fresh(cx);
+                    }
                     self.scroller.update(cx, |s, cx| s.scroll_to_end(cx));
                 }
             }
@@ -1270,6 +1275,41 @@ impl Cielgram {
             }
         }
         list
+    }
+
+    /// У одного сообщения изменилось вложение: перемеряется только его строка (и его альбом),
+    /// сама переписка не копируется.
+    fn remeasure_message(&mut self, id: i32, cx: &mut Context<Self>) {
+        let rows = {
+            let shown = self.shown.borrow();
+            let Some(at) = shown.iter().rposition(|m| m.id == id) else { return };
+            album::group_of(&shown, at).unwrap_or(at..at + 1)
+        };
+        self.scroller.update(cx, |s, cx| {
+            s.remeasure_items(rows, cx);
+        });
+        cx.notify();
+    }
+
+    /// Частый случай: в конец добавилось ровно одно сообщение. `false` — изменилось что-то ещё.
+    fn append_shown(&mut self, chat: i64, cx: &mut Context<Self>) -> bool {
+        if !self.ghosts.is_empty() {
+            return false;
+        }
+        let Some([.., before, new]) = self.msgs.get(&chat).map(Vec::as_slice) else { return false };
+        let mut shown = self.shown.borrow_mut();
+        if shown.len() + 1 != self.msgs[&chat].len() || shown.last() != Some(before) {
+            return false;
+        }
+        let at = shown.len();
+        shown.push(new.clone());
+        drop(shown);
+        self.scroller.update(cx, |s, cx| {
+            s.append(1, cx);
+            // Новый снимок альбома переносит его строку вниз: прежняя должна опустеть.
+            s.remeasure_items(at.saturating_sub(10)..at + 1, cx);
+        });
+        true
     }
 
     /// `count_changed`: число строк поменялось, иначе строки только перемеряются.
@@ -1512,35 +1552,44 @@ impl Cielgram {
             .filter(|ch| q.is_empty() || ch.name.to_lowercase().contains(&q))
             .map(|ch| (ch.id, privacy::chat_name(privacy::on(), ch)))
             .collect();
-        let rows: Vec<AnyElement> = found
-            .into_iter()
-            .map(|(to, name)| {
-                let picture = self.avatars.get(&to).filter(|_| !privacy::on()).cloned();
-                mac::row()
-                    .id(("fwd", to as usize))
-                    .justify_start()
-                    .gap_3()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        // Второй щелчок по гаснущему окну: список чатов уже переставлен, и
-                        // сообщение ушло бы ещё кому-то.
-                        if this.forwarding.take().is_none() {
-                            return;
-                        }
-                        let many = std::mem::take(&mut this.selection.borrow_mut().forward);
-                        if many.is_empty() {
-                            let _ = this.tg.cmds.send(Cmd::Forward { from, to, id });
-                        } else {
-                            this.end_selection(cx);
-                            let _ = this.tg.cmds.send(Cmd::ForwardMany { from, to, ids: many });
-                        }
-                        this.open_chat(to, window, cx);
-                    }))
-                    .child(mac::avatar(to, &name, picture, 34.))
-                    .child(div().flex_1().min_w_0().truncate().child(name))
-                    .into_any_element()
-            })
-            .collect();
+        // При тысяче чатов строятся только видимые строки.
+        let count = found.len();
+        let rows = uniform_list("forward-list", count, cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+            range
+                .map(|ix| {
+                    let (to, name) = found[ix].clone();
+                    let picture = this.avatars.get(&to).filter(|_| !privacy::on()).cloned();
+                    mac::row()
+                        .id(("fwd", to as usize))
+                        // Строки одной высоты: строятся только видимые.
+                        .relative()
+                        .h(px(FORWARD_ROW))
+                        .children((ix > 0).then(|| div().absolute().top_0().left_3().right_3().h(px(1.)).bg(c(theme::BORDER))))
+                        .justify_start()
+                        .gap_3()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            // Второй щелчок по гаснущему окну: список чатов уже переставлен, и
+                            // сообщение ушло бы ещё кому-то.
+                            if this.forwarding.take().is_none() {
+                                return;
+                            }
+                            let many = std::mem::take(&mut this.selection.borrow_mut().forward);
+                            if many.is_empty() {
+                                let _ = this.tg.cmds.send(Cmd::Forward { from, to, id });
+                            } else {
+                                this.end_selection(cx);
+                                let _ = this.tg.cmds.send(Cmd::ForwardMany { from, to, ids: many });
+                            }
+                            this.open_chat(to, window, cx);
+                        }))
+                        .child(mac::avatar(to, &name, picture, 34.))
+                        .child(div().flex_1().min_w_0().truncate().child(name))
+                        .into_any_element()
+                })
+                .collect::<Vec<AnyElement>>()
+        }))
+        .h(px((count as f32 * FORWARD_ROW).min(360.)));
         let card = mac::sheet(400.)
             .child(mac::sheet_header(
                 tr("Переслать", "Forward"),
@@ -1550,7 +1599,7 @@ impl Cielgram {
                 })),
             ))
             .child(mac::field(&self.forward_search))
-            .child(div().id("forward-list").h(px(360.)).overflow_y_scroll().child(mac::card(rows)));
+            .child(div().h(px(360.)).child(mac::card(Vec::new()).child(rows)));
         deferred(
             mac::overlay_at(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(card), shown)
                 .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, _, cx| {
@@ -2465,7 +2514,7 @@ impl Cielgram {
     fn main_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.stories_fetch();
         let q = self.search.read(cx).value().to_lowercase();
-        let chats: Vec<Chat> = self
+        let listed: Vec<&Chat> = self
             .chats
             .iter()
             .filter(|ch| {
@@ -2479,29 +2528,44 @@ impl Cielgram {
                     }
             })
             .filter(|ch| q.is_empty() || ch.name.to_lowercase().contains(&q))
-            .map(|ch| {
-                let mut ch = privacy::chat(privacy::on(), ch);
-                if !privacy::on() && self.filters.list.borrow().matches(ch.id, &ch.last_text) {
-                    ch.last_text = tr("Скрыто фильтром", "Hidden by a filter").into();
-                }
-                ch
-            })
             .collect();
         // Чаты, поменявшиеся местами, переезжают; другая папка или поиск — просто другой список.
-        let ids: Vec<i64> = chats.iter().map(|ch| ch.id).collect();
+        let ids: Vec<i64> = listed.iter().map(|ch| ch.id).collect();
         let time = if cx.reduce_motion() { std::time::Duration::ZERO } else { theme::WRAP };
         let offsets = self.motion.chats.offsets(motion::list_key(self.folder, &q), &ids, std::time::Instant::now(), time);
         if offsets.iter().any(|o| *o != 0.0) {
             window.request_animation_frame();
         }
-        let rows: Vec<(f32, AnyElement)> =
-            offsets.into_iter().zip(chats.iter().map(|ch| self.chat_row(ch, cx).into_any_element())).collect();
+        // Строим только строки, попавшие в окно: при тысяче чатов иначе каждый кадр строилась бы вся тысяча.
+        let count = listed.len();
+        let row_height = f32::from(window.rem_size()) * 4.75;
+        let above = if self.stories.row_shown { stories::ROW } else { 0. };
+        let view = f32::from(self.stories.scroll.bounds().size.height);
+        let view = if view > 0. { view } else { f32::from(window.viewport_size().height) };
+        let near = motion::visible(-f32::from(self.stories.scroll.offset().y) - above, view, row_height, count);
+        let seen: Vec<(usize, f32, Chat)> = listed
+            .iter()
+            .enumerate()
+            .zip(offsets)
+            // Переезжающую строку рисуем и там, где она сейчас, а не только на новом месте.
+            .filter(|((i, _), offset)| near.contains(i) || (*offset != 0. && near.contains(&((*i as f32 + offset).max(0.) as usize))))
+            .map(|((i, ch), offset)| {
+                let mut ch = privacy::chat(privacy::on(), ch);
+                if !privacy::on() && self.filters.list.borrow().matches(ch.id, &ch.last_text) {
+                    ch.last_text = tr("Скрыто фильтром", "Hidden by a filter").into();
+                }
+                (i, offset, ch)
+            })
+            .collect();
+        let rows: Vec<(usize, f32, AnyElement)> =
+            seen.iter().map(|(i, offset, ch)| (*i, *offset, self.chat_row(ch, cx).into_any_element())).collect();
 
         let archived = self.chats.iter().any(|c| c.archived);
         let in_settings = self.settings_open;
         // Ряд историй только над всеми чатами: не в папке и не в поиске.
         let plain_list = !in_settings && !self.contacts_open && (self.folder == 0 || self.folder == ARCHIVE) && q.is_empty();
         let story_row = if plain_list { self.story_row(cx) } else { None };
+        self.stories.row_shown = story_row.is_some();
         let story_stack = if story_row.is_some() { self.story_stack(cx) } else { None };
         let header = div()
             .h(px(48.))
@@ -2634,7 +2698,7 @@ impl Cielgram {
                         .children(tabs)
                         .children(archive)
                         // Отступ внизу, чтобы последний чат не прятался под панелью.
-                        .child(div().id("chats").flex_1().min_h_0().pt_1().pb(px(70.)).overflow_y_scroll().track_scroll(&self.stories.scroll).children(story_row).child(motion::moving_list(rows, 4.75, theme::PANEL)))
+                        .child(div().id("chats").flex_1().min_h_0().pt_1().pb(px(70.)).overflow_y_scroll().track_scroll(&self.stories.scroll).children(story_row).child(motion::moving_list(rows, count, 4.75, theme::PANEL)))
                 }
             });
         let sidebar = sidebar
@@ -3636,13 +3700,16 @@ fn bubble(
     ))
 }
 
+/// Высота строки в окне пересылки.
+const FORWARD_ROW: f32 = 51.;
+
 /// Скругление «хвостика».
 const TAIL: f32 = 6.;
 
 impl Render for Cielgram {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         privacy::apply_capture();
-        bench::frame_start();
+        bench::frame_start(self.chats.len());
         let photo = self.photo_overlay(window, cx);
         let story = self.story_overlay(window, cx);
         let body = match self.phase.clone() {

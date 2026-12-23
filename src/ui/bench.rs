@@ -5,8 +5,8 @@
 use std::{
     path::PathBuf,
     sync::{
-        Mutex,
-        atomic::{AtomicU32, Ordering},
+        Mutex, OnceLock,
+        atomic::{AtomicU32, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -19,13 +19,43 @@ use crate::model::{Event, MediaKind, Msg, Reaction};
 static RENDERS: AtomicU32 = AtomicU32::new(0);
 static STARTED: Mutex<Option<Instant>> = Mutex::new(None);
 static FRAMES: Mutex<Option<Vec<f32>>> = Mutex::new(None);
+static LAUNCHED: OnceLock<Instant> = OnceLock::new();
+/// Когда нарисован последний кадр и когда — первый с полным списком чатов (мс от запуска).
+static DRAWN: Mutex<Option<Instant>> = Mutex::new(None);
+static FIRST_FULL: Mutex<Option<f32>> = Mutex::new(None);
+static CHATS: AtomicUsize = AtomicUsize::new(0);
+
+pub fn launched() {
+    let _ = LAUNCHED.set(Instant::now());
+}
+
+pub(super) fn first_full() -> Option<f32> {
+    FIRST_FULL.lock().ok().and_then(|f| *f)
+}
+
+pub(super) fn drawn_since(at: Instant) -> bool {
+    DRAWN.lock().ok().and_then(|d| *d).is_some_and(|d| d > at)
+}
+
+/// Начинает копить времена кадров.
+pub(super) fn record() {
+    if let Ok(mut f) = FRAMES.lock() {
+        *f = Some(Vec::new());
+    }
+}
+
+pub(super) fn recorded(name: &str) -> String {
+    let mut frames = FRAMES.lock().ok().and_then(|mut f| f.take()).unwrap_or_default();
+    summary(&format!("{name}, frame work"), &mut frames)
+}
 
 fn target() -> Option<PathBuf> {
     std::env::var_os("CIEL_DEMO").and_then(|_| std::env::var_os("CIEL_MOTION_BENCH")).map(PathBuf::from)
 }
 
 /// Начало построения кадра.
-pub(super) fn frame_start() {
+pub(super) fn frame_start(chats: usize) {
+    CHATS.store(chats, Ordering::Relaxed);
     RENDERS.fetch_add(1, Ordering::Relaxed);
     if let Ok(mut s) = STARTED.lock() {
         *s = Some(Instant::now());
@@ -34,11 +64,22 @@ pub(super) fn frame_start() {
 
 /// Последний элемент окна: к его отрисовке кадр собран, размещён и нарисован.
 pub(super) fn frame_end() -> Option<AnyElement> {
-    target()?;
+    if target().is_none() && std::env::var_os("CIEL_DEMO_PERF").is_none() {
+        return None;
+    }
     Some(
         deferred(canvas(
             |_, _, _| {},
             |_, _, _, _| {
+                if let Ok(mut d) = DRAWN.lock() {
+                    *d = Some(Instant::now());
+                }
+                if CHATS.load(Ordering::Relaxed) >= 1000
+                    && let Ok(mut f) = FIRST_FULL.lock()
+                    && f.is_none()
+                {
+                    *f = LAUNCHED.get().map(|at| at.elapsed().as_secs_f32() * 1000.);
+                }
                 let Some(at) = STARTED.lock().ok().and_then(|mut s| s.take()) else { return };
                 if let Ok(mut f) = FRAMES.lock()
                     && let Some(f) = f.as_mut()
@@ -69,14 +110,14 @@ fn drive(view: WeakEntity<Cielgram>, gaps: std::rc::Rc<std::cell::RefCell<(Optio
     });
 }
 
-fn summary(name: &str, v: &mut [f32]) -> String {
+pub(super) fn summary(name: &str, v: &mut [f32]) -> String {
     v.sort_by(f32::total_cmp);
     let at = |p: f32| v.get(((v.len().saturating_sub(1)) as f32 * p) as usize).copied().unwrap_or(0.0);
     let mean = v.iter().sum::<f32>() / v.len().max(1) as f32;
     format!("{name}: n={} mean={mean:.2} median={:.2} p95={:.2} p99={:.2} max={:.2} ms\n", v.len(), at(0.5), at(0.95), at(0.99), at(1.0))
 }
 
-fn wheel(window: &mut Window, cx: &mut App, x: f32, y: f32, lines: f32) {
+pub(super) fn wheel(window: &mut Window, cx: &mut App, x: f32, y: f32, lines: f32) {
     window.dispatch_event(
         PlatformInput::Scroll(ScrollEvent {
             position: point(px(x), px(y)),

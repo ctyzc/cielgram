@@ -21,6 +21,7 @@ mod emoji;
 mod export;
 mod forum;
 mod groups;
+mod heavy;
 mod manage;
 mod migrated;
 mod polls;
@@ -1949,7 +1950,7 @@ pub fn demo() -> Handle {
             }
             let mut bot_sent = 0;
             // CIEL_DEMO_STORIES=1: придуманные истории и список подлиннее.
-            let with_stories = std::env::var_os("CIEL_DEMO_STORIES").is_some();
+            let with_stories = std::env::var_os("CIEL_DEMO_STORIES").is_some() || heavy::on();
             if with_stories {
                 chats.extend(stories_demo::chats());
             }
@@ -1957,6 +1958,9 @@ pub fn demo() -> Handle {
             if std::env::var_os("CIEL_DEMO_CHANNEL").is_some() {
                 let news = Chat { id: 90, name: "Новости ciel".into(), last_text: "Вышла новая версия".into(), last_date: now - 60, unread: 0, kind: ChatKind::Channel, read_outbox: 20, pinned: false, muted: false, archived: false, unread_mark: false, top: 0, forum: false, username: String::new() };
                 chats.insert(1, news);
+            }
+            if heavy::on() {
+                heavy::add_chats(&mut chats);
             }
             let _ = ev_tx.send(Event::Phase(Phase::Ready { me: "demo".into() })).await;
             let mut demo_groups = groups::Demo::new(&chats);
@@ -1971,6 +1975,9 @@ pub fn demo() -> Handle {
                 Folder { id: 2, title: "Группы".into(), groups: true, ..Default::default() },
             ];
             let _ = ev_tx.send(Event::Folders(folders)).await;
+            if heavy::on() {
+                heavy::avatars(&ev_tx).await;
+            }
             // Сколько стикеров отправлено в демо: для номеров сообщений.
             let mut sent = 0;
             let mut forum_sent = 0;
@@ -2113,6 +2120,7 @@ pub fn demo() -> Handle {
                             .collect();
                         let _ = ev_tx.send(Event::History { chat, msgs, older: true }).await;
                     }
+                    Cmd::OpenChat(heavy::BIG) if heavy::on() => heavy::open(&ev_tx, &mut demo_polls).await,
                     Cmd::OpenChat(id) => {
                         // CIEL_DEMO_DELAY=мс: история приходит с задержкой, как по медленной сети.
                         if let Some(ms) = std::env::var("CIEL_DEMO_DELAY").ok().and_then(|v| v.parse().ok()) {

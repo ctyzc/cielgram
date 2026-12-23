@@ -70,6 +70,7 @@ pub fn apply_font(cx: &mut App) {
 }
 
 fn main() {
+    ui::launched();
     // Настройки нужны раньше сети: режим призрака должен действовать с первого запроса.
     settings::load(&data_dir());
     extras::load(&data_dir());

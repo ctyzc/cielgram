@@ -23,7 +23,7 @@ use crate::{
 };
 
 /// Высота ряда над списком.
-const ROW: f32 = 84.;
+pub(super) const ROW: f32 = 84.;
 /// Щелчок короче этого листает, дольше — только пауза.
 const TAP: Duration = Duration::from_millis(250);
 const REACTIONS: [&str; 6] = ["❤️", "🔥", "👍", "😂", "😮", "😢"];
@@ -90,6 +90,8 @@ pub(super) struct Stories {
     menu: Option<(i64, Point<Pixels>)>,
     /// Прокрутка списка чатов: по ней ряд сворачивается в шапку.
     pub scroll: ScrollHandle,
+    /// Стоит ли ряд историй над списком чатов (сдвигает строки вниз).
+    pub row_shown: bool,
     focus: FocusHandle,
     reply: Entity<InputState>,
     asked: bool,
@@ -117,6 +119,7 @@ impl Stories {
             viewer: None,
             menu: None,
             scroll: ScrollHandle::new(),
+            row_shown: false,
             focus: cx.focus_handle(),
             reply,
             asked: false,
