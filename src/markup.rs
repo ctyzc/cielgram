@@ -74,7 +74,20 @@ fn url_len(s: &str) -> usize {
 /// `[текст](адрес)` с начала строки: длина всей записи, текст и адрес.
 fn link_at(s: &str) -> Option<(usize, &str, &str)> {
     let rest = s.strip_prefix('[')?;
-    let mid = rest.find("](")?;
+    // Конец подписи — скобка, парная открывающей: иначе «[тест] и [ссылка](…)» стало бы одной ссылкой.
+    let mut depth = 0;
+    let (mid, _) = rest.char_indices().find(|&(_, c)| {
+        match c {
+            '[' => depth += 1,
+            ']' if depth == 0 => return true,
+            ']' => depth -= 1,
+            _ => {}
+        }
+        false
+    })?;
+    if !rest[mid..].starts_with("](") {
+        return None;
+    }
     let label = &rest[..mid];
     let tail = &rest[mid + 2..];
     let close = tail.find(')')?;
@@ -322,6 +335,15 @@ mod tests {
     fn got(source: &str) -> (String, Vec<(Range<usize>, SpanKind)>) {
         let (text, spans) = parse(source);
         (text, spans.into_iter().map(|s| (s.range, s.kind)).collect())
+    }
+
+    #[test]
+    fn brackets_before_a_link_stay_text() {
+        let (text, spans) = parse("[тест] и [ссылка](https://example.com)");
+        assert_eq!(text, "[тест] и ссылка");
+        assert_eq!(spans.len(), 1);
+        assert_eq!(&text[spans[0].range.clone()], "ссылка");
+        assert_eq!(parse("[a [b] c](https://example.com)").0, "a [b] c");
     }
 
     #[test]
