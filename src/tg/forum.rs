@@ -15,6 +15,9 @@ use crate::model::{Cmd, Event, Msg, Topic};
 /// Сколько сообщений темы берётся за раз.
 const PAGE: i32 = 40;
 
+/// Номер общей темы.
+const GENERAL: i32 = 1;
+
 /// Тема сообщения (0 — общая) и номер того, на что оно на самом деле отвечает.
 pub(super) fn place(raw: &tl::enums::Message) -> (i32, Option<i32>) {
     let (id, header) = match raw {
@@ -102,6 +105,18 @@ async fn topics(client: &Client, peer: PeerRef) -> anyhow::Result<Vec<Topic>> {
 
 /// `before_id == 0` — открыть тему, иначе подгрузить более старые.
 async fn history(client: &Client, tx: &Tx, peer: PeerRef, chat: i64, topic: i32, before_id: i32) -> anyhow::Result<()> {
+    // Ниже этого номера в общей теме остаётся только переписка старой группы.
+    if crate::migrated::is_old(before_id) && topic != GENERAL {
+        let _ = tx.send(Event::TopicHistory { chat, topic, msgs: Vec::new(), older: true }).await;
+        return Ok(());
+    }
+    if crate::migrated::is_old(before_id) {
+        let mut msgs = Vec::new();
+        super::older_part(client, tx, chat, peer, before_id, PAGE as usize, &mut msgs).await?;
+        msgs.reverse();
+        let _ = tx.send(Event::TopicHistory { chat, topic, msgs, older: true }).await;
+        return Ok(());
+    }
     let answer = client
         .invoke(&tl::functions::messages::GetReplies {
             peer: peer.into(),
@@ -135,6 +150,17 @@ async fn history(client: &Client, tx: &Tx, peer: PeerRef, chat: i64, topic: i32,
         }
     }
     let newest = msgs.last().map(|m| m.id);
+    // Общая тема продолжается перепиской группы, из которой получился форум.
+    if topic == GENERAL && msgs.len() < PAGE as usize {
+        let mut old = Vec::new();
+        match super::older_part(client, tx, chat, peer, 0, PAGE as usize - msgs.len(), &mut old).await {
+            Err(e) if msgs.is_empty() => return Err(e),
+            _ => {}
+        }
+        old.reverse();
+        old.append(&mut msgs);
+        msgs = old;
+    }
     let _ = tx.send(Event::TopicHistory { chat, topic, msgs, older: before_id != 0 }).await;
     if let (0, Some(max_id)) = (before_id, newest) {
         read(client, peer, topic, max_id).await?;
@@ -198,7 +224,12 @@ pub(super) async fn demo(cmd: &Cmd, tx: &Tx, sent: &mut i32) -> bool {
         }
         Cmd::OpenTopic { chat, topic } => {
             let (first, mark) = if *topic == 1 { (2, 0) } else { (*topic + 1, *topic) };
-            let msgs = (first..first + 12).map(|id| msg(id, mark, format!("Тема {topic}, сообщение {id}"))).collect();
+            let mut msgs: Vec<Msg> = (first..first + 12).map(|id| msg(id, mark, format!("Тема {topic}, сообщение {id}"))).collect();
+            if *topic == GENERAL && std::env::var_os("CIEL_DEMO_MIGRATED").is_some() {
+                // Даты — как у сообщений перед началом темы: демо считает дату из номера, а он тут отрицательный.
+                let old = (1..21).map(|i| Msg { id: crate::migrated::old_id(i), ..msg(i - 100, 0, format!("Из старой группы, сообщение {i}")) });
+                msgs.splice(0..0, old);
+            }
             let _ = tx.send(Event::TopicHistory { chat: *chat, topic: *topic, msgs, older: false }).await;
         }
         Cmd::TopicOlder { chat, topic, .. } => {

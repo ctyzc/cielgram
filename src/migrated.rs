@@ -23,6 +23,12 @@ pub fn real(id: i32) -> i32 {
     if is_old(id) { id.wrapping_sub(i32::MIN) } else { id }
 }
 
+/// Откуда читать выгрузку после сообщения `after`: идти ли по старой группе и с какого
+/// настоящего номера (0 — с начала этого чата).
+pub fn resume(after: i32, joined: bool) -> (bool, i32) {
+    if is_old(after) && joined { (true, real(after)) } else { (false, after.max(0)) }
+}
+
 /// Делит выбранные в ленте на старые (уже с настоящими номерами у Telegram) и новые:
 /// одинаковые номера из двух чатов не должны попасть в один запрос.
 pub fn split(ids: Vec<i32>) -> (Vec<i32>, Vec<i32>) {
@@ -107,6 +113,14 @@ mod tests {
             assert_eq!(real(old_id(id)), id);
             assert_eq!(real(id), id);
         }
+    }
+
+    #[test]
+    fn an_export_goes_on_from_the_right_chat() {
+        assert_eq!(resume(i32::MIN, true), (true, 0));
+        assert_eq!(resume(old_id(500), true), (true, 500));
+        assert_eq!(resume(3, true), (false, 3));
+        assert_eq!(resume(i32::MIN, false), (false, 0));
     }
 
     #[test]

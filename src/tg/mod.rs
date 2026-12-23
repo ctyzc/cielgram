@@ -1819,6 +1819,13 @@ async fn fill(client: &Client, tx: &Tx, chat: i64, peer: PeerRef, offset: i32, l
     Ok(())
 }
 
+/// Сообщения старой группы перед `before_id`, от новых к старым. У остальных чатов пусто.
+async fn older_part(client: &Client, tx: &Tx, chat: i64, peer: PeerRef, before_id: i32, limit: usize, msgs: &mut Vec<Msg>) -> anyhow::Result<()> {
+    let Some(old) = migrated::old(client, chat, peer).await? else { return Ok(()) };
+    let offset = if crate::migrated::is_old(before_id) { crate::migrated::real(before_id) } else { old.max_id.saturating_add(1) };
+    fill(client, tx, chat, migrated::peer_of(old)?, offset, limit, msgs).await
+}
+
 async fn history(
     client: &Client,
     tx: &Tx,
@@ -1836,15 +1843,8 @@ async fn history(
     }
     // Кончилась переписка супергруппы — дальше идёт та, из которой она получилась.
     if msgs.len() < PAGE {
-        let joined = async {
-            let Some(old) = migrated::old(client, chat, peer).await? else { return Ok(()) };
-            let offset = if in_old { crate::migrated::real(before_id) } else { old.max_id.saturating_add(1) };
-            let limit = PAGE - msgs.len();
-            fill(client, tx, chat, migrated::peer_of(old)?, offset, limit, &mut msgs).await
-        };
         // Если показать уже нечего, отказ надо видеть: пустой ответ значил бы «это всё».
-        if let Err(e) = joined.await {
-            let e: anyhow::Error = e;
+        if let Err(e) = older_part(client, tx, chat, peer, before_id, PAGE - msgs.len(), &mut msgs).await {
             if older && msgs.is_empty() {
                 return Err(e);
             }

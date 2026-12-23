@@ -11,10 +11,11 @@ use std::{
 use grammers_client::{Client, InvocationError, client::MessageIter, media::Media, tl};
 use grammers_session::types::{PeerKind, PeerRef};
 
-use super::{Tx, image_ext, to_msg};
+use super::{Tx, image_ext, migrated, to_msg};
 use crate::{
     export::{Options, Reply, Request, Skip, run::{self, Halt, Item, Job, Outcome, Source, Stop, index}},
     lang::tr,
+    migrated::Old,
     model::{Event, MediaInfo, MediaKind, Msg, fmt_date_with, local_offset_secs},
 };
 
@@ -130,6 +131,9 @@ struct Telegram {
     title: String,
     options: Options,
     iter: Option<MessageIter>,
+    /// Группа, из которой получилась эта супергруппа: её переписка идёт первой.
+    old: Option<Old>,
+    in_old: bool,
     checked: Instant,
     /// Вложения последней страницы.
     media: HashMap<i32, Media>,
@@ -213,6 +217,23 @@ fn item(m: &grammers_client::message::Message, title: &str, media_out: &mut Hash
     Item { msg, size, ext, skip }
 }
 
+impl Telegram {
+    fn open(&mut self, in_old: bool, offset: i32) -> Result<(), Halt> {
+        let peer = match self.old {
+            Some(old) if in_old => migrated::peer_of(old).map_err(|e| Halt::Network(e.to_string()))?,
+            _ => self.peer,
+        };
+        let mut iter = self.client.iter_messages(peer).reverse(true).offset_id(offset);
+        if let (0, Some(from)) = (offset, self.options.from) {
+            // Дата в запросе не включается: берём с секунды раньше.
+            iter = iter.offset_date((from - 1).clamp(0, i32::MAX.into()) as i32);
+        }
+        self.iter = Some(iter);
+        self.in_old = in_old;
+        Ok(())
+    }
+}
+
 impl Source for Telegram {
     async fn page(&mut self, after: i32) -> Result<Vec<Item>, Halt> {
         // Запрет могли включить, пока идёт выгрузка.
@@ -223,22 +244,23 @@ impl Source for Telegram {
             self.checked = Instant::now();
         }
         if self.iter.is_none() {
-            let mut iter = self.client.iter_messages(self.peer).reverse(true).offset_id(after);
-            if let (0, Some(from)) = (after, self.options.from) {
-                // Дата в запросе не включается: берём с секунды раньше.
-                iter = iter.offset_date((from - 1).clamp(0, i32::MAX.into()) as i32);
-            }
-            self.iter = Some(iter);
+            let (in_old, offset) = crate::migrated::resume(after, self.old.is_some());
+            self.open(in_old, offset)?;
         } else {
             tokio::time::sleep(Duration::from_millis(1100)).await;
         }
         self.media.clear();
         let mut out = Vec::new();
+        let last_old = self.old.map_or(0, |o| o.max_id);
         while out.len() < PAGE {
             let Some(iter) = self.iter.as_mut() else { break };
             match iter.next().await {
-                Ok(Some(m)) => out.push(item(&m, &self.title, &mut self.media)),
-                Ok(None) => break,
+                Ok(Some(m)) if !(self.in_old && m.id() > last_old) => out.push(item(&m, &self.title, &mut self.media)),
+                // Старая переписка кончилась — дальше супергруппа.
+                Ok(_) if self.in_old => self.open(false, 0)?,
+                Ok(_) => break,
+                // Старую группу прочитать нельзя (например, в ней не состояли).
+                Err(InvocationError::Rpc(r)) if self.in_old && matches!(r.code, 400 | 403) => self.open(false, 0)?,
                 Err(e) => {
                     // Начнём заново с того же места.
                     self.iter = None;
@@ -278,7 +300,8 @@ impl Source for Telegram {
                 Ok(None) => break,
                 Err(InvocationError::Rpc(r)) if r.name.starts_with("FILE_REFERENCE") => {
                     // Ссылка на файл устарела: перечитываем сообщение, следующая попытка возьмёт новую.
-                    let found = self.client.get_messages_by_id(self.peer, &[id]).await.map_err(halt)?;
+                    let (peer, real) = migrated::route(&self.client, self.options.chat, self.peer, id).await.map_err(|e| Halt::File(e.to_string()))?;
+                    let found = self.client.get_messages_by_id(peer, &[real]).await.map_err(halt)?;
                     if let Some(media) = found.into_iter().flatten().next().and_then(|m| m.media()) {
                         self.media.insert(id, media);
                     }
@@ -318,9 +341,32 @@ pub async fn run(client: &Client, tx: &Tx, refs: &HashMap<i64, PeerRef>, request
     let Some(stop) = claim() else {
         return failed(tx, chat, tr("Уже идёт другой экспорт", "Another export is already running"));
     };
+    // Старую группу берём, только если и в ней разрешено сохранять.
+    let old = match migrated::old(client, chat, peer).await {
+        Ok(old) => old,
+        Err(e) => {
+            release();
+            return failed(tx, chat, tf!("Не удалось проверить чат: {e}", "Could not check the chat: {e}"));
+        }
+    };
+    let old = match old {
+        Some(old) => match migrated::peer_of(old) {
+            Ok(peer) => match allowed(client, peer).await {
+                Ok(true) => Some(old),
+                Ok(false) => None,
+                Err(InvocationError::Rpc(r)) if matches!(r.code, 400 | 403) => None,
+                Err(e) => {
+                    release();
+                    return failed(tx, chat, tf!("Не удалось проверить чат: {e}", "Could not check the chat: {e}"));
+                }
+            },
+            Err(_) => None,
+        },
+        None => None,
+    };
     if let Some(job) = job_for(tx, chat, request) {
         let options = job.options();
-        let mut src = Telegram { client: client.clone(), peer, title: options.title.clone(), options, iter: None, checked: Instant::now(), media: HashMap::new() };
+        let mut src = Telegram { client: client.clone(), peer, title: options.title.clone(), options, iter: None, old, in_old: false, checked: Instant::now(), media: HashMap::new() };
         drive(&mut src, job, &stop, tx).await;
     }
     release();
@@ -419,7 +465,18 @@ impl Source for Demo {
             self.waited = true;
             return Err(Halt::Wait(Duration::from_secs(3)));
         }
-        Ok((after + 1..=DEMO_TOTAL).take(PAGE).map(|id| demo_item(id, &self.title)).collect())
+        let old = if std::env::var_os("CIEL_DEMO_MIGRATED").is_some() { 40 } else { 0 };
+        let (in_old, from) = crate::migrated::resume(after, old > 0);
+        let before = if in_old { from + 1..=old } else { 1..=0 };
+        let new = if in_old { 0 } else { from };
+        let before = before.map(|i| {
+            let mut item = demo_item(1, &self.title);
+            item.msg.id = crate::migrated::old_id(i);
+            item.msg.text = format!("Из старой группы, сообщение {i}");
+            item.msg.date -= i64::from(41 - i) * 2160;
+            item
+        });
+        Ok(before.chain((new + 1..=DEMO_TOTAL).map(|id| demo_item(id, &self.title))).take(PAGE).collect())
     }
 
     async fn fetch(&mut self, id: i32, to: &Path, on: &mut (dyn FnMut(u8) + Send)) -> Result<u64, Halt> {
