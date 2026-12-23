@@ -1021,6 +1021,7 @@ dependencies = [
  "grammers-mtsender",
  "grammers-session",
  "image",
+ "mime_guess",
  "opus-pure",
  "phonenumber",
  "qrcode",

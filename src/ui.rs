@@ -16,10 +16,12 @@ mod mac;
 mod motion;
 mod photo_viewer;
 mod poll;
+mod rows;
 mod profile;
 mod settings_view;
 mod shared;
 mod qr;
+mod schedule;
 mod sticker_tab;
 mod stories;
 mod ticks;
@@ -151,6 +153,9 @@ pub struct Cielgram {
     video: Option<video::Viewer>,
     video_focus: FocusHandle,
     photo_viewer: Option<photo_viewer::Viewer>,
+    rows: Rc<RefCell<rows::Rows>>,
+    /// Удалённые, которые ещё схлопываются в ленте.
+    ghosts: Vec<Msg>,
     photo_focus: FocusHandle,
     /// Щёлкнули по фото, которого ещё нет в кэше: откроем, когда скачается.
     photo_wanted: Option<(i64, i32)>,
@@ -205,6 +210,8 @@ pub struct Cielgram {
     motion: motion::State,
     polls: poll::Polls,
     stories: stories::Stories,
+    /// Отправка без звука и по расписанию, см. `ui/schedule.rs`.
+    schedule: schedule::State,
 }
 
 fn short(s: &str, n: usize) -> String {
@@ -324,7 +331,7 @@ impl Cielgram {
                     cx.notify();
                 } else if this.voice.is_some() {
                     this.cancel_voice(cx);
-                } else {
+                } else if !this.schedule_escape(cx) {
                     this.close_profile_on_esc(cx);
                 }
             }
@@ -377,6 +384,8 @@ impl Cielgram {
             video: None,
             video_focus: cx.focus_handle(),
             photo_viewer: None,
+            rows: Default::default(),
+            ghosts: Vec::new(),
             photo_focus: cx.focus_handle(),
             photo_wanted: None,
             video_wanted: None,
@@ -429,6 +438,7 @@ impl Cielgram {
             motion: Default::default(),
             polls: Default::default(),
             stories: stories::Stories::new(window, cx),
+            schedule: Default::default(),
         };
         for event in cached {
             this.on_event(event, window, cx);
@@ -541,6 +551,7 @@ impl Cielgram {
             }
             Event::Export(reply) => self.export_event(reply, cx),
             Event::Poll(reply) => self.poll_event(reply, cx),
+            Event::Scheduled(reply) => self.schedule_event(reply, window, cx),
             Event::Bot(reply) => self.bot_reply(reply, window, cx),
             Event::Translated { chat, id, result } => self.translated(chat, id, result, cx),
             Event::TextTranslated { ticket, result } => self.draft_translated(ticket, result, cx),
@@ -690,6 +701,13 @@ impl Cielgram {
                 if let Some(slot) =
                     self.msgs.get_mut(&m.chat_id).and_then(|l| l.iter_mut().find(|x| x.id == m.id))
                 {
+                    if slot.reactions != m.reactions && !cx.reduce_motion() {
+                        let fresh = m.reactions.iter()
+                            .filter(|r| !slot.reactions.iter().any(|o| o.emoji == r.emoji && o.count >= r.count))
+                            .map(|r| r.emoji.clone())
+                            .collect();
+                        self.rows.borrow_mut().change((m.chat_id, m.id), 1., fresh);
+                    }
                     slot.reactions = m.reactions;
                 }
                 self.remember(m.chat_id);
@@ -971,6 +989,9 @@ impl Cielgram {
                 }
                 let list = self.msgs.entry(chat).or_default();
                 if !self.detached.contains(&chat) && !list.iter().any(|x| x.id == m.id) {
+                    if self.selected == Some(chat) && !cx.reduce_motion() {
+                        self.rows.borrow_mut().appear((chat, m.id));
+                    }
                     list.push(m);
                 }
                 if read_now {
@@ -979,7 +1000,8 @@ impl Cielgram {
                 self.apply_read(chat);
                 self.remember(chat);
                 if self.selected == Some(chat) {
-                    self.refresh_list(true, true, cx);
+                    self.show_fresh(cx);
+                    self.scroller.update(cx, |s, cx| s.scroll_to_end(cx));
                 }
             }
             Event::Edited(m) => {
@@ -997,6 +1019,9 @@ impl Cielgram {
                         m.history.push(slot.text.clone());
                         self.kept.put(&m);
                     }
+                    if (slot.text != m.text || slot.media != m.media || slot.markup != m.markup) && !cx.reduce_motion() {
+                        self.rows.borrow_mut().change((chat, m.id), 0.35, Vec::new());
+                    }
                     *slot = m;
                 }
                 self.apply_read(chat);
@@ -1012,6 +1037,13 @@ impl Cielgram {
                     self.audio.forget(key);
                     self.sync_audio(cx);
                 }
+                // Что из удаляемого сейчас в ленте: ему ещё схлопываться.
+                let open = self.selected;
+                let gone: Vec<Msg> = open
+                    .filter(|_| !cx.reduce_motion())
+                    .and_then(|c| self.msgs.get(&c))
+                    .map(|l| l.iter().filter(|m| ids.contains(&m.id) && m.group.is_none()).cloned().collect())
+                    .unwrap_or_default();
                 for (cid, list) in self.msgs.iter_mut() {
                     // Без номера чата удаление относится к обычным чатам, не к каналам.
                     let applies = match chat {
@@ -1041,7 +1073,32 @@ impl Cielgram {
                 if self.picked.get().is_some_and(|p| ids.contains(&p)) {
                     self.picked.set(None);
                 }
-                self.refresh_list(false, true, cx);
+                for m in gone {
+                    let key = (m.chat_id, m.id);
+                    match self.msgs.get(&m.chat_id).and_then(|l| l.iter().find(|x| x.id == m.id)) {
+                        // Сохранённое остаётся с пометкой «удалено».
+                        Some(x) if x.deleted && !m.deleted => self.rows.borrow_mut().change(key, 0.5, Vec::new()),
+                        Some(_) => {}
+                        None => {
+                            if self.rows.borrow_mut().leave(key) {
+                                self.ghosts.push(m);
+                            }
+                        }
+                    }
+                }
+                self.show_fresh(cx);
+                if !self.ghosts.is_empty() {
+                    let done: Vec<(i64, i32)> = self.ghosts.iter().map(|m| (m.chat_id, m.id)).collect();
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(theme::WRAP).await;
+                        this.update(cx, |this, cx| {
+                            this.ghosts.retain(|m| !done.contains(&(m.chat_id, m.id)));
+                            this.show_fresh(cx);
+                        })
+                        .ok();
+                    })
+                    .detach();
+                }
             }
         }
         cx.notify();
@@ -1139,7 +1196,7 @@ impl Cielgram {
     /// Свежий ответ поверх показанного: меняются только разошедшиеся строки, поэтому
     /// место чтения остаётся на экране.
     fn show_fresh(&mut self, cx: &mut Context<Self>) {
-        let new = self.selected.and_then(|id| self.msgs.get(&id)).cloned().unwrap_or_default();
+        let new = self.listed();
         if *self.shown.borrow() == new {
             return;
         }
@@ -1159,9 +1216,21 @@ impl Cielgram {
         });
     }
 
+    /// Что показывает лента: сообщения открытого чата и ещё не схлопнувшиеся удалённые.
+    fn listed(&self) -> Vec<Msg> {
+        let Some(chat) = self.selected else { return Vec::new() };
+        let mut list = self.msgs.get(&chat).cloned().unwrap_or_default();
+        for g in self.ghosts.iter().filter(|g| g.chat_id == chat) {
+            if let Err(at) = list.binary_search_by_key(&g.id, |m| m.id) {
+                list.insert(at, g.clone());
+            }
+        }
+        list
+    }
+
     /// `count_changed`: число строк поменялось, иначе строки только перемеряются.
     fn refresh_list(&mut self, to_end: bool, count_changed: bool, cx: &mut Context<Self>) {
-        let list = self.selected.and_then(|id| self.msgs.get(&id)).cloned().unwrap_or_default();
+        let list = self.listed();
         let n = list.len();
         *self.shown.borrow_mut() = list;
         self.scroller.update(cx, |s, cx| {
@@ -1234,6 +1303,7 @@ impl Cielgram {
         self.reload(id);
         self.ask_seen(id);
         self.polls_opened(id, cx);
+        self.scheduled_opened(id);
         self.bot_opened(id);
         cx.notify();
     }
@@ -1913,7 +1983,8 @@ impl Cielgram {
                     .items_center()
                     .gap_3()
                     .child(div().flex_1().min_w_0().text_sm().text_color(c(theme::DIALOG_TEXT)).child(hint))
-                    .child(self.pill("paste-send", tr("Отправить", "Send"), cx, |this, window, cx| this.send_staged(window, cx)))
+                    .child(self.pill("paste-send", tr("Отправить", "Send"), cx, |this, window, cx| this.send_staged(window, cx))
+                        .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, _, cx| this.open_send_menu(ev.position, cx))))
                     .child(self.pill("paste-cancel", tr("Отмена", "Cancel"), cx, |this, _, cx| this.cancel_staged(cx))),
             )
     }
@@ -2234,7 +2305,7 @@ impl Cielgram {
     }
 
     fn pill(&self, id: &'static str, label: &str, cx: &mut Context<Self>,
-            on: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> impl IntoElement {
+            on: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Stateful<Div> {
         div()
             .id(id)
             .px_3()
@@ -2503,7 +2574,8 @@ impl Cielgram {
         let filter_list = self.filters.list.clone();
         let translations = self.translations.clone();
         let this = cx.entity().downgrade();
-        let list = MessageScroller::new("history", self.scroller.clone(), move |ix, _, cx| {
+        let row_motion = self.rows.clone();
+        let list = MessageScroller::new("history", self.scroller.clone(), move |ix, window, cx| {
             // Список сообщает только о смене «прокручено / внизу», но не о том, что дошли до начала.
             // Поэтому спрашиваем о старых, когда рисуются первые строки.
             if ix < 3 {
@@ -2567,8 +2639,10 @@ impl Cielgram {
             } else {
                 extra = media_block(&m, &media_state.borrow(), &weak);
             }
+            let key = (m.chat_id, id);
+            let pop = row_motion.borrow().pop(key);
             let under = bots::inline(&m, &media_state.borrow().pressed, &weak);
-            let row = bubble(&m, quote, picked.get() == Some(id), visual, extra, card, &weak, text, under)
+            let row = bubble(&m, quote, picked.get() == Some(id), visual, extra, card, &weak, text, under, pop)
                 .id(("msg", id as usize))
                 .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
                     let twice = ev.click_count == 2;
@@ -2586,7 +2660,7 @@ impl Cielgram {
                     w_open.update(cx, |this, cx| this.open_menu(id, pos, cx)).ok();
                 })
                 .into_any_element();
-            spaced(row)
+            rows::row(&row_motion, key, spaced(row), window)
         })
         .with_row_style(StyleRefinement::default().pb_0());
 
@@ -2760,11 +2834,12 @@ impl Cielgram {
         if !self.info_open {
             self.groups.panel_closed();
         }
-        let new_chat = self.group_form(cx);
-        let confirm = self.group_confirm(cx);
+        let new_chat = self.group_form(window, cx);
+        let confirm = self.group_confirm(window, cx);
         let export = self.export_view(cx);
-        let filters = self.filters_view(cx);
+        let filters = self.filters_view(window, cx);
         let polls = self.poll_layers(cx);
+        let scheduled = self.schedule_layers(window, cx);
         let chat_menu = self.motion.chat_menu.sample("chat-menu", self.chat_menu, theme::MENU, window, cx).map(|((chat, pos), shown, open)| {
             let menu = self.chat_menu_view(chat, pos, shown, cx);
             if open { menu } else { motion::shield(menu) }
@@ -2775,7 +2850,7 @@ impl Cielgram {
             let view = self.forward_view(from, id, shown, cx);
             if open { view } else { motion::shield(view) }
         });
-        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(confirm).children(filters).children(export).children(polls).children(bot_dialog).children(story_menu)
+        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(confirm).children(filters).children(export).children(polls).children(scheduled).children(bot_dialog).children(story_menu)
     }
 
     /// Шапка открытого чата: капсула с собеседником и капсула с кнопками.
@@ -2886,6 +2961,7 @@ impl Cielgram {
                         }),
                     ))
                     .children(self.translate_button(cx))
+                    .children(self.scheduled_button(cx))
                     .children(self.command_button(cx))
                     .children(self.keyboard_button(cx))
                     .child(mac::icon_button("emoji-toggle", IconName::Sticker).on_click(cx.listener(|this, _, _, cx| {
@@ -2897,6 +2973,7 @@ impl Cielgram {
             .child(if lit || self.editing.is_some() {
                 mac::round_button("send", IconName::ArrowUp, lit)
                     .on_click(cx.listener(|this, _, window, cx| this.submit(3, window, cx)))
+                    .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, _, cx| this.open_send_menu(ev.position, cx)))
             } else {
                 mac::round_button("mic", IconName::Mic, false).on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.start_voice(cx)))
             })
@@ -3275,6 +3352,7 @@ fn bubble(
     weak: &WeakEntity<Cielgram>,
     text: Option<AnyElement>,
     under: Option<AnyElement>,
+    pop: Option<(f32, Vec<String>)>,
 ) -> Div {
     if let Some(text) = &m.service {
         return div().w_full().py_2().flex().justify_center().child(
@@ -3365,8 +3443,11 @@ fn bubble(
     let history: Vec<Div> = m.history.iter().map(|old| div().text_sm().text_color(c(date)).line_through().child(old.clone())).collect();
     let reactions = (!m.reactions.is_empty()).then(|| {
         div().mt_1().flex().flex_wrap().gap_1().children(m.reactions.iter().map(|r| {
+            // Новая реакция проявляется и чуть расходится в стороны.
+            let shown = pop.as_ref().filter(|(_, fresh)| fresh.contains(&r.emoji)).map_or(1., |(t, _)| *t);
             div()
-                .px_2()
+                .opacity(shown.min(1.))
+                .px(px(2. + 6. * shown))
                 .rounded_full()
                 .text_xs()
                 .bg(if r.mine { c(0x8e8f92) } else { hsla(0., 0., 0.5, 0.25) })

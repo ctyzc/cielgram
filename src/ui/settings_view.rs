@@ -2,7 +2,7 @@
 
 use gpui_kit::{assets::IconName, component::input::Input, prelude::FluentBuilder as _, *};
 
-use super::{Cielgram, mac};
+use super::{Cielgram, mac, motion};
 use crate::{
     lang::tr,
     privacy, settings,
@@ -91,7 +91,8 @@ impl Cielgram {
                         cx.notify();
                     })),
             ))
-            .child(mac::page("settings-page", content))
+            // Другой раздел проявляется, а не подменяется рывком.
+            .child(motion::enter(mac::page("settings-page", content), ("settings-section", section), theme::FADE, |el, t| el.opacity(t)))
     }
 
     /// До входа главного окна нет: те же карточки всех разделов в окне поверх.

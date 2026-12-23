@@ -130,8 +130,7 @@ pub fn icons() -> IconSet {
     read(|e| e.icons).unwrap_or_default()
 }
 
-/// Пружинить ли анимации. Пока ими занята другая ветка: там и читать эту функцию.
-#[allow(dead_code)]
+/// Пружинить ли анимации: читает ui/motion.rs.
 pub fn springs() -> bool {
     read(|e| e.springs).unwrap_or(false)
 }
