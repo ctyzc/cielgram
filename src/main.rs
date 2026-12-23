@@ -4,6 +4,7 @@
 mod lang;
 mod audio;
 mod calc;
+mod clipboard_image;
 mod emoji;
 mod extras;
 mod rates;

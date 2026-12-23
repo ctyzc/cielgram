@@ -12,6 +12,7 @@ mod groups;
 mod look;
 mod mac;
 mod motion;
+mod photo_viewer;
 mod profile;
 mod settings_view;
 mod qr;
@@ -59,6 +60,8 @@ struct MediaState {
     stickers: sticker::Stickers,
     emoji: emoji_text::Emoji,
     gifs: gifs::Gifs,
+    /// Где в окне сейчас нарисованы фото: оттуда просмотр их открывает.
+    places: Rc<RefCell<HashMap<(i64, i32), Bounds<Pixels>>>>,
 }
 
 fn open_path(path: &std::path::Path) {
@@ -134,6 +137,10 @@ pub struct Cielgram {
     /// Окно просмотра видео.
     video: Option<video::Viewer>,
     video_focus: FocusHandle,
+    photo_viewer: Option<photo_viewer::Viewer>,
+    photo_focus: FocusHandle,
+    /// Щёлкнули по фото, которого ещё нет в кэше: откроем, когда скачается.
+    photo_wanted: Option<(i64, i32)>,
     /// Видео, по которому кликнули последним и которое ещё скачивается.
     video_wanted: Option<audio::Key>,
     /// Растёт с каждым запуском декодеров: по нему отсеиваются устаревшие таймеры.
@@ -292,8 +299,10 @@ impl Cielgram {
         })
         .detach();
         // Esc закрывает профиль. Слушаем нажатия всего окна: в профиле фокусу быть негде.
-        cx.observe_keystrokes(|this, ev, _, cx| {
-            if ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified() {
+        cx.observe_keystrokes(|this, ev, window, cx| {
+            if this.photo_viewer.is_some() {
+                this.photo_key(&ev.keystroke, window, cx);
+            } else if ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified() {
                 if this.voice.is_some() {
                     this.cancel_voice(cx);
                 } else {
@@ -344,6 +353,9 @@ impl Cielgram {
             audio_ticking: false,
             video: None,
             video_focus: cx.focus_handle(),
+            photo_viewer: None,
+            photo_focus: cx.focus_handle(),
+            photo_wanted: None,
             video_wanted: None,
             video_run: 0,
             ready: Default::default(),
@@ -563,6 +575,11 @@ impl Cielgram {
                     self.play_file((chat, id), path, cx);
                 } else if self.video_wanted == Some((chat, id)) {
                     self.open_video((chat, id), path, window, cx);
+                } else if self.media_info((chat, id)).is_some_and(|i| i.kind == MediaKind::Photo) {
+                    // Фото открывается только в своём окне, и только если его всё ещё ждут.
+                    if self.photo_wanted.take_if(|k| *k == (chat, id)).is_some() && self.selected == Some(chat) {
+                        self.open_photo(chat, id, window, cx);
+                    }
                 } else if !self.is_audio((chat, id)) && !self.is_video((chat, id)) {
                     open_path(&path);
                 }
@@ -1492,11 +1509,18 @@ impl Cielgram {
         if !self.ready.contains(&chat) || self.exhausted.contains(&chat) {
             return;
         }
-        let Some(first) = self.msgs.get(&chat).and_then(|l| l.first()).map(|m| m.id) else { return };
-        if self.older_pending == Some((chat, first)) {
+        if self.scroller.read(cx).logical_scroll_top().item_ix >= 3 {
             return;
         }
-        if self.scroller.read(cx).logical_scroll_top().item_ix >= 3 {
+        self.load_older(chat);
+    }
+
+    fn load_older(&mut self, chat: i64) {
+        if !self.ready.contains(&chat) || self.exhausted.contains(&chat) {
+            return;
+        }
+        let Some(first) = self.msgs.get(&chat).and_then(|l| l.first()).map(|m| m.id) else { return };
+        if self.older_pending == Some((chat, first)) {
             return;
         }
         self.older_pending = Some((chat, first));
@@ -1534,9 +1558,17 @@ impl Cielgram {
             // Из кэша файл могли уже вычистить: тогда качаем заново.
             st.done.get(&key).into_iter().chain(st.previews.get(&key)).find(|p| p.exists()).cloned()
         };
+        let photo = self.media_info(key).is_some_and(|mi| mi.kind == MediaKind::Photo);
         if let Some(p) = target {
-            open_path(&p);
+            if photo {
+                self.open_photo(chat, id, window, cx);
+            } else {
+                open_path(&p);
+            }
             return;
+        }
+        if photo {
+            self.photo_wanted = Some(key);
         }
         // Фото, которое не подгрузилось само, клик запрашивает ещё раз.
         if self.media_info(key).is_some_and(|mi| mi.kind == MediaKind::Sticker) {
@@ -3302,6 +3334,7 @@ impl Render for Cielgram {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         privacy::apply_capture();
         bench::frame_start();
+        let photo = self.photo_overlay(window, cx);
         let body = match self.phase.clone() {
             Phase::Connecting => div()
                 .size_full()
@@ -3402,6 +3435,7 @@ impl Render for Cielgram {
                 .child(mac::traffic_lights())
         }))
         .children(viewer)
+        .children(photo)
         .children(proxy_button)
         .children(settings)
         .child(self.updates.clone())

@@ -118,6 +118,11 @@ pub(super) fn tile(m: &Msg, (w, h): (f32, f32), st: &MediaState, weak: &WeakEnti
         }
         None => holder.child(if video.is_some() { "🎬" } else { "🖼" }),
     };
+    // Запоминаем, где плитка оказалась на экране: просмотр открывает фото оттуда.
+    let places = st.places.clone();
+    let holder = holder.child(canvas(move |bounds, _, _| {
+        places.borrow_mut().insert(key, bounds);
+    }, |_, _, _, _| {}).absolute().top_0().left_0().size_full());
     holder
         .children(video.map(|_| {
             div().absolute().size(px(40.)).flex().items_center().justify_center().rounded_full().bg(hsla(0., 0., 0.0, 0.55)).text_color(hsla(0., 0., 1.0, 0.95)).child("▶")
