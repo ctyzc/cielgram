@@ -12,6 +12,7 @@ use grammers_mtsender::{ConnectionParams, SenderPool, UpdatesConfiguration};
 use grammers_session::{storages::SqliteSession, types::PeerRef};
 use tokio::sync::mpsc;
 
+mod account;
 mod bots;
 mod download;
 mod emoji;
@@ -753,6 +754,9 @@ async fn run(
                                 stale.notify_one();
                             }
                         });
+                    }
+                    Cmd::Account(request) => {
+                        tokio::spawn(account::run(client.clone(), tx.clone(), refs.clone(), request));
                     }
                     Cmd::Poll(request) => {
                         let (client, tx, refs) = (client.clone(), tx.clone(), refs.clone());
@@ -1810,6 +1814,7 @@ pub fn demo() -> Handle {
             let _ = ev_tx.send(Event::Phase(Phase::Ready { me: "demo".into() })).await;
             let mut demo_groups = groups::Demo::new(&chats);
             let mut demo_polls = polls::Demo::default();
+            let mut demo_account = account::Demo::default();
             let _ = ev_tx.send(Event::Chats(chats)).await;
             let folders = vec![
                 Folder { id: 1, title: "Личные".into(), contacts: true, ..Default::default() },
@@ -1860,6 +1865,11 @@ pub fn demo() -> Handle {
                             Ok(format!("[{lang}] Демо-перевод сообщения {id}: так он выглядит под оригиналом."))
                         };
                         let _ = ev_tx.send(Event::Translated { chat, id, result }).await;
+                    }
+                    Cmd::Account(request) => {
+                        for reply in demo_account.handle(request) {
+                            let _ = ev_tx.send(Event::Account(reply)).await;
+                        }
                     }
                     Cmd::Group(request) => {
                         let _ = ev_tx.send(Event::Group(demo_groups.handle(request))).await;

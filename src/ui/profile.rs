@@ -111,6 +111,7 @@ impl Cielgram {
                 }
             }
         }
+        content.extend(self.block_card(chat, title, cx));
         if let Some(members) = members {
             content.push(mac::card(vec![div().px_3().pb_3().child(members).into_any_element()]).into_any_element());
         }

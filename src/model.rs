@@ -312,6 +312,7 @@ pub enum Cmd {
     SendVoice { chat: i64, voice: Voice, reply_to: Option<i32> },
     /// Группы и каналы: создание и участники.
     Group(crate::groups::Request),
+    Account(crate::account::Request),
     Export(crate::export::Request),
     Poll(crate::poll::Request),
     Bot(crate::bots::Request),
@@ -393,6 +394,7 @@ pub enum Event {
     StickerSet { set: i64, stickers: Vec<Sticker> },
     StickerThumb { id: i64, path: std::path::PathBuf },
     Group(crate::groups::Reply),
+    Account(crate::account::Reply),
     Export(crate::export::Reply),
     Poll(crate::poll::Reply),
     Bot(crate::bots::Reply),
