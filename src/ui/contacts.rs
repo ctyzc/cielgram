@@ -2,7 +2,7 @@
 
 use gpui_kit::{component::input::Input, assets::IconName, prelude::FluentBuilder as _, *};
 
-use super::{Cielgram, mac};
+use super::{Cielgram, mac, motion};
 use crate::groups::{Person, Request};
 use crate::lang::tr;
 use crate::model::Cmd;
@@ -83,6 +83,11 @@ impl Cielgram {
             .flex_col()
             .child(search)
             // Отступ внизу, чтобы последняя строка не пряталась под панелью.
-            .child(div().id("contacts").flex_1().min_h_0().pt_1().pb(px(70.)).overflow_y_scroll().children(note.map(|n| mac::note(&n))).children(rows))
+            .child({
+                // Список проявляется, когда контакты пришли.
+                let loaded = usize::from(all.is_some());
+                let list = div().id("contacts").flex_1().min_h_0().pt_1().pb(px(70.)).overflow_y_scroll().children(note.map(|n| mac::note(&n))).children(rows);
+                motion::enter(list, ("contacts-list", loaded), theme::FADE, |el, t| el.opacity(t))
+            })
     }
 }

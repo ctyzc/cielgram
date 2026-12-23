@@ -6,7 +6,7 @@ use gpui_kit::{
     *,
 };
 
-use super::{Cielgram, mac};
+use super::{Cielgram, mac, motion};
 use gpui_kit::assets::IconName;
 use crate::{
     filters::Filters,
@@ -86,10 +86,9 @@ impl Cielgram {
         self.refilter(cx);
     }
 
-    pub(super) fn filters_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.filters.open {
-            return None;
-        }
+    pub(super) fn filters_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let now = self.filters.open.then_some(());
+        let (_, shown, open) = self.motion.filters.sample("filters", now, theme::BOX, window, cx)?;
         let hide = privacy::on();
         let name = |id: i64| self.chats.iter().find(|ch| ch.id == id).map_or_else(|| tr("другой чат", "another chat").to_string(), |ch| privacy::chat_name(hide, ch));
         let rows: Vec<(String, String)> = self
@@ -146,7 +145,7 @@ impl Cielgram {
                     .children(empty.then(|| mac::note(tr("Фильтров пока нет", "No filters yet"))))
                     .children((!empty).then(|| mac::card(rows))),
             );
-        let backdrop = mac::overlay(card);
-        Some(deferred(backdrop).with_priority(20).into_any_element())
+        let backdrop = deferred(mac::overlay_at(card, shown)).with_priority(20).into_any_element();
+        Some(if open { backdrop } else { motion::shield(backdrop) })
     }
 }
