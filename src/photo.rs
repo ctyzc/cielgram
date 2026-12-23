@@ -10,9 +10,9 @@ use image::{DynamicImage, ImageDecoder as _, ImageReader, Limits, imageops::Filt
 const MAX_SIDE: u32 = 12_000;
 const MAX_ALLOC: u64 = 256 << 20;
 
-/// Что ужать и до какого размера в настоящих пикселях экрана.
+/// Что ужать и до какого размера в настоящих пикселях экрана. Нули: целиком, как есть.
 #[derive(Clone, Hash, PartialEq, Eq)]
-struct Key {
+pub struct Key {
     path: PathBuf,
     w: u32,
     h: u32,
@@ -49,14 +49,43 @@ pub fn source(path: PathBuf, w: f32, h: f32) -> ImageSource {
     }))
 }
 
+impl Key {
+    pub fn full(path: PathBuf) -> Self {
+        Self { path, w: 0, h: 0 }
+    }
+
+    pub fn fitted(path: PathBuf, w: f32, h: f32) -> Self {
+        Self { path, w: (w.round() as u32).max(1), h: (h.round() as u32).max(1) }
+    }
+}
+
+/// Картинка целиком, в своём размере. `None`: ещё читается или не читается.
+pub fn load_full(path: &std::path::Path, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+    load_fitted(&Key::full(path.to_path_buf()), window, cx)
+}
+
+pub fn load_fitted(key: &Key, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+    window.use_asset::<Fitted>(key, cx)?
+}
+
+/// Забывает разобранную картинку, чтобы она не занимала память.
+pub fn release(key: &Key, window: &mut Window, cx: &mut App) {
+    // use_asset тут нельзя: он работает только во время рисования, а отпускают по клавише или щелчку.
+    if let Some(Some(image)) = cx.fetch_asset::<Fitted>(key) {
+        cx.drop_image(image, Some(window));
+    }
+    cx.remove_asset::<Fitted>(key);
+}
+
 fn render(key: &Key) -> Option<Arc<RenderImage>> {
-    let mut out = fit(decode(&key.path)?, key.w, key.h).into_rgba8();
+    let pic = decode(&key.path)?;
+    let mut out = if key.w == 0 { pic } else { fit(pic, key.w, key.h) }.into_rgba8();
     // GPUI ждёт порядок BGRA.
     out.pixels_mut().for_each(|p| p.0.swap(0, 2));
     Some(Arc::new(RenderImage::new([image::Frame::new(out)])))
 }
 
-fn decode(path: &std::path::Path) -> Option<DynamicImage> {
+pub fn decode(path: &std::path::Path) -> Option<DynamicImage> {
     // Формат определяем по содержимому: расширение у присланного файла может врать.
     let mut reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
     let mut limits = Limits::default();

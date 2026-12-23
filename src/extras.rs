@@ -17,6 +17,38 @@ pub enum DoubleClick {
     Edit,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AvatarShape {
+    #[default]
+    Circle,
+    Rounded,
+    Square,
+}
+
+impl AvatarShape {
+    /// Скругление картинки такого размера.
+    pub fn radius(self, size: f32) -> f32 {
+        match self {
+            Self::Circle => size / 2.0,
+            Self::Rounded => size * 0.3,
+            Self::Square => size * 0.1,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IconSet {
+    #[default]
+    Regular,
+    Thin,
+    Bold,
+}
+
+/// Скругления пузырей на выбор; 17 — как было.
+pub const BUBBLE_RADII: [u8; 4] = [6, 12, 17, 22];
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Extras {
@@ -35,6 +67,11 @@ pub struct Extras {
     pub seconds: bool,
     /// «Был(а) 5 минут назад» под именем собеседника.
     pub last_seen: bool,
+    pub avatar_shape: AvatarShape,
+    pub bubble_radius: u8,
+    pub icons: IconSet,
+    /// Пружинные анимации; читают их сами анимации через `springs()`.
+    pub springs: bool,
 }
 
 impl Default for Extras {
@@ -48,6 +85,10 @@ impl Default for Extras {
             show_id: false,
             seconds: false,
             last_seen: false,
+            avatar_shape: AvatarShape::Circle,
+            bubble_radius: 17,
+            icons: IconSet::Regular,
+            springs: false,
         }
     }
 }
@@ -68,9 +109,31 @@ pub fn get() -> Extras {
     CURRENT.read().ok().and_then(|c| c.clone()).unwrap_or_default()
 }
 
-/// Секунды спрашиваются при каждой отрисовке времени: без копии всей структуры.
+/// Одно значение без копии всей структуры: спрашивается при каждой отрисовке.
+fn read<T: Default>(f: impl FnOnce(&Extras) -> T) -> Option<T> {
+    CURRENT.read().ok().and_then(|c| c.as_ref().map(f))
+}
+
 pub fn seconds() -> bool {
-    CURRENT.read().ok().and_then(|c| c.as_ref().map(|e| e.seconds)).unwrap_or(false)
+    read(|e| e.seconds).unwrap_or(false)
+}
+
+pub fn avatar_shape() -> AvatarShape {
+    read(|e| e.avatar_shape).unwrap_or_default()
+}
+
+pub fn bubble_radius() -> f32 {
+    f32::from(read(|e| e.bubble_radius).filter(|r| BUBBLE_RADII.contains(r)).unwrap_or(17))
+}
+
+pub fn icons() -> IconSet {
+    read(|e| e.icons).unwrap_or_default()
+}
+
+/// Пружинить ли анимации. Пока ими занята другая ветка: там и читать эту функцию.
+#[allow(dead_code)]
+pub fn springs() -> bool {
+    read(|e| e.springs).unwrap_or(false)
 }
 
 /// Меняет настройку и сразу пишет файл.
