@@ -22,6 +22,7 @@ mod profile;
 mod settings_view;
 mod shared;
 mod qr;
+mod schedule;
 mod sticker_tab;
 mod ticks;
 mod translate;
@@ -210,6 +211,8 @@ pub struct Cielgram {
     screen_gen: usize,
     motion: motion::State,
     polls: poll::Polls,
+    /// Отправка без звука и по расписанию, см. `ui/schedule.rs`.
+    schedule: schedule::State,
 }
 
 fn short(s: &str, n: usize) -> String {
@@ -327,7 +330,7 @@ impl Cielgram {
                     cx.notify();
                 } else if this.voice.is_some() {
                     this.cancel_voice(cx);
-                } else {
+                } else if !this.schedule_escape(cx) {
                     this.close_profile_on_esc(cx);
                 }
             }
@@ -434,6 +437,7 @@ impl Cielgram {
             screen_gen: 0,
             motion: Default::default(),
             polls: Default::default(),
+            schedule: Default::default(),
         };
         for event in cached {
             this.on_event(event, window, cx);
@@ -549,6 +553,7 @@ impl Cielgram {
             }
             Event::Export(reply) => self.export_event(reply, cx),
             Event::Poll(reply) => self.poll_event(reply, cx),
+            Event::Scheduled(reply) => self.schedule_event(reply, window, cx),
             Event::Bot(reply) => self.bot_reply(reply, window, cx),
             Event::Translated { chat, id, result } => self.translated(chat, id, result, cx),
             Event::TextTranslated { ticket, result } => self.draft_translated(ticket, result, cx),
@@ -1300,6 +1305,7 @@ impl Cielgram {
         self.reload(id);
         self.ask_seen(id);
         self.polls_opened(id, cx);
+        self.scheduled_opened(id);
         self.bot_opened(id);
         cx.notify();
     }
@@ -1980,7 +1986,8 @@ impl Cielgram {
                     .items_center()
                     .gap_3()
                     .child(div().flex_1().min_w_0().text_sm().text_color(c(theme::DIALOG_TEXT)).child(hint))
-                    .child(self.pill("paste-send", tr("Отправить", "Send"), cx, |this, window, cx| this.send_staged(window, cx)))
+                    .child(self.pill("paste-send", tr("Отправить", "Send"), cx, |this, window, cx| this.send_staged(window, cx))
+                        .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, _, cx| this.open_send_menu(ev.position, cx))))
                     .child(self.pill("paste-cancel", tr("Отмена", "Cancel"), cx, |this, _, cx| this.cancel_staged(cx))),
             )
     }
@@ -2301,7 +2308,7 @@ impl Cielgram {
     }
 
     fn pill(&self, id: &'static str, label: &str, cx: &mut Context<Self>,
-            on: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> impl IntoElement {
+            on: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Stateful<Div> {
         div()
             .id(id)
             .px_3()
@@ -2837,6 +2844,7 @@ impl Cielgram {
         let export = self.export_view(cx);
         let filters = self.filters_view(window, cx);
         let polls = self.poll_layers(cx);
+        let scheduled = self.schedule_layers(window, cx);
         let chat_menu = self.motion.chat_menu.sample("chat-menu", self.chat_menu, theme::MENU, window, cx).map(|((chat, pos), shown, open)| {
             let menu = self.chat_menu_view(chat, pos, shown, cx);
             if open { menu } else { motion::shield(menu) }
@@ -2846,7 +2854,7 @@ impl Cielgram {
             let view = self.forward_view(from, id, shown, cx);
             if open { view } else { motion::shield(view) }
         });
-        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(confirm).children(account_confirm).children(filters).children(export).children(polls).children(bot_dialog)
+        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(confirm).children(account_confirm).children(filters).children(export).children(polls).children(scheduled).children(bot_dialog)
     }
 
     /// Шапка открытого чата: капсула с собеседником и капсула с кнопками.
@@ -2957,6 +2965,7 @@ impl Cielgram {
                         }),
                     ))
                     .children(self.translate_button(cx))
+                    .children(self.scheduled_button(cx))
                     .children(self.command_button(cx))
                     .children(self.keyboard_button(cx))
                     .child(mac::icon_button("emoji-toggle", IconName::Sticker).on_click(cx.listener(|this, _, _, cx| {
@@ -2968,6 +2977,7 @@ impl Cielgram {
             .child(if lit || self.editing.is_some() {
                 mac::round_button("send", IconName::ArrowUp, lit)
                     .on_click(cx.listener(|this, _, window, cx| this.submit(3, window, cx)))
+                    .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, _, cx| this.open_send_menu(ev.position, cx)))
             } else {
                 mac::round_button("mic", IconName::Mic, false).on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.start_voice(cx)))
             })

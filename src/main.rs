@@ -24,6 +24,7 @@ mod outgoing;
 mod phone;
 mod photo;
 mod poll;
+mod schedule;
 mod settings;
 mod shared;
 mod sticker;

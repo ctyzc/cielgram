@@ -21,6 +21,7 @@ mod forum;
 mod groups;
 mod polls;
 mod qr;
+mod schedule;
 mod shared;
 mod shared_demo;
 mod stickers;
@@ -744,8 +745,8 @@ async fn run(
                     return Ok(());
                 };
                 match cmd {
-                    Cmd::Send { .. } | Cmd::Forward { .. } | Cmd::SendSticker { .. } => { let _ = texts.send(cmd); }
-                    Cmd::SendFiles { .. } | Cmd::SendVoice { .. } => { let _ = files.send(cmd); }
+                    Cmd::Send { .. } | Cmd::Forward { .. } | Cmd::SendSticker { .. } | Cmd::Scheduled(crate::schedule::Request::Text { .. }) => { let _ = texts.send(cmd); }
+                    Cmd::SendFiles { .. } | Cmd::SendVoice { .. } | Cmd::Scheduled(crate::schedule::Request::Files { .. }) => { let _ = files.send(cmd); }
                     Cmd::Bot(request) => {
                         tokio::spawn(bots::run(client.clone(), tx.clone(), refs.clone(), request));
                     }
@@ -1249,6 +1250,11 @@ fn raw_event(u: &grammers_client::tl::enums::Update) -> Option<Event> {
     };
     match u {
         e::Update::MessagePoll(_) => polls::event(u),
+        e::Update::NewScheduledMessage(x) => match &x.message {
+            e::Message::Message(m) => Some(Event::Scheduled(crate::schedule::Reply::Changed { chat: peer(&m.peer_id) })),
+            _ => None,
+        },
+        e::Update::DeleteScheduledMessages(x) => Some(Event::Scheduled(crate::schedule::Reply::Changed { chat: peer(&x.peer) })),
         e::Update::UserStatus(x) => Some(Event::Seen { chat: id(PeerId::user_unchecked(x.user_id)), seen: seen_of(&x.status) }),
         e::Update::UserTyping(x) => Some(Event::Typing { chat: id(PeerId::user_unchecked(x.user_id)), on: typing(&x.action) }),
         e::Update::ChatUserTyping(x) => Some(Event::Typing { chat: id(PeerId::chat_unchecked(x.chat_id)), on: typing(&x.action) }),
@@ -1373,6 +1379,7 @@ async fn handle_cmd(
                 let _ = tx.send(Event::Reacted(to_msg(&m))).await;
             }
         }
+        Cmd::Scheduled(request) => schedule::run(client, tx, refs, request).await,
         Cmd::CancelDownload { chat, id } => download::cancel((chat, id)),
         Cmd::Export(request) => export::run(client, tx, refs, request).await,
         Cmd::Shared(request) => shared::run(client, tx, refs, request).await,
@@ -1818,6 +1825,7 @@ pub fn demo() -> Handle {
             let mut demo_groups = groups::Demo::new(&chats);
             let mut demo_polls = polls::Demo::default();
             let mut demo_account = account::Demo::default();
+            let mut demo_scheduled = schedule::Demo::default();
             let _ = ev_tx.send(Event::Chats(chats)).await;
             let folders = vec![
                 Folder { id: 1, title: "Личные".into(), contacts: true, ..Default::default() },
@@ -1887,6 +1895,13 @@ pub fn demo() -> Handle {
                     }
                     Cmd::Poll(request) => {
                         for event in demo_polls.handle(request) {
+                            let _ = ev_tx.send(event).await;
+                        }
+                    }
+                    Cmd::Scheduled(request) => {
+                        // CIEL_DEMO_SELF=1: первый чат изображает «Избранное».
+                        let own = if std::env::var_os("CIEL_DEMO_SELF").is_some() { 1 } else { 0 };
+                        for event in demo_scheduled.handle(request, own) {
                             let _ = ev_tx.send(event).await;
                         }
                     }
