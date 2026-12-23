@@ -1522,6 +1522,11 @@ impl Cielgram {
                     .gap_3()
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        // Второй щелчок по гаснущему окну: список чатов уже переставлен, и
+                        // сообщение ушло бы ещё кому-то.
+                        if this.forwarding.take().is_none() {
+                            return;
+                        }
                         let many = std::mem::take(&mut this.selection.borrow_mut().forward);
                         if many.is_empty() {
                             let _ = this.tg.cmds.send(Cmd::Forward { from, to, id });
@@ -1529,7 +1534,6 @@ impl Cielgram {
                             this.end_selection(cx);
                             let _ = this.tg.cmds.send(Cmd::ForwardMany { from, to, ids: many });
                         }
-                        this.forwarding = None;
                         this.open_chat(to, window, cx);
                     }))
                     .child(mac::avatar(to, &name, picture, 34.))

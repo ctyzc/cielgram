@@ -23,7 +23,7 @@ pub(super) struct Forum {
     /// Недописанный текст по темам.
     drafts: HashMap<(i64, i32), String>,
     /// Из какой темы ушла отправка: по чату и тому, на что она отвечала.
-    sent: HashMap<(i64, Option<i32>), i32>,
+    pub(super) sent: HashMap<(i64, Option<i32>), i32>,
 }
 
 impl Cielgram {

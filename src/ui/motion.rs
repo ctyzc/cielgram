@@ -86,6 +86,9 @@ impl<T: Clone> Leaving<T> {
     }
 }
 
+/// Щит должен лежать выше любого окна, которое он накрывает: иначе щелчки достаются окну.
+const SHIELD_PRIORITY: usize = 900;
+
 /// Щит поверх закрывающегося меню: пока оно гаснет, второй щелчок по пункту не проходит.
 pub(super) fn shield(closing: AnyElement) -> AnyElement {
     div()
@@ -94,7 +97,7 @@ pub(super) fn shield(closing: AnyElement) -> AnyElement {
         .left_0()
         .size_full()
         .child(closing)
-        .child(deferred(div().absolute().top_0().left_0().size_full().occlude()).with_priority(19))
+        .child(deferred(div().absolute().top_0().left_0().size_full().occlude()).with_priority(SHIELD_PRIORITY))
         .into_any_element()
 }
 
@@ -334,8 +337,26 @@ pub(super) fn list_key(folder: usize, search: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     // Не `super::*`: вместе с ним приедет макрос `test` из gpui.
-    use super::{MAX_TRAVEL, Reorder, spring, wheel_step};
+    use super::{MAX_TRAVEL, Reorder, SHIELD_PRIORITY, spring, wheel_step};
     use std::time::{Duration, Instant};
+
+    /// Закрывающееся окно не должно принимать щелчки: щит выше всех окон (кроме замера `bench`).
+    #[test]
+    fn the_shield_is_above_every_dialog() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![src.join("ui.rs")];
+        files.extend(std::fs::read_dir(src.join("ui")).unwrap().map(|e| e.unwrap().path()));
+        let mut seen = 0;
+        for path in files.iter().filter(|p| p.file_name().is_some_and(|n| n != "bench.rs" && n != "motion.rs")) {
+            let text = std::fs::read_to_string(path).unwrap();
+            for part in text.split("with_priority(").skip(1) {
+                let n: usize = part.split(')').next().unwrap().parse().expect("приоритет числом");
+                assert!(n < SHIELD_PRIORITY, "{}: {n}", path.display());
+                seen += 1;
+            }
+        }
+        assert!(seen > 10);
+    }
 
     #[test]
     fn a_row_that_moves_up_starts_from_its_old_place_and_arrives() {

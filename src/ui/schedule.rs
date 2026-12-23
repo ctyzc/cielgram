@@ -139,7 +139,9 @@ impl Cielgram {
                 }
             }
             Reply::Failed { chat, text, reply_to, paths, error } => {
-                let here = self.selected == Some(chat);
+                // В форуме файлы возвращаются в очередь, только пока открыта та же тема.
+                let topic_left = self.is_forum(chat) && self.forum.sent.get(&(chat, reply_to)).copied() != self.open_topic(chat);
+                let here = self.selected == Some(chat) && !topic_left;
                 let lost: Vec<String> = paths.iter().filter_map(|p| Some(p.file_name()?.to_string_lossy().into_owned())).collect();
                 self.on_event(Event::SendFailed { chat, text, reply_to, edit: None, error }, window, cx);
                 if here {
