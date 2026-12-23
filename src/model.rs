@@ -420,6 +420,8 @@ pub enum Event {
     MediaReady { chat: i64, id: i32, path: std::path::PathBuf },
     /// Небольшой GIF скачан сам и может играть в ленте.
     GifReady { chat: i64, id: i32, path: std::path::PathBuf },
+    /// Неподвижная картинка анимированного стикера: пока нет кадров или их не из чего получить.
+    StillReady { chat: i64, id: i32, path: std::path::PathBuf },
     /// Файл кастомного эмодзи скачан.
     EmojiReady { id: i64, path: std::path::PathBuf },
     StickerLists { recent: Vec<Sticker>, sets: Vec<(i64, String)> },

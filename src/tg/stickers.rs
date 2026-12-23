@@ -157,6 +157,25 @@ fn thumb(previews: &Previews, client: &Client, tx: &Tx, id: i64) {
     });
 }
 
+/// Неподвижная картинка анимированного стикера в переписке. Нужна, если в Windows нет
+/// декодера VP9, файл не разобрался или на экране больше стикеров, чем проигрывается разом.
+pub(super) fn still(previews: &Previews, client: &Client, tx: &Tx, chat: i64, id: i32, raw: tl::types::Document) {
+    let base = previews.dir.join(format!("{chat}_{id}_still"));
+    let cached = ["webp", "jpg", "png"].into_iter().map(|e| base.with_extension(e)).find(|p| p.exists());
+    let (client, tx, gate) = (client.clone(), tx.clone(), previews.gate.clone());
+    tokio::spawn(async move {
+        let path = match cached {
+            Some(path) => path,
+            None => {
+                let Ok(_permit) = gate.acquire().await else { return };
+                let Some(path) = download_thumb(&client, raw, &base).await else { return };
+                path
+            }
+        };
+        let _ = tx.send(Event::StillReady { chat, id, path }).await;
+    });
+}
+
 async fn download_thumb(client: &Client, raw: tl::types::Document, base: &Path) -> Option<PathBuf> {
     use grammers_client::media::PhotoSize as S;
     let still = raw.mime_type == "image/webp" && raw.size < 1 << 20;

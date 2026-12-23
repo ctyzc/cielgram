@@ -73,6 +73,8 @@ use crate::{
 #[derive(Default)]
 struct MediaState {
     previews: HashMap<(i64, i32), PathBuf>,
+    /// Неподвижные картинки анимированных стикеров.
+    stills: HashMap<(i64, i32), PathBuf>,
     done: HashMap<(i64, i32), PathBuf>,
     busy: std::collections::HashSet<(i64, i32)>,
     /// Идущие скачивания: проценты. Пока запись есть, клик по вложению отменяет.
@@ -661,6 +663,12 @@ impl Cielgram {
             Event::StickerThumb { id, path } => {
                 self.sticker_tab.borrow_mut().thumbs.insert(id, path);
                 cx.notify();
+            }
+            Event::StillReady { chat, id, path } => {
+                self.media.borrow_mut().stills.insert((chat, id), path);
+                if self.selected == Some(chat) {
+                    self.refresh_list(false, false, cx);
+                }
             }
             Event::GifReady { chat, id, path } => {
                 let fresh = {
@@ -3471,22 +3479,22 @@ fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<
     Some(match mi.kind {
         // Фото рисует пузырь сам: от него зависят ширина и скругления.
         MediaKind::Photo => return None,
-        MediaKind::Sticker => match st.previews.get(&key) {
-            Some(p) => {
-                let holder = div().id(("media", id as usize)).size(px(160.));
-                let picture = if mi.animated {
+        MediaKind::Sticker => {
+            let holder = div().id(("media", id as usize)).size(px(160.));
+            let picture = st.previews.get(&key).and_then(|p| {
+                if mi.animated {
                     st.stickers.show(p).map(ImageSource::from)
                 } else {
                     st.stickers.still(p).then(|| crate::photo::file(p.clone()))
-                };
-                match picture {
-                    Some(picture) => holder.child(img(picture).size(px(160.)).object_fit(ObjectFit::Contain)).into_any_element(),
-                    // Первый кадр ещё не готов или файл не разобрался: эмодзи в той же рамке.
-                    None => holder.text_size(px(64.)).child(mi.label.clone()).into_any_element(),
                 }
+            });
+            // Кадров ещё нет или не будет (нет декодера, файл не разобрался): неподвижная картинка.
+            let picture = picture.or_else(|| st.stills.get(&key).map(|p| crate::photo::file(p.clone())));
+            match picture {
+                Some(picture) => holder.child(img(picture).size(px(160.)).object_fit(ObjectFit::Contain)).into_any_element(),
+                None => holder.text_size(px(64.)).child(mi.label.clone()).into_any_element(),
             }
-            None => div().size(px(160.)).text_size(px(64.)).child(mi.label.clone()).into_any_element(),
-        },
+        }
         MediaKind::Other => match &mi.poll {
             Some(p) => poll::card(m, p, st, weak),
             None => div().mb_1().child(mi.label.clone()).into_any_element(),

@@ -373,6 +373,13 @@ impl Previews {
             },
             other => other,
         };
+        if let Media::Sticker(s) = &media {
+            if s.document.mime_type() != Some("image/webp") {
+                if let Some(grammers_client::tl::enums::Document::Document(d)) = &s.document.raw.document {
+                    stickers::still(self, client, tx, chat, m.id(), d.clone());
+                }
+            }
+        }
         let ext = match &media {
             Media::Photo(p) if p.size().unwrap_or(0) < 12 * 1024 * 1024 => "jpg",
             // Стикеры маленькие (до 256 КБ у видео); всё, что заметно больше, не качаем.
@@ -2284,7 +2291,30 @@ pub fn demo() -> Handle {
                                 });
                             }
                         }
+                        // CIEL_DEMO_MANY=1: вся переписка из анимированных стикеров, у каждого свой файл.
+                        let many = std::env::var_os("CIEL_DEMO_MANY").is_some();
+                        let mut copies = Vec::new();
+                        if many {
+                            let files = crate::sticker::demo();
+                            for m in &mut msgs {
+                                let which = if m.id % 2 == 0 { 2 } else { 1 };
+                                let (sticker, file) = &files[which];
+                                m.media = demo_media(*sticker);
+                                m.text.clear();
+                                m.spans.clear();
+                                m.reactions.clear();
+                                (m.link, m.forwarded, m.reply_to, m.service) = (None, None, None, None);
+                                let copy = file.with_file_name(format!("ciel-demo-many-{}-{}.{}", id, m.id, file.extension().unwrap_or_default().to_string_lossy()));
+                                // Историю могут запросить дважды: файл, который уже разбирают, не переписываем.
+                                if copy.exists() || std::fs::copy(file, &copy).is_ok() {
+                                    copies.push((m.id, copy));
+                                }
+                            }
+                        }
                         let _ = ev_tx.send(Event::History { chat: id, msgs, older: false }).await;
+                        for (message, path) in copies {
+                            let _ = ev_tx.send(Event::MediaReady { chat: id, id: message, path }).await;
+                        }
                         for n in (26..=30).filter(|_| photos) {
                             if let Some(path) = demo_photo(n) {
                                 let _ = ev_tx.send(Event::MediaReady { chat: id, id: n, path }).await;
@@ -2297,7 +2327,7 @@ pub fn demo() -> Handle {
                             }
                         }
                         let pic = std::env::temp_dir().join("cielgram-rs-demo-link.png");
-                        if image::RgbImage::from_fn(128, 128, |x, y| image::Rgb([90, x as u8, (y * 2) as u8])).save(&pic).is_ok() && !photos {
+                        if image::RgbImage::from_fn(128, 128, |x, y| image::Rgb([90, x as u8, (y * 2) as u8])).save(&pic).is_ok() && !photos && !many {
                             let _ = ev_tx.send(Event::MediaReady { chat: id, id: 29, path: pic }).await;
                         }
                         if let Some(video) = demo_video() {
@@ -2313,7 +2343,13 @@ pub fn demo() -> Handle {
                         for (n, (_, path)) in (1..).zip(crate::sticker::demo()).filter(|_| custom) {
                             let _ = ev_tx.send(Event::EmojiReady { id: n, path }).await;
                         }
-                        for (sticker, path) in crate::sticker::demo().into_iter().filter(|_| !photos) {
+                        // Неподвижная картинка анимированных: у демо это статичный стикер.
+                        if let Some((_, path)) = crate::sticker::demo().into_iter().next() {
+                            for sticker in [28, 29] {
+                                let _ = ev_tx.send(Event::StillReady { chat: id, id: sticker, path: path.clone() }).await;
+                            }
+                        }
+                        for (sticker, path) in crate::sticker::demo().into_iter().filter(|_| !photos && !many) {
                             let _ = ev_tx.send(Event::MediaReady { chat: id, id: sticker, path }).await;
                         }
                         let pinned = Msg { id: 5, chat_id: id, outgoing: false, sender: String::new(), text: "Закреплённое сообщение: правила чата".into(), date: now, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, markup: None };

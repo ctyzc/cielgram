@@ -138,6 +138,11 @@ fn find(category: GUID, major: GUID, subtype: GUID) -> Result<IMFTransform> {
 
 impl Decoder {
     pub fn new(width: u32, height: u32) -> Result<Self> {
+        // Для проверки без декодера: CIEL_DEMO=1 CIEL_DEMO_NO_VP9=1.
+        ensure!(
+            std::env::var_os("CIEL_DEMO").is_none() || std::env::var_os("CIEL_DEMO_NO_VP9").is_none(),
+            "декодер VP9 отключён для проверки"
+        );
         let transform = {
             let _turn = turn();
             find(MFT_CATEGORY_VIDEO_DECODER, MFMediaType_Video, MFVideoFormat_VP90).context("в Windows нет декодера VP9")?
