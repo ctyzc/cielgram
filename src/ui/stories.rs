@@ -819,7 +819,12 @@ impl Cielgram {
             .children(me.then(|| {
                 button("story-delete")
                     .when(deleting, |d| d.bg(c(0xc0392b)))
-                    .on_click(cx.listener(|this, _, _, cx| this.delete_story(cx)))
+                    .on_click(cx.listener(|this, click, _, cx| {
+                        // Двойной щелчок не должен и спросить, и удалить.
+                        if !super::motion::repeated(click) {
+                            this.delete_story(cx);
+                        }
+                    }))
                     .child(if deleting { tr("Точно удалить?", "Delete for good?") } else { tr("Удалить", "Delete") })
             }))
             .child(button("story-close").on_click(cx.listener(|this, _, window, cx| this.close_story(window, cx))).child("✕"));
