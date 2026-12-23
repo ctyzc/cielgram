@@ -3,6 +3,7 @@
 mod album;
 mod contacts;
 mod emoji_text;
+mod export;
 mod filters;
 mod forum;
 mod gifs;
@@ -115,6 +116,7 @@ pub struct Cielgram {
     voice: Option<voice::Recording>,
     unsent_voice: Option<voice::Unsent>,
     groups: groups::Groups,
+    export: export::ExportUi,
     filters: filters::FilterUi,
     translations: Rc<RefCell<crate::translate::Translations>>,
     info: HashMap<i64, ChatInfo>,
@@ -324,6 +326,7 @@ impl Cielgram {
             voice: None,
             unsent_voice: None,
             groups: groups::Groups::new(window, cx),
+            export: export::ExportUi::new(window, cx),
             filters: filters::FilterUi::new(window, cx),
             translations: Default::default(),
             info: HashMap::new(),
@@ -487,6 +490,7 @@ impl Cielgram {
                 self.error = Some(e);
             }
             Event::Group(reply) => self.group_event(reply, window, cx),
+            Event::Export(reply) => self.export_event(reply, cx),
             Event::Translated { chat, id, result } => self.translated(chat, id, result, cx),
             Event::Info { chat, info } => {
                 self.info.insert(chat, info);
@@ -799,6 +803,10 @@ impl Cielgram {
                                 s.set_value("Привет ", window, cx);
                                 s.insert("😀", window, cx);
                             });
+                        }
+                        // CIEL_DEMO_EXPORT=номер чата: окно экспорта.
+                        if let Some(id) = std::env::var("CIEL_DEMO_EXPORT").ok().and_then(|v| v.parse().ok()) {
+                            self.open_export(id, cx);
                         }
                         if std::env::var_os("CIEL_DEMO_CHATMENU").is_some() {
                             self.chat_menu = Some((3, point(px(200.), px(250.))));
@@ -1369,7 +1377,8 @@ impl Cielgram {
             || self.forwarding.is_some()
             || self.video.is_some()
             || self.filters.open
-            || self.groups.covering();
+            || self.groups.covering()
+            || self.export.covering();
         if self.info_open && !covered {
             self.info_open = false;
             cx.notify();
@@ -1443,7 +1452,8 @@ impl Cielgram {
             .border_1()
             .border_color(c(0x2a2c33))
             .overflow_hidden()
-            .children(rows);
+            .children(rows)
+            .child(self.export_menu_item(chat, cx));
         let close = cx.listener(|this: &mut Self, _: &MouseDownEvent, _, cx| {
             this.chat_menu = None;
             cx.notify();
@@ -2587,10 +2597,11 @@ impl Cielgram {
         }
         let new_chat = self.group_form(cx);
         let confirm = self.group_confirm(cx);
+        let export = self.export_view(cx);
         let filters = self.filters_view(cx);
         let chat_menu = self.chat_menu.map(|(chat, pos)| self.chat_menu_view(chat, pos, cx));
         let forward = self.forwarding.map(|(from, id)| self.forward_view(from, id, cx));
-        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(confirm).children(filters)
+        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(confirm).children(filters).children(export)
     }
 
     /// Шапка открытого чата: капсула с собеседником и капсула с кнопками.

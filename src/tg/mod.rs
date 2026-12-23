@@ -14,6 +14,7 @@ use tokio::sync::mpsc;
 
 mod download;
 mod emoji;
+mod export;
 mod forum;
 mod groups;
 mod qr;
@@ -1331,6 +1332,7 @@ async fn handle_cmd(
             }
         }
         Cmd::CancelDownload { chat, id } => download::cancel((chat, id)),
+        Cmd::Export(request) => export::run(client, tx, refs, request).await,
         Cmd::Download { chat, id } => {
             let ticket = download::Ticket::new((chat, id));
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
@@ -1783,6 +1785,10 @@ pub fn demo() -> Handle {
                     }
                     Cmd::Group(request) => {
                         let _ = ev_tx.send(Event::Group(demo_groups.handle(request))).await;
+                    }
+                    // Отдельной задачей: выгрузка долгая, а отмена должна проходить.
+                    Cmd::Export(request) => {
+                        tokio::spawn(export::demo(ev_tx.clone(), request));
                     }
                     Cmd::Search { chat, query } => {
                         let q = query.to_lowercase();

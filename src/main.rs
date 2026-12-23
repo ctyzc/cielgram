@@ -4,6 +4,7 @@
 mod lang;
 mod audio;
 mod emoji;
+mod export;
 mod groups;
 mod history_cache;
 mod filters;
