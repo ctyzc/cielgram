@@ -59,6 +59,9 @@ pub enum SpanKind {
     BotCommand,
     /// Кастомный эмодзи: номер его файла у Telegram. Сам участок — обычный эмодзи взамен.
     CustomEmoji(i64),
+    /// Скрыто, пока не щёлкнут.
+    Spoiler,
+    Quote,
 }
 
 /// Участок текста сообщения с оформлением; границы — байты в `Msg::text`.
@@ -145,7 +148,7 @@ impl Msg {
     pub fn line(&self) -> String {
         match self.poll() {
             Some(p) if self.text.is_empty() => p.preview(),
-            _ => self.text.clone(),
+            _ => crate::markup::mask(&self.text, &self.spans),
         }
     }
 }
@@ -310,6 +313,8 @@ pub enum Cmd {
     StickerThumbs { ids: Vec<i64> },
     SendSticker { chat: i64, id: i64, reply_to: Option<i32> },
     SendVoice { chat: i64, voice: Voice, reply_to: Option<i32> },
+    /// Участники группы для подсказок по «@».
+    Mentions { chat: i64 },
     /// Группы и каналы: создание и участники.
     Group(crate::groups::Request),
     /// Общие медиа чата для профиля.
@@ -324,6 +329,15 @@ pub enum Cmd {
     TranslateText { ticket: u64, text: String, lang: &'static str },
     /// Когда собеседник был в сети.
     Seen { chat: i64 },
+}
+
+/// Участник, которого можно упомянуть.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mention {
+    pub id: i64,
+    pub name: String,
+    /// Имя пользователя без `@`; пустое, если его нет.
+    pub username: String,
 }
 
 /// Стикер в панели: номер его файла у Telegram и эмодзи, которому он соответствует.
@@ -397,6 +411,7 @@ pub enum Event {
     StickerSet { set: i64, stickers: Vec<Sticker> },
     StickerThumb { id: i64, path: std::path::PathBuf },
     Group(crate::groups::Reply),
+    Mentions { chat: i64, list: Vec<Mention> },
     Shared(crate::shared::Reply),
     Export(crate::export::Reply),
     Poll(crate::poll::Reply),

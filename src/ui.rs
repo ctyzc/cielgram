@@ -3,6 +3,7 @@
 mod album;
 mod bench;
 mod bots;
+mod compose;
 mod contacts;
 mod emoji_text;
 mod export;
@@ -26,6 +27,8 @@ mod sticker_tab;
 mod ticks;
 mod translate;
 mod voice;
+
+pub use compose::bind_keys;
 
 use crate::lang::tr;
 use crate::outgoing;
@@ -69,6 +72,8 @@ struct MediaState {
     polls: poll::Local,
     /// Кнопки ботов, на нажатие которых ещё не ответили.
     pressed: std::collections::HashSet<bots::Pressed>,
+    /// Сообщения, в которых открыли спойлер.
+    revealed: std::collections::HashSet<(i64, i32)>,
     /// Где в окне сейчас нарисованы фото: оттуда просмотр их открывает.
     places: Rc<RefCell<HashMap<(i64, i32), Bounds<Pixels>>>>,
 }
@@ -200,6 +205,7 @@ pub struct Cielgram {
     code: Entity<InputState>,
     password: Entity<InputState>,
     compose: Entity<InputState>,
+    composer: compose::Composer,
     forum: forum::Forum,
     /// Недописанный текст других чатов.
     drafts: Drafts,
@@ -291,7 +297,13 @@ impl Cielgram {
         cx.subscribe_in(&phone, window, on_enter(0)).detach();
         cx.subscribe_in(&code, window, on_enter(1)).detach();
         cx.subscribe_in(&password, window, on_enter(2)).detach();
-        cx.subscribe_in(&compose, window, on_enter(3)).detach();
+        // Enter при открытых подсказках подставляет выбранную, а не отправляет.
+        cx.subscribe_in(&compose, window, |this, _, ev: &InputEvent, window, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) && !this.accept_suggestion(window, cx) {
+                this.submit(3, window, cx);
+            }
+        })
+        .detach();
         cx.subscribe_in(&key_id, window, on_enter(4)).detach();
         cx.subscribe_in(&key_hash, window, on_enter(4)).detach();
         // Поиск фильтрует список по мере набора.
@@ -427,6 +439,7 @@ impl Cielgram {
             code,
             password,
             compose,
+            composer: compose::Composer::new(window, cx),
             forum: Default::default(),
             drafts: Drafts::default(),
             search,
@@ -539,6 +552,7 @@ impl Cielgram {
                 self.error = Some(e);
             }
             Event::Group(reply) => self.group_event(reply, window, cx),
+            Event::Mentions { chat, list } => self.set_mentions(chat, list, cx),
             Event::Shared(reply) => {
                 self.shared.accept(reply);
                 cx.notify();
@@ -1514,6 +1528,7 @@ impl Cielgram {
             || self.video.is_some()
             || self.filters.open
             || self.groups.covering()
+            || self.composer.covering()
             || self.export.covering();
         if self.info_open && !covered {
             self.info_open = false;
@@ -2144,7 +2159,7 @@ impl Cielgram {
             list = list.child(item(key, label, false, cx, Box::new(move |this, _, _| this.poll_action(action, id))));
         }
         if m.outgoing {
-            let text = m.text.clone();
+            let text = crate::markup::unparse(&m.text, &m.spans);
             // У опроса нет текста, который можно изменить.
             if m.poll().is_none() {
                 list = list.child(item("m-edit", tr("Изменить", "Edit"), false, cx, Box::new(move |this, window, cx| {
@@ -2776,6 +2791,7 @@ impl Cielgram {
                     }))
                     .children(self.hint_strip(cx))
                     .children(self.command_list(id, cx))
+                    .children(self.suggestion_list(id, cx))
                     .children(self.translate_panel(cx))
                     .children((!self.staged.is_empty()).then(|| self.staged_view(cx)))
                     .children(self.emoji_open.then(|| self.emoji_view(cx)))
@@ -2834,11 +2850,12 @@ impl Cielgram {
             if open { menu } else { motion::shield(menu) }
         });
         let bot_dialog = self.bot_dialog(cx);
+        let link = self.link_dialog(cx);
         let forward = self.motion.forward.sample("forward", self.forwarding, theme::BOX, window, cx).map(|((from, id), shown, open)| {
             let view = self.forward_view(from, id, shown, cx);
             if open { view } else { motion::shield(view) }
         });
-        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(confirm).children(filters).children(export).children(polls).children(scheduled).children(bot_dialog)
+        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(confirm).children(filters).children(export).children(polls).children(scheduled).children(bot_dialog).children(link)
     }
 
     /// Шапка открытого чата: капсула с собеседником и капсула с кнопками.
@@ -2939,7 +2956,7 @@ impl Cielgram {
                     .pr_1()
                     .flex()
                     .items_center()
-                    .child(div().flex_1().min_w_0().child(
+                    .child(self.compose_field(
                         Input::new(&self.compose).appearance(false).bordered(false).on_paste(move |item, _, cx| {
                             let Some(path) = save_pasted(item) else { return false };
                             weak.update(cx, |this, cx| {
@@ -2947,6 +2964,7 @@ impl Cielgram {
                             })
                             .is_ok()
                         }),
+                        cx,
                     ))
                     .children(self.translate_button(cx))
                     .children(self.scheduled_button(cx))
@@ -2979,8 +2997,9 @@ fn friendly_error(error: &str) -> String {
 
 /// Текст сообщения вместе с картинками кастомных эмодзи.
 fn message_text(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> AnyElement {
-    let Some((m, places)) = st.emoji.prepare(m) else { return rich_text(m, weak).0 };
-    let (body, layout) = rich_text(&m, weak);
+    let open = st.revealed.contains(&(m.chat_id, m.id));
+    let Some((m, places)) = st.emoji.prepare(m) else { return rich_text(m, open, weak).0 };
+    let (body, layout) = rich_text(&m, open, weak);
     match layout {
         Some(layout) => emoji_text::Inline { body, layout, places }.into_any_element(),
         None => body,
@@ -2989,7 +3008,7 @@ fn message_text(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> AnyEle
 
 /// Текст сообщения с жирным, курсивом, кодом и кликабельными ссылками; с ним его раскладка,
 /// если оформление есть.
-fn rich_text(m: &Msg, weak: &WeakEntity<Cielgram>) -> (AnyElement, Option<TextLayout>) {
+fn rich_text(m: &Msg, open: bool, weak: &WeakEntity<Cielgram>) -> (AnyElement, Option<TextLayout>) {
     // Смещения из файла на диске могут попасть в середину буквы: такое оформление пропускаем.
     let spans: Vec<&Span> = m.spans.iter().filter(|sp| sp.fits(&m.text)).collect();
     if spans.is_empty() {
@@ -3007,6 +3026,9 @@ fn rich_text(m: &Msg, weak: &WeakEntity<Cielgram>) -> (AnyElement, Option<TextLa
             into.strikethrough = Some(StrikethroughStyle { thickness: px(1.), color: Some(ink) })
         }
         SpanKind::Code => into.background_color = Some(hsla(0., 0., 0.5, 0.25)),
+        SpanKind::Quote => into.background_color = Some(hsla(0., 0., 0.5, 0.16)),
+        // Закрытый спойлер красится отдельно, поверх всего остального.
+        SpanKind::Spoiler => {}
         SpanKind::Link(_) => {
             into.underline = Some(UnderlineStyle { thickness: px(1.), color: Some(ink), wavy: false })
         }
@@ -3032,15 +3054,24 @@ fn rich_text(m: &Msg, weak: &WeakEntity<Cielgram>) -> (AnyElement, Option<TextLa
             style_of(&sp.kind, &mut st);
             any = true;
         }
+        if !open && spans.iter().any(|sp| sp.kind == SpanKind::Spoiler && sp.range.start <= a && sp.range.end >= b) {
+            let cover: Hsla = c(0x8e8f92);
+            st = HighlightStyle { color: Some(cover), background_color: Some(cover), ..Default::default() };
+            any = true;
+        }
         if any {
             highlights.push((a..b, st));
         }
     }
-    let hits: Vec<(Range<usize>, SpanKind)> = spans
+    let covered: Vec<Range<usize>> = spans.iter().filter(|sp| !open && sp.kind == SpanKind::Spoiler).map(|sp| sp.range.clone()).collect();
+    let mut hits: Vec<(Range<usize>, SpanKind)> = spans
         .iter()
         .filter(|sp| matches!(sp.kind, SpanKind::Link(_) | SpanKind::Mention(_) | SpanKind::Hashtag | SpanKind::BotCommand))
+        // Под спойлером ничего не нажимается, пока он закрыт.
+        .filter(|sp| !covered.iter().any(|r| r.start < sp.range.end && sp.range.start < r.end))
         .map(|sp| (sp.range.clone(), sp.kind.clone()))
         .collect();
+    hits.extend(covered.into_iter().map(|r| (r, SpanKind::Spoiler)));
     let styled = StyledText::new(m.text.clone()).with_highlights(highlights);
     let layout = styled.layout().clone();
     if hits.is_empty() {
@@ -3049,10 +3080,18 @@ fn rich_text(m: &Msg, weak: &WeakEntity<Cielgram>) -> (AnyElement, Option<TextLa
     let ranges: Vec<Range<usize>> = hits.iter().map(|(r, _)| r.clone()).collect();
     let text = m.text.clone();
     let weak = weak.clone();
+    let key = (m.chat_id, m.id);
     let body = InteractiveText::new(("txt", m.id as usize), styled)
         .on_click(ranges, move |ix, window, cx| {
             let Some((range, kind)) = hits.get(ix) else { return };
             match kind {
+                SpanKind::Spoiler => {
+                    weak.update(cx, |this, cx| {
+                        this.media.borrow_mut().revealed.insert(key);
+                        cx.notify();
+                    })
+                    .ok();
+                }
                 // Открываем только обычные веб-ссылки.
                 SpanKind::Link(u) if u.starts_with("http://") || u.starts_with("https://") => {
                     if !weak.update(cx, |this, cx| this.open_bot_link(u, window, cx)).unwrap_or(false) {

@@ -18,6 +18,7 @@ mod filters;
 mod privacy;
 mod translate;
 mod kept;
+mod markup;
 mod model;
 mod outgoing;
 mod phone;
@@ -89,6 +90,7 @@ fn main() {
         // Окно всегда тёмное: без этого при светлой теме Windows набранный текст чёрный на чёрном.
         gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);
         apply_font(cx);
+        ui::bind_keys(cx);
         // Демо-окна открываются на втором мониторе и не забирают фокус, чтобы не мешать.
         let aside = std::env::var_os("CIEL_DEMO").and_then(|_| {
             let main = cx.primary_display()?.id();
