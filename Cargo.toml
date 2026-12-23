@@ -31,6 +31,10 @@ getrandom = "0.3"
 image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg", "webp"] }
 qrcode = { version = "0.15.0", default-features = false }
 phonenumber = "0.3.10"
+# Звонки (src/calls): соединение и шифрование — ntgcalls (LGPL-3.0, готовая статическая библиотека,
+# при первой сборке скачивается с её релиза на GitHub), эхоподавление — sonora.
+ntgcalls = "=4.0.0-rc02"
+sonora = "0.3"
 
 # Окна мини-приложений ботов: WebView2 уже есть в Windows, загрузчик вшивается в exe.
 [dependencies.wry]

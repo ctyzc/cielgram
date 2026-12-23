@@ -343,6 +343,7 @@ pub enum Cmd {
     /// Когда собеседник был в сети.
     Seen { chat: i64 },
     Stories(crate::stories::Request),
+    Call(crate::calls::Request),
 }
 
 /// Участник, которого можно упомянуть.
@@ -439,6 +440,7 @@ pub enum Event {
     Scheduled(crate::schedule::Reply),
     Bot(crate::bots::Reply),
     Stories(crate::stories::Reply),
+    Call(crate::calls::View),
     Translated { chat: i64, id: i32, result: Result<String, String> },
     TextTranslated { ticket: u64, result: Result<String, String> },
     Seen { chat: i64, seen: crate::seen::Seen },

@@ -5,6 +5,7 @@ mod album;
 mod bench;
 pub use bench::launched;
 mod bots;
+mod call;
 mod miniapp;
 mod cleanup;
 mod compose;
@@ -159,6 +160,7 @@ pub struct Cielgram {
     export: export::ExportUi,
     filters: filters::FilterUi,
     bots: bots::Bots,
+    call: call::CallUi,
     apps: miniapp::MiniApps,
     translations: Rc<RefCell<crate::translate::Translations>>,
     /// Состояние возможностей cielgram, см. `ui/extras.rs`.
@@ -420,6 +422,7 @@ impl Cielgram {
             export: export::ExportUi::new(window, cx),
             filters: filters::FilterUi::new(window, cx),
             bots: Default::default(),
+            call: Default::default(),
             apps: Default::default(),
             translations: Default::default(),
             extra: Default::default(),
@@ -618,6 +621,7 @@ impl Cielgram {
             Event::Poll(reply) => self.poll_event(reply, cx),
             Event::Scheduled(reply) => self.schedule_event(reply, window, cx),
             Event::Bot(reply) => self.bot_reply(reply, window, cx),
+            Event::Call(view) => self.call_event(view, cx),
             Event::Translated { chat, id, result } => self.translated(chat, id, result, cx),
             Event::TextTranslated { ticket, result } => self.draft_translated(ticket, result, cx),
             Event::Seen { chat, seen } => self.seen_changed(chat, seen, cx),
@@ -3127,6 +3131,7 @@ impl Cielgram {
                     .flex()
                     .items_center()
                     .gap_1()
+                    .children(self.call_button(id, cx))
                     .children((!self.shows_topics(id)).then(|| mac::icon_button("search-toggle", if self.search_open { IconName::Close } else { IconName::Search })
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.search_open = !this.search_open;
@@ -3863,6 +3868,7 @@ impl Render for Cielgram {
         .children(viewer)
         .children(photo)
         .children(story)
+        .children(self.call_view(cx))
         .children(proxy_button)
         .children(settings)
         .child(self.updates.clone())

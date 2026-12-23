@@ -67,7 +67,7 @@ pub fn hide_main() {
     }
 }
 
-fn show_main() {
+pub fn show_main() {
     let w = main_window();
     if !w.is_null() {
         unsafe {

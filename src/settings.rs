@@ -18,6 +18,8 @@ static ENGLISH: AtomicBool = AtomicBool::new(false);
 static FONT: AtomicU8 = AtomicU8::new(16);
 static ACCENT: AtomicU8 = AtomicU8::new(0);
 static STORIES: AtomicBool = AtomicBool::new(true);
+/// Микрофон и динамики для звонков; пусто — какие по умолчанию.
+static CALL_DEVICES: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
 static FILE: OnceLock<PathBuf> = OnceLock::new();
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -48,6 +50,10 @@ struct Stored {
     accent: u8,
     #[serde(default = "yes")]
     stories: bool,
+    #[serde(default)]
+    call_mic: String,
+    #[serde(default)]
+    call_speaker: String,
 }
 
 fn normal_font() -> u8 {
@@ -74,13 +80,15 @@ pub fn load(dir: &Path) {
         set_font_size(s.font_size);
         set_accent(s.accent);
         set_stories(s.stories);
+        set_call_mic(s.call_mic);
+        set_call_speaker(s.call_speaker);
     }
     let _ = FILE.set(file);
 }
 
 pub fn save() {
     let Some(file) = FILE.get() else { return };
-    let s = Stored { notify: notify(), flash: flash(), close_to_tray: close_to_tray(), ghost: ghost(), keep_deleted: keep_deleted(), proxy: proxy(), check_updates: check_updates(), streamer: streamer(), language: language().into(), english: english(), font_size: FONT.load(Ordering::Relaxed), accent: accent(), stories: stories() };
+    let s = Stored { notify: notify(), flash: flash(), close_to_tray: close_to_tray(), ghost: ghost(), keep_deleted: keep_deleted(), proxy: proxy(), check_updates: check_updates(), streamer: streamer(), language: language().into(), english: english(), font_size: FONT.load(Ordering::Relaxed), accent: accent(), stories: stories(), call_mic: call_mic(), call_speaker: call_speaker() };
     if let Ok(bytes) = serde_json::to_vec_pretty(&s) {
         if let Some(parent) = file.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -104,6 +112,10 @@ static ACTIVE_PROXY: std::sync::Mutex<String> = std::sync::Mutex::new(String::ne
 
 pub fn active_proxy() -> String {
     ACTIVE_PROXY.lock().map(|p| p.clone()).unwrap_or_default()
+}
+/// Выбран прокси (тот, с которым подключались, или новый): звонки идти через него не умеют.
+pub fn proxied() -> bool {
+    !active_proxy().is_empty() || !proxy().is_empty()
 }
 pub fn set_active_proxy(v: &str) {
     if let Ok(mut p) = ACTIVE_PROXY.lock() {
@@ -208,6 +220,22 @@ pub fn stories() -> bool {
 }
 pub fn set_stories(v: bool) {
     STORIES.store(v, Ordering::Relaxed);
+}
+pub fn call_mic() -> String {
+    CALL_DEVICES.lock().map(|d| d.0.clone()).unwrap_or_default()
+}
+pub fn set_call_mic(v: String) {
+    if let Ok(mut d) = CALL_DEVICES.lock() {
+        d.0 = v;
+    }
+}
+pub fn call_speaker() -> String {
+    CALL_DEVICES.lock().map(|d| d.1.clone()).unwrap_or_default()
+}
+pub fn set_call_speaker(v: String) {
+    if let Ok(mut d) = CALL_DEVICES.lock() {
+        d.1 = v;
+    }
 }
 /// Режим стримера, см. `privacy`.
 pub fn streamer() -> bool {

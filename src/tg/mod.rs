@@ -15,6 +15,7 @@ use tokio::sync::mpsc;
 mod account;
 mod me;
 mod bots;
+mod calls;
 mod miniapp;
 mod cleanup;
 mod download;
@@ -797,6 +798,7 @@ async fn run(
     // Тексты и файлы идут своими очередями, чтобы сохранять порядок отправки.
     let texts = lane(&client, &tx, &refs);
     let files = lane(&client, &tx, &refs);
+    let calls = calls::Calls::spawn(client.clone(), tx.clone(), refs.clone());
 
     // grammers сам не запоминает, какие обновления уже получены: без этого после запуска
     // старые сообщения приходят заново.
@@ -809,12 +811,14 @@ async fn run(
             biased;
             cmd = cmds.recv() => {
                 let Some(cmd) = cmd else {
+                    calls.shutdown().await;
                     let _ = stream.sync_update_state().await;
                     return Ok(());
                 };
                 match cmd {
                     Cmd::Send { .. } | Cmd::Forward { .. } | Cmd::ForwardMany { .. } | Cmd::SendSticker { .. } | Cmd::Scheduled(crate::schedule::Request::Text { .. }) => { let _ = texts.send(cmd); }
                     Cmd::SendFiles { .. } | Cmd::SendVoice { .. } | Cmd::Scheduled(crate::schedule::Request::Files { .. }) => { let _ = files.send(cmd); }
+                    Cmd::Call(request) => calls.request(request),
                     Cmd::Bot(request) => {
                         tokio::spawn(bots::run(client.clone(), tx.clone(), refs.clone(), request));
                     }
@@ -895,7 +899,9 @@ async fn run(
                         let _ = tx.send(Event::Deleted { chat, ids: d.messages().to_vec() }).await;
                     }
                     Ok(Update::Raw(r)) => {
-                        if let Some(ev) = raw_event(&r.raw) {
+                        if let Some(u) = calls::update(&r.raw) {
+                            calls.update(u);
+                        } else if let Some(ev) = raw_event(&r.raw) {
                             let _ = tx.send(ev).await;
                         }
                     }
@@ -2009,6 +2015,11 @@ pub fn demo() -> Handle {
             // Сколько стикеров отправлено в демо: для номеров сообщений.
             let mut sent = 0;
             let mut forum_sent = 0;
+            let mut demo_calls = calls::Demo::default();
+            // CIEL_DEMO_CALL=in: при запуске звонит первый чат.
+            if std::env::var("CIEL_DEMO_CALL").as_deref() == Ok("in") {
+                demo_calls.incoming(&ev_tx, 1).await;
+            }
             while let Some(cmd) = cmd_rx.recv().await {
                 if with_bots && bots::demo(&cmd, &ev_tx, &mut bot_sent).await {
                     continue;
@@ -2017,6 +2028,7 @@ pub fn demo() -> Handle {
                     continue;
                 }
                 match cmd {
+                    Cmd::Call(request) => demo_calls.run(&ev_tx, request).await,
                     Cmd::Info { chat } => {
                         // Как у Telegram: участники есть только у групп (в демо это чётные номера).
                         let group = chat % 2 == 0;

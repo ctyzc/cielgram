@@ -9,6 +9,7 @@ mod atomic;
 mod audio;
 mod bots;
 mod calc;
+mod calls;
 mod clipboard_image;
 mod desktop;
 mod emoji;
