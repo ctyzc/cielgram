@@ -80,6 +80,10 @@ impl Cielgram {
 
     /// Фото чата по порядку, без скрытых фильтрами.
     fn photos(&self, chat: i64) -> Vec<i32> {
+        // Открыто из профиля: листаются фото открытой там вкладки, от старых к новым.
+        if self.info_open && self.shared.is_open(chat) {
+            return self.shared_items().iter().rev().filter(|m| m.media.as_ref().is_some_and(|i| i.kind == MediaKind::Photo)).map(|m| m.id).collect();
+        }
         let filters = self.filters.list.borrow();
         self.msgs
             .get(&chat)
@@ -100,7 +104,9 @@ impl Cielgram {
             let origin = self.media.borrow().places.borrow().get(&(v.chat, id)).copied();
             v = Viewer::new(v.chat, id, origin);
             // Дошли до самого старого из загруженных: просим ещё.
-            if at == 0 && self.selected == Some(v.chat) {
+            if at == 0 && self.info_open && self.shared.is_open(v.chat) {
+                self.shared_more(cx);
+            } else if at == 0 && self.selected == Some(v.chat) {
                 self.load_older(v.chat);
             }
         }

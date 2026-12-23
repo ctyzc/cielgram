@@ -16,6 +16,7 @@ mod motion;
 mod photo_viewer;
 mod profile;
 mod settings_view;
+mod shared;
 mod qr;
 mod sticker_tab;
 mod ticks;
@@ -128,6 +129,9 @@ pub struct Cielgram {
     /// Состояние возможностей cielgram, см. `ui/extras.rs`.
     extra: extras::State,
     info: HashMap<i64, ChatInfo>,
+    /// Общие медиа открытого профиля и меню вложения в них.
+    shared: crate::shared::Shared,
+    shared_menu: Option<(i32, Point<Pixels>)>,
     settings_open: bool,
     /// Открытый раздел настроек.
     settings_section: usize,
@@ -348,6 +352,8 @@ impl Cielgram {
             translations: Default::default(),
             extra: Default::default(),
             info: HashMap::new(),
+            shared: Default::default(),
+            shared_menu: None,
             settings_open: std::env::var_os("CIEL_DEMO_SETTINGS").is_some(),
             settings_section: 0,
             updates: cx.new(crate::update_view::Updates::new),
@@ -512,6 +518,10 @@ impl Cielgram {
                 self.error = Some(e);
             }
             Event::Group(reply) => self.group_event(reply, window, cx),
+            Event::Shared(reply) => {
+                self.shared.accept(reply);
+                cx.notify();
+            }
             Event::Export(reply) => self.export_event(reply, cx),
             Event::Translated { chat, id, result } => self.translated(chat, id, result, cx),
             Event::TextTranslated { ticket, result } => self.draft_translated(ticket, result, cx),
@@ -968,6 +978,7 @@ impl Cielgram {
                 }
             }
             Event::Deleted { chat, ids } => {
+                self.shared.remove(chat, &ids);
                 let playing = self.media.borrow().playback.map(|p| p.key);
                 if let Some(key) = playing.filter(|(c, id)| chat.is_none_or(|x| x == *c) && ids.contains(id)) {
                     self.audio.forget(key);
@@ -1591,7 +1602,9 @@ impl Cielgram {
     }
 
     fn media_info(&self, (chat, id): audio::Key) -> Option<&crate::model::MediaInfo> {
-        self.msgs.get(&chat)?.iter().find(|m| m.id == id)?.media.as_ref()
+        let here = self.msgs.get(&chat).and_then(|l| l.iter().find(|m| m.id == id)).and_then(|m| m.media.as_ref());
+        // Открытое из профиля может не быть в загруженной переписке.
+        here.or_else(|| self.shared.media((chat, id)))
     }
 
     fn is_audio(&self, key: audio::Key) -> bool {
@@ -2564,6 +2577,11 @@ impl Cielgram {
             }
         }
 
+        if !self.info_open || self.settings_open || self.selected != Some(self.shared.chat) {
+            self.shared.close();
+            self.shared_menu = None;
+        }
+
         let pane = match self.selected {
             _ if self.settings_open => self.settings_pane(cx),
             None => div()
@@ -3445,6 +3463,7 @@ impl Render for Cielgram {
                 .window_control_area(WindowControlArea::Drag)
                 .child(mac::traffic_lights())
         }))
+        .children(self.shared_menu_view(cx))
         .children(viewer)
         .children(photo)
         .children(proxy_button)

@@ -284,6 +284,8 @@ pub enum Cmd {
     SendVoice { chat: i64, voice: Voice, reply_to: Option<i32> },
     /// Группы и каналы: создание и участники.
     Group(crate::groups::Request),
+    /// Общие медиа чата для профиля.
+    Shared(crate::shared::Request),
     Export(crate::export::Request),
     Translate { chat: i64, id: i32, lang: &'static str },
     /// Перевести набранный, ещё не отправленный текст.
@@ -363,6 +365,7 @@ pub enum Event {
     StickerSet { set: i64, stickers: Vec<Sticker> },
     StickerThumb { id: i64, path: std::path::PathBuf },
     Group(crate::groups::Reply),
+    Shared(crate::shared::Reply),
     Export(crate::export::Reply),
     Translated { chat: i64, id: i32, result: Result<String, String> },
     TextTranslated { ticket: u64, result: Result<String, String> },
