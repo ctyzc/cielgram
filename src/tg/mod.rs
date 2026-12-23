@@ -23,6 +23,8 @@ mod qr;
 mod shared;
 mod shared_demo;
 mod stickers;
+mod stories;
+mod stories_demo;
 mod translate;
 
 use crate::outgoing;
@@ -760,6 +762,10 @@ async fn run(
                         let (client, tx, refs) = (client.clone(), tx.clone(), refs.clone());
                         tokio::spawn(async move { polls::run(&client, &tx, &refs, request).await });
                     }
+                    Cmd::Stories(request) => {
+                        let (client, tx, refs) = (client.clone(), tx.clone(), refs.clone());
+                        tokio::spawn(async move { stories::run(&client, &tx, &refs, request).await });
+                    }
                     cmd => {
                         let (client, tx, refs) = (client.clone(), tx.clone(), refs.clone());
                         tokio::spawn(async move { run_cmd(&client, &tx, &refs, cmd).await });
@@ -1245,6 +1251,7 @@ fn raw_event(u: &grammers_client::tl::enums::Update) -> Option<Event> {
     };
     match u {
         e::Update::MessagePoll(_) => polls::event(u),
+        e::Update::Story(_) | e::Update::ReadStories(_) => stories::event(u),
         e::Update::UserStatus(x) => Some(Event::Seen { chat: id(PeerId::user_unchecked(x.user_id)), seen: seen_of(&x.status) }),
         e::Update::UserTyping(x) => Some(Event::Typing { chat: id(PeerId::user_unchecked(x.user_id)), on: typing(&x.action) }),
         e::Update::ChatUserTyping(x) => Some(Event::Typing { chat: id(PeerId::chat_unchecked(x.chat_id)), on: typing(&x.action) }),
@@ -1810,6 +1817,11 @@ pub fn demo() -> Handle {
                 chats.splice(1..1, bots::demo_chats());
             }
             let mut bot_sent = 0;
+            // CIEL_DEMO_STORIES=1: придуманные истории и список подлиннее.
+            let with_stories = std::env::var_os("CIEL_DEMO_STORIES").is_some();
+            if with_stories {
+                chats.extend(stories_demo::chats());
+            }
             let _ = ev_tx.send(Event::Phase(Phase::Ready { me: "demo".into() })).await;
             let mut demo_groups = groups::Demo::new(&chats);
             let mut demo_polls = polls::Demo::default();
@@ -1868,6 +1880,7 @@ pub fn demo() -> Handle {
                         let _ = ev_tx.send(Event::Group(demo_groups.handle(request))).await;
                     }
                     Cmd::Shared(request) => shared_demo::run(&ev_tx, request).await,
+                    Cmd::Stories(request) if with_stories => stories_demo::run(&ev_tx, request).await,
                     Cmd::Jump { chat, id } => {
                         shared_demo::around(&ev_tx, chat, id).await;
                     }

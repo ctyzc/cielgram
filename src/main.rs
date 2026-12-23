@@ -29,6 +29,7 @@ mod sticker;
 mod sticker_check;
 mod sticker_fix;
 mod sticker_lottie;
+mod stories;
 mod tg;
 mod tray;
 mod theme;
