@@ -168,20 +168,15 @@ const ARCHIVE: usize = usize::MAX;
 
 fn window_focused() -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
-    let title: Vec<u16> = "ciel\0".encode_utf16().collect();
-    unsafe {
-        let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
-        !hwnd.is_null() && GetForegroundWindow() == hwnd
-    }
+    crate::tray::own_window().is_some_and(|hwnd| unsafe { GetForegroundWindow() == hwnd })
 }
 
 /// Мигание кнопки на панели задач, если окно не в фокусе.
 fn flash_if_unfocused() {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
-    let title: Vec<u16> = "ciel\0".encode_utf16().collect();
+    let Some(hwnd) = crate::tray::own_window() else { return };
     unsafe {
-        let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
-        if hwnd.is_null() || GetForegroundWindow() == hwnd {
+        if GetForegroundWindow() == hwnd {
             return;
         }
         let info = windows_sys::Win32::UI::WindowsAndMessaging::FLASHWINFO {

@@ -17,12 +17,12 @@ static HIDDEN: AtomicIsize = AtomicIsize::new(0);
 static PENDING: Mutex<Option<(String, String)>> = Mutex::new(None);
 
 fn main_window() -> HWND {
-    let title = wide("ciel");
-    unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) }
+    // Только своё: по одному заголовку нашлось бы и окно второй копии.
+    own_window().unwrap_or(std::ptr::null_mut())
 }
 
 /// Главное окно именно этого процесса: рядом может работать вторая копия.
-fn own_window() -> Option<HWND> {
+pub fn own_window() -> Option<HWND> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId};
     let title = wide("ciel");
     let mut w = std::ptr::null_mut();
