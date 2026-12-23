@@ -1263,60 +1263,37 @@ impl Cielgram {
             .filter(|ch| q.is_empty() || ch.name.to_lowercase().contains(&q))
             .map(|ch| (ch.id, privacy::chat_name(privacy::on(), ch)))
             .collect();
-        let rows: Vec<_> = found
+        let rows: Vec<AnyElement> = found
             .into_iter()
             .map(|(to, name)| {
-                div()
+                let picture = self.avatars.get(&to).filter(|_| !privacy::on()).cloned();
+                mac::row()
                     .id(("fwd", to as usize))
-                    .px_3()
-                    .py_2()
-                    .rounded(px(theme::R_BUTTON))
+                    .justify_start()
+                    .gap_3()
                     .cursor_pointer()
-                    .text_color(c(theme::FG))
-                    .truncate()
-                    .hover(|s| s.bg(c(theme::DIALOG_OVER)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let _ = this.tg.cmds.send(Cmd::Forward { from, to, id });
                         this.forwarding = None;
                         this.open_chat(to, window, cx);
                     }))
-                    .child(name)
+                    .child(mac::avatar(to, &name, picture, 34.))
+                    .child(div().flex_1().min_w_0().truncate().child(name))
+                    .into_any_element()
             })
             .collect();
-        let card = div()
-            .w(px(380.))
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .rounded(px(theme::R_PANEL))
-            .bg(c(theme::PANEL))
-            .border_1()
-            .border_color(c(0x2a2c33))
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .child(div().text_lg().text_color(c(theme::FG)).child(tr("Переслать", "Forward")))
-                    .child(self.pill("forward-close", "✕", cx, |this, _, cx| {
-                        this.forwarding = None;
-                        cx.notify();
-                    })),
-            )
-            .child(div().px_3().py_1().rounded(px(theme::R_BUTTON)).bg(c(theme::COMPOSE)).child(Input::new(&self.forward_search).appearance(false).bordered(false)))
-            .child(div().id("forward-list").h(px(360.)).overflow_y_scroll().children(rows));
+        let card = mac::sheet(400.)
+            .child(mac::sheet_header(
+                tr("Переслать", "Forward"),
+                mac::icon_button("forward-close", IconName::Close).on_click(cx.listener(|this, _, _, cx| {
+                    this.forwarding = None;
+                    cx.notify();
+                })),
+            ))
+            .child(mac::field(&self.forward_search))
+            .child(div().id("forward-list").h(px(360.)).overflow_y_scroll().child(mac::card(rows)));
         deferred(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(hsla(0., 0., 0., 0.55))
+            mac::overlay(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(card))
                 .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, _, cx| {
                     this.forwarding = None;
                     cx.stop_propagation();
@@ -1325,8 +1302,7 @@ impl Cielgram {
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                     this.forwarding = None;
                     cx.notify();
-                }))
-                .child(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(card)),
+                })),
         )
         .with_priority(20)
         .into_any_element()
@@ -1960,22 +1936,22 @@ impl Cielgram {
 
     // ---- отрисовка ----
 
-    fn login_view(&self, title: &str, input: &Entity<InputState>, extra: Option<AnyElement>) -> Div {
+    fn login_view(&self, title: &str, input: &Entity<InputState>, kind: u8, extra: Option<AnyElement>, cx: &mut Context<Self>) -> Div {
         div().size_full().flex().items_center().justify_center().child(
             div()
-                .w(px(360.))
-                .p_6()
-                .gap_4()
+                .w(px(340.))
                 .flex()
                 .flex_col()
-                .rounded(px(theme::R_PANEL))
-                .bg(c(theme::PANEL))
-                .child(div().text_xl().text_color(c(theme::FG)).child("ciel"))
-                .child(div().text_color(c(theme::SUB)).child(title.to_string()))
-                .child(Input::new(input))
+                .gap_3()
+                .child(div().flex().justify_center().child(mac::logo()))
+                .child(div().flex().justify_center().text_2xl().font_weight(FontWeight::SEMIBOLD).child("ciel"))
+                .child(div().w_full().text_center().pb_2().text_color(c(theme::SUB)).child(title.to_string()))
+                .child(mac::field(input))
+                .child(mac::primary("login-next", tr("Продолжить", "Continue"))
+                    .on_click(cx.listener(move |this, _, window, cx| this.submit(kind, window, cx))))
                 .children(extra)
                 .children(
-                    self.error.as_deref().map(|e| div().text_sm().text_color(c(theme::RED)).child(friendly_error(e))),
+                    self.error.as_deref().map(|e| div().w_full().text_center().text_sm().text_color(c(theme::RED)).child(friendly_error(e))),
                 ),
         )
     }
@@ -3106,44 +3082,39 @@ impl Render for Cielgram {
             Phase::NeedKeys => div().size_full().flex().items_center().justify_center().child(
                 div()
                     .w(px(440.))
-                    .p_6()
-                    .gap_3()
                     .flex()
                     .flex_col()
-                    .rounded(px(theme::R_PANEL))
-                    .bg(c(theme::PANEL))
-                    .child(div().text_xl().text_color(c(theme::FG)).child("ciel"))
-                    .child(div().text_color(c(theme::FG)).child(tr("Нужны ключи Telegram API", "Telegram API keys are needed")))
-                    .child(div().text_sm().text_color(c(theme::SUB)).child(
+                    .gap_3()
+                    .child(div().flex().justify_center().child(mac::logo()))
+                    .child(div().w_full().text_center().text_xl().font_weight(FontWeight::SEMIBOLD).child(tr("Нужны ключи Telegram API", "Telegram API keys are needed")))
+                    .child(div().w_full().text_center().text_sm().text_color(c(theme::SUB)).child(
                         tr("Откройте my.telegram.org, войдите, выберите «API development tools», создайте приложение и скопируйте api_id и api_hash сюда. Они сохранятся только на этом компьютере, в файле config.txt рядом с данными программы. Никому их не показывайте.", "Open my.telegram.org, sign in, choose “API development tools”, create an application and copy api_id and api_hash here. They are saved only on this computer, in config.txt next to the program data. Do not show them to anyone."),
                     ))
-                    .child(self.pill("open-my-telegram", tr("Открыть my.telegram.org", "Open my.telegram.org"), cx, |_, _, cx| {
-                        cx.open_url("https://my.telegram.org/apps");
-                    }))
-                    .child(Input::new(&self.key_id))
-                    .child(Input::new(&self.key_hash))
-                    .child(self.pill("keys-save", tr("Сохранить и продолжить", "Save and continue"), cx, |this, window, cx| {
-                        this.submit(4, window, cx);
-                    }))
-                    .children(self.error.clone().map(|e| div().text_sm().text_color(c(theme::RED)).child(e))),
+                    .child(mac::field(&self.key_id))
+                    .child(mac::field(&self.key_hash))
+                    .child(mac::primary("keys-save", tr("Сохранить и продолжить", "Save and continue"))
+                        .on_click(cx.listener(|this, _, window, cx| this.submit(4, window, cx))))
+                    .child(mac::link("open-my-telegram", tr("Открыть my.telegram.org", "Open my.telegram.org"))
+                        .on_click(|_, _, cx| cx.open_url("https://my.telegram.org/apps")))
+                    .children(self.error.clone().map(|e| div().w_full().text_center().text_sm().text_color(c(theme::RED)).child(e))),
             ),
             Phase::NeedPhone => {
-                let qr = self.pill("qr-open", tr("Войти по QR-коду", "Sign in with a QR code"), cx, |this, _, _| {
-                    let _ = this.tg.cmds.send(Cmd::Qr);
-                });
-                // Обёртка не даёт кнопке растянуться на всю ширину панели.
-                let qr = div().flex().justify_center().child(qr).into_any_element();
-                self.login_view(tr("Введите номер телефона", "Enter your phone number"), &self.phone, Some(qr))
+                let qr = mac::link("qr-open", tr("Войти по QR-коду", "Sign in with a QR code"))
+                    .on_click(cx.listener(|this, _, _, _| {
+                        let _ = this.tg.cmds.send(Cmd::Qr);
+                    }))
+                    .into_any_element();
+                self.login_view(tr("Введите номер телефона", "Enter your phone number"), &self.phone, 0, Some(qr), cx)
             }
             Phase::NeedQr(code) => self.qr_view(&code, cx),
-            Phase::NeedCode => self.login_view(tr("Введите код из Telegram", "Enter the code from Telegram"), &self.code, None),
+            Phase::NeedCode => self.login_view(tr("Введите код из Telegram", "Enter the code from Telegram"), &self.code, 1, None, cx),
             Phase::NeedPassword { hint } => {
                 let t = if hint.is_empty() {
                     tr("Введите облачный пароль", "Enter your cloud password").to_string()
                 } else {
                     tf!("Облачный пароль (подсказка: {hint})", "Cloud password (hint: {hint})")
                 };
-                self.login_view(&t, &self.password, None)
+                self.login_view(&t, &self.password, 2, None, cx)
             }
             Phase::Ready { .. } => self.main_view(cx),
         };

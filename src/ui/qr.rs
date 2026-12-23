@@ -3,7 +3,7 @@
 use crate::lang::tr;
 use gpui_kit::*;
 
-use super::Cielgram;
+use super::{Cielgram, mac};
 use crate::model::{Cmd, QrMatrix};
 use crate::theme::{self, c};
 
@@ -48,22 +48,19 @@ impl Cielgram {
         div().size_full().flex().items_center().justify_center().child(
             div()
                 .w(px(400.))
-                .p_6()
                 .gap_4()
                 .flex()
                 .flex_col()
                 .items_center()
-                .rounded(px(theme::R_PANEL))
-                .bg(c(theme::PANEL))
-                .child(div().text_xl().text_color(c(theme::FG)).child(tr("Вход по QR-коду", "Sign in with a QR code")))
+                .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(tr("Вход по QR-коду", "Sign in with a QR code")))
                 .child(picture)
-                .child(div().text_sm().text_color(c(theme::SUB)).child(
+                .child(div().w_full().text_center().text_sm().text_color(c(theme::SUB)).child(
                     tr("Откройте Telegram на телефоне: Настройки → Устройства → Подключить устройство, и наведите камеру на код.", "Open Telegram on your phone: Settings → Devices → Link a device, and point the camera at the code."),
                 ))
                 .children(self.error.as_deref().map(|e| div().text_sm().text_color(c(theme::RED)).child(super::friendly_error(e))))
-                .child(self.pill("qr-cancel", tr("Войти по номеру телефона", "Sign in with a phone number"), cx, |this, _, _| {
+                .child(mac::link("qr-cancel", tr("Войти по номеру телефона", "Sign in with a phone number")).on_click(cx.listener(|this, _, _, _| {
                     let _ = this.tg.cmds.send(Cmd::QrCancel);
-                })),
+                }))),
         )
     }
 }

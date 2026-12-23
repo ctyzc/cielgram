@@ -1577,12 +1577,14 @@ pub fn demo() -> Handle {
                 }
                 match cmd {
                     Cmd::Info { chat } => {
+                        // Как у Telegram: участники есть только у групп (в демо это чётные номера).
+                        let group = chat % 2 == 0;
                         let info = ChatInfo {
                             username: "anna_demo".into(),
                             phone: "+7 900 000-00-00".into(),
                             about: "Это демо-профиль: описание «о себе» из Telegram.".into(),
-                            members: 3,
-                            list: vec!["Анна".into(), "Вы".into(), "Борис".into()],
+                            members: if group { 3 } else { 0 },
+                            list: if group { vec!["Анна".into(), "Вы".into(), "Борис".into()] } else { Vec::new() },
                         };
                         let _ = ev_tx.send(Event::Info { chat, info }).await;
                     }

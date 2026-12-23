@@ -7,12 +7,13 @@ use std::{
 };
 
 use gpui_kit::{
-    component::input::{Input, InputEvent, InputState},
+    component::input::{InputEvent, InputState},
     prelude::FluentBuilder as _,
     *,
 };
 
-use super::Cielgram;
+use super::{Cielgram, mac};
+use gpui_kit::assets::IconName;
 use crate::{
     groups::{Kind, Members, Person, Rank, Reply, Request},
     model::{ChatKind, Cmd},
@@ -82,36 +83,9 @@ impl Groups {
     }
 }
 
-/// Карточка по центру поверх затемнения.
+/// Окно по центру поверх затемнения.
 fn modal(card: Div) -> AnyElement {
-    deferred(
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(hsla(0., 0., 0., 0.55))
-            .child(
-                card.p_4()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .rounded(px(theme::R_PANEL))
-                    .bg(c(theme::PANEL))
-                    .border_1()
-                    .border_color(c(0x2a2c33)),
-            ),
-    )
-    .with_priority(8)
-    .into_any_element()
-}
-
-fn field(input: &Entity<InputState>) -> Div {
-    div().px_3().py_1().rounded(px(theme::R_BUTTON)).bg(c(theme::COMPOSE)).child(Input::new(input).appearance(false).bordered(false))
+    deferred(mac::overlay(card)).with_priority(8).into_any_element()
 }
 
 /// Маленькая кнопка в строке участника.
@@ -262,23 +236,31 @@ impl Cielgram {
             (_, true) => Some(tr("Никого не нашлось", "Nobody found")),
             _ => None,
         };
-        let rows: Vec<_> = people
+        let rows: Vec<AnyElement> = people
             .into_iter()
             .map(|p| {
                 let (id, on) = (p.id, form.picked.contains(&p.id));
-                div()
+                let name = crate::privacy::person(crate::privacy::on(), p.id, &p.name);
+                mac::row()
                     .id(("pick", id as usize))
-                    .flex()
-                    .justify_between()
-                    .px_3()
-                    .py_1()
-                    .rounded(px(theme::R_BUTTON))
+                    .justify_start()
+                    .gap_3()
                     .cursor_pointer()
-                    .text_color(c(theme::FG))
-                    .hover(|s| s.bg(c(theme::DIALOG_OVER)))
-                    .when(on, |d| d.bg(c(theme::DIALOG_ACTIVE)))
-                    .child(crate::privacy::person(crate::privacy::on(), p.id, &p.name))
-                    .children(on.then_some("✓"))
+                    .child(mac::avatar(id, &name, None, 32.))
+                    .child(div().flex_1().min_w_0().truncate().child(name))
+                    // Кружок выбора, как в macOS.
+                    .child(
+                        div()
+                            .size(px(20.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(c(theme::DIALOG_ACTIVE))
+                            .when(on, |d| d.bg(c(theme::on_colors().0)).child(mac::icon(IconName::Check, 13., theme::on_colors().1))),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(form) = &mut this.groups.form {
                             if !form.picked.remove(&id) {
@@ -287,6 +269,7 @@ impl Cielgram {
                             cx.notify();
                         }
                     }))
+                    .into_any_element()
             })
             .collect();
         let (mode_new, channel) = match form.mode {
@@ -295,67 +278,49 @@ impl Cielgram {
         };
         let (busy, error, picked) = (form.busy, form.error.clone(), form.picked.len());
         let photo = form.photo.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().chars().take(28).collect::<String>());
-        let mut card = div().w(px(380.)).child(
-            div()
-                .flex()
-                .justify_between()
-                .items_center()
-                .child(div().text_lg().text_color(c(theme::FG)).child(title))
-                .child(self.pill("form-close", "✕", cx, |this, _, cx| {
-                    this.groups.form = None;
-                    cx.notify();
-                })),
-        );
+        let mut card = mac::sheet(400.).child(mac::sheet_header(
+            title,
+            mac::icon_button("form-close", IconName::Close).on_click(cx.listener(|this, _, _, cx| {
+                this.groups.form = None;
+                cx.notify();
+            })),
+        ));
         if mode_new {
             let kind = |id: &'static str, label: &str, value: bool, cx: &mut Context<Self>| {
-                div()
-                    .id(id)
-                    .px_3()
-                    .py_1()
-                    .rounded(px(theme::R_BUTTON))
-                    .text_sm()
-                    .cursor_pointer()
-                    .when(value == channel, |d| d.bg(c(theme::DIALOG_ACTIVE)))
-                    .child(label.to_string())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(Form { mode: Mode::New { channel }, .. }) = &mut this.groups.form {
-                            *channel = value;
-                            cx.notify();
-                        }
-                    }))
+                mac::segment(id, label, value == channel).on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(Form { mode: Mode::New { channel }, .. }) = &mut this.groups.form {
+                        *channel = value;
+                        cx.notify();
+                    }
+                }))
             };
             card = card
-                .child(div().flex().gap_2().child(kind("new-group", tr("Группа", "Group"), false, cx)).child(kind("new-channel", tr("Канал", "Channel"), true, cx)))
-                .child(field(&self.groups.name))
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .items_center()
-                        .child(self.pill("form-photo", tr("🖼 Фото", "🖼 Photo"), cx, |this, _, cx| this.pick_photo(cx)))
-                        .child(div().text_sm().text_color(c(theme::SUB)).truncate().child(photo.unwrap_or_else(|| tr("без фото", "no photo").into()))),
-                );
+                .child(mac::segments().child(kind("new-group", tr("Группа", "Group"), false, cx)).child(kind("new-channel", tr("Канал", "Channel"), true, cx)))
+                .child(mac::field(&self.groups.name))
+                .child(mac::card(vec![mac::row()
+                    .id("form-photo")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_photo(cx)))
+                    .child(div().flex_1().child(tr("Фото", "Photo")))
+                    .child(div().truncate().text_sm().text_color(c(theme::SUB)).child(photo.unwrap_or_else(|| tr("без фото", "no photo").into())))
+                    .child(mac::icon(IconName::ChevronRight, 15., theme::SUB))
+                    .into_any_element()]));
         }
         let count = if picked == 0 { String::new() } else { tf!("Выбрано: {picked}", "Selected: {picked}") };
         card = card
-            .child(field(&self.groups.find))
+            .child(mac::field(&self.groups.find))
             .child(
                 div()
                     .id("contact-list")
                     .h(px(220.))
                     .overflow_y_scroll()
-                    .children(empty.map(|t| div().p_2().text_sm().text_color(c(theme::SUB)).child(t)))
-                    .children(rows),
+                    .children(empty.map(mac::note))
+                    .children((!rows.is_empty()).then(|| mac::card(rows))),
             )
             .children(error.map(|e| div().text_sm().text_color(c(theme::RED)).child(e)))
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .child(div().text_sm().text_color(c(theme::SUB)).child(count))
-                    .child(self.pill("form-submit", if busy { tr("Подождите…", "Please wait…") } else { button }, cx, |this, _, cx| this.submit_form(cx))),
-            );
+            .children((!count.is_empty()).then(|| mac::note(&count)))
+            .child(mac::primary("form-submit", if busy { tr("Подождите…", "Please wait…") } else { button })
+                .on_click(cx.listener(|this, _, _, cx| this.submit_form(cx))));
         Some(modal(card))
     }
 
@@ -469,22 +434,18 @@ impl Cielgram {
     pub(super) fn group_confirm(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let confirm = self.groups.confirm.as_ref()?;
         let (text, button) = (confirm.text.clone(), confirm.button);
-        let card = div().w(px(360.)).child(div().text_color(c(theme::FG)).child(text)).child(
-            div()
-                .flex()
-                .justify_end()
-                .gap_2()
-                .child(self.pill("confirm-no", tr("Отмена", "Cancel"), cx, |this, _, cx| {
-                    this.groups.confirm = None;
-                    cx.notify();
-                }))
-                .child(self.pill("confirm-yes", button, cx, |this, _, cx| {
-                    if let Some(confirm) = this.groups.confirm.take() {
-                        this.group_request(confirm.request);
-                    }
-                    cx.notify();
-                })),
-        );
+        let card = mac::sheet(320.)
+            .child(div().w_full().text_center().child(text))
+            .child(mac::primary("confirm-yes", button).on_click(cx.listener(|this, _, _, cx| {
+                if let Some(confirm) = this.groups.confirm.take() {
+                    this.group_request(confirm.request);
+                }
+                cx.notify();
+            })))
+            .child(mac::link("confirm-no", tr("Отмена", "Cancel")).on_click(cx.listener(|this, _, _, cx| {
+                this.groups.confirm = None;
+                cx.notify();
+            })));
         Some(modal(card))
     }
 }

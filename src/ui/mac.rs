@@ -1,6 +1,14 @@
 //! Детали оформления «как в macOS»: кнопки окна, капсулы, круглые кнопки, аватары.
 
-use gpui_kit::{assets::IconName, component::Icon, prelude::FluentBuilder as _, *};
+use gpui_kit::{
+    assets::IconName,
+    component::{
+        Icon,
+        input::{Input, InputState},
+    },
+    prelude::FluentBuilder as _,
+    *,
+};
 
 use super::Cielgram;
 use crate::theme::{self, c};
@@ -40,6 +48,10 @@ pub(super) fn capsule() -> Div {
 
 /// Значок-кнопка без фона, для капсул и шапки боковой панели.
 pub(super) fn icon_button(id: &'static str, name: IconName) -> Stateful<Div> {
+    icon_button_id(id, name)
+}
+
+pub(super) fn icon_button_id(id: impl Into<ElementId>, name: IconName) -> Stateful<Div> {
     div()
         .id(id)
         .size(px(34.))
@@ -230,4 +242,113 @@ pub(super) fn switch(on: bool) -> Div {
         .when(on, |d| d.justify_end())
         // Светлый акцент: белая ручка на нём не видна, берём тёмную.
         .child(div().w(px(22.)).h(px(18.)).rounded_full().bg(c(if on && !theme::out_dark() { theme::OUT_FG } else { 0xffffff })))
+}
+
+/// Окно поверх затемнения. `priority` — кто кого перекрывает.
+pub(super) fn overlay(card: impl IntoElement) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .occlude()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(hsla(0., 0., 0., 0.55))
+        .child(card)
+}
+
+/// Листок диалога: тёмный, с тонкой обводкой; внутри карточки и капсулы.
+pub(super) fn sheet(width: f32) -> Div {
+    div()
+        .w(px(width))
+        .p_4()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .rounded(px(theme::R_PANEL))
+        .bg(c(theme::BACKDROP))
+        .border_1()
+        .border_color(c(theme::BORDER))
+}
+
+/// Заголовок по центру, кнопка закрытия слева.
+pub(super) fn sheet_header(title: &str, close: impl IntoElement) -> Div {
+    div()
+        .h(px(34.))
+        .relative()
+        .flex()
+        .items_center()
+        .child(div().absolute().inset_0().flex().items_center().justify_center().font_weight(FontWeight::SEMIBOLD).child(title.to_string()))
+        .child(close)
+}
+
+/// Поле ввода капсулой.
+pub(super) fn field(input: &Entity<InputState>) -> Div {
+    capsule().px_3().py_1().child(Input::new(input).appearance(false).bordered(false))
+}
+
+/// Главная кнопка окна во всю ширину.
+pub(super) fn primary(id: &'static str, text: &str) -> Stateful<Div> {
+    let (bg, ink) = theme::on_colors();
+    div()
+        .id(id)
+        .h(px(40.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(c(bg))
+        .text_color(c(ink))
+        .font_weight(FontWeight::SEMIBOLD)
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.85))
+        .child(text.to_string())
+}
+
+/// Текстовая ссылка под главной кнопкой.
+pub(super) fn link(id: &'static str, text: &str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .justify_center()
+        .text_sm()
+        .text_color(c(0x7ab3ff))
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.8))
+        .child(text.to_string())
+}
+
+/// Дорожка для переключателя вариантов.
+pub(super) fn segments() -> Div {
+    div().flex().gap_1().p(px(3.)).rounded_full().bg(c(theme::PANEL))
+}
+
+pub(super) fn segment(id: &'static str, text: &str, on: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_1()
+        .py_1()
+        .flex()
+        .justify_center()
+        .rounded_full()
+        .text_sm()
+        .cursor_pointer()
+        .when(on, |d| d.bg(c(theme::DIALOG_ACTIVE)))
+        .child(text.to_string())
+}
+
+/// Значок программы на экранах входа.
+pub(super) fn logo() -> Div {
+    div()
+        .size(px(88.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(linear_gradient(180., linear_color_stop(c(0x72d5fd), 0.), linear_color_stop(c(0x2a9ef1), 1.)))
+        .child(icon(IconName::Send, 40., 0xffffff))
 }

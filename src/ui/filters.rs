@@ -2,12 +2,12 @@
 
 use crate::lang::tr;
 use gpui_kit::{
-    component::input::{Input, InputEvent, InputState},
-    prelude::FluentBuilder as _,
+    component::input::{InputEvent, InputState},
     *,
 };
 
-use super::Cielgram;
+use super::{Cielgram, mac};
+use gpui_kit::assets::IconName;
 use crate::{
     filters::Filters,
     privacy,
@@ -100,93 +100,53 @@ impl Cielgram {
             .map(|f| (f.pattern.clone(), f.chat.map_or_else(|| tr("все чаты", "all chats").to_string(), name)))
             .collect();
         let empty = rows.is_empty();
-        let rows = rows.into_iter().enumerate().map(|(i, (pattern, place))| {
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .py_1()
-                .child(div().flex_1().min_w_0().truncate().text_color(c(theme::FG)).child(pattern))
-                .child(div().max_w(px(140.)).truncate().text_xs().text_color(c(theme::SUB)).child(place))
-                .child(
-                    div()
-                        .id(("filter-remove", i))
-                        .px_2()
-                        .rounded(px(8.))
-                        .cursor_pointer()
-                        .text_color(c(theme::SUB))
-                        .hover(|s| s.bg(c(theme::DIALOG_ACTIVE)))
-                        .child("✕")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.filters.list.borrow_mut().remove(i);
-                            this.refilter(cx);
-                        })),
-                )
-        });
-        let rows: Vec<_> = rows.collect();
+        let rows: Vec<AnyElement> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(i, (pattern, place))| {
+                mac::row()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().truncate().child(pattern))
+                    .child(div().max_w(px(140.)).truncate().text_xs().text_color(c(theme::SUB)).child(place))
+                    .child(mac::icon_button_id(("filter-remove", i), IconName::Close).on_click(cx.listener(move |this, _, _, cx| {
+                        this.filters.list.borrow_mut().remove(i);
+                        this.refilter(cx);
+                    })))
+                    .into_any_element()
+            })
+            .collect();
+        let here_on = self.filters.here && self.selected.is_some();
         let scope = |id: &'static str, label: &str, here: bool, cx: &mut Context<Self>| {
-            div()
-                .id(id)
-                .px_3()
-                .py_1()
-                .rounded(px(theme::R_BUTTON))
-                .text_sm()
-                .cursor_pointer()
-                .when(here == (self.filters.here && self.selected.is_some()), |d| d.bg(c(theme::DIALOG_ACTIVE)))
-                .child(label.to_string())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.filters.here = here;
-                    cx.notify();
-                }))
+            mac::segment(id, label, here == here_on).on_click(cx.listener(move |this, _, _, cx| {
+                this.filters.here = here;
+                cx.notify();
+            }))
         };
-        let mut scopes = div().flex().gap_2().child(scope("filter-all", tr("Во всех чатах", "In all chats"), false, cx));
+        let mut scopes = mac::segments().child(scope("filter-all", tr("Во всех чатах", "In all chats"), false, cx));
         if self.selected.is_some() {
             scopes = scopes.child(scope("filter-here", tr("Только в открытом", "Only in the open one"), true, cx));
         }
-        let card = div()
-            .w(px(420.))
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .rounded(px(theme::R_PANEL))
-            .bg(c(theme::PANEL))
-            .border_1()
-            .border_color(c(0x2a2c33))
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .child(div().text_lg().text_color(c(theme::FG)).child(tr("Фильтры сообщений", "Message filters")))
-                    .child(self.pill("filters-close", "✕", cx, |this, _, cx| {
-                        this.filters.open = false;
-                        cx.notify();
-                    })),
-            )
-            .child(div().text_xs().text_color(c(theme::SUB)).child(tr("Чужие сообщения с этими словами прячутся только на этом компьютере. Шаблон — регулярное выражение между косыми чертами.", "Messages from others with these words are hidden on this computer only. A pattern is a regular expression between slashes.")))
-            .child(div().px_3().py_1().rounded(px(theme::R_BUTTON)).bg(c(theme::COMPOSE)).child(Input::new(&self.filters.input).appearance(false).bordered(false)))
+        let card = mac::sheet(420.)
+            .child(mac::sheet_header(
+                tr("Фильтры сообщений", "Message filters"),
+                mac::icon_button("filters-close", IconName::Close).on_click(cx.listener(|this, _, _, cx| {
+                    this.filters.open = false;
+                    cx.notify();
+                })),
+            ))
+            .child(mac::field(&self.filters.input))
             .child(scopes)
+            .child(mac::note(tr("Чужие сообщения с этими словами прячутся только на этом компьютере. Шаблон — регулярное выражение между косыми чертами.", "Messages from others with these words are hidden on this computer only. A pattern is a regular expression between slashes.")))
             .children(self.filters.error.map(|e| div().text_sm().text_color(c(theme::RED)).child(e)))
             .child(
                 div()
                     .id("filter-list")
                     .max_h(px(260.))
                     .overflow_y_scroll()
-                    .children(empty.then(|| div().text_sm().text_color(c(theme::SUB)).child(tr("Фильтров пока нет", "No filters yet"))))
-                    .children(rows),
+                    .children(empty.then(|| mac::note(tr("Фильтров пока нет", "No filters yet"))))
+                    .children((!empty).then(|| mac::card(rows))),
             );
-        let backdrop = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(hsla(0., 0., 0., 0.55))
-            .child(card);
+        let backdrop = mac::overlay(card);
         Some(deferred(backdrop).with_priority(20).into_any_element())
     }
 }

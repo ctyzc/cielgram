@@ -9,14 +9,17 @@ use crate::{
     theme::{self, c},
 };
 
+/// Плитки значков серые, как в macOS.
+const TILE: u32 = 0x636366;
+
 /// Разделы настроек: значок, цвет плитки, названия.
 const SECTIONS: [(IconName, u32, &str, &str); 6] = [
-    (IconName::Settings, 0x8e8e93, "Основные", "General"),
-    (IconName::Bell, 0xff453a, "Уведомления", "Notifications"),
-    (IconName::Lock, 0x636366, "Конфиденциальность", "Privacy"),
-    (IconName::Palette, 0x0a84ff, "Оформление", "Appearance"),
-    (IconName::HardDrive, 0x30b158, "Данные и память", "Data and Storage"),
-    (IconName::Globe, 0x5e5ce6, "Прокси", "Proxy"),
+    (IconName::Settings, TILE, "Основные", "General"),
+    (IconName::Bell, TILE, "Уведомления", "Notifications"),
+    (IconName::Lock, TILE, "Конфиденциальность", "Privacy"),
+    (IconName::Palette, TILE, "Оформление", "Appearance"),
+    (IconName::HardDrive, TILE, "Данные и память", "Data and Storage"),
+    (IconName::Globe, TILE, "Прокси", "Proxy"),
 ];
 
 impl Cielgram {
