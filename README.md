@@ -35,7 +35,7 @@
 - **Fast with big accounts**: only the visible chats, contacts and messages are built.
 - **Everyday chatting**: login by phone and code, cloud password or QR code; chat list with folders, search and contacts; groups with topics; send, reply, edit, delete; reactions; pinned messages; read marks; selecting several messages; formatting with keys and menu; suggestions for @members and :emoji.
 - **Text and media**: rich text and link previews; photos with a viewer, albums, GIFs, animated stickers, custom emoji; voice recording and playback; video in the window; shared media in profiles; sending files by 📎, drag and drop or Ctrl+V.
-- **Stories, polls and bots**: view stories with replies and reactions, post your own photo or video story and delete it; create and vote in polls and quizzes; bot buttons, keyboards and commands.
+- **Stories, polls and bots**: view stories with replies and reactions, post your own photo or video story and delete it; create and vote in polls and quizzes; bot buttons, keyboards, commands and mini apps (in a WebView2 window).
 - **Groups and channels**: create them; edit name, photo, link, invite links, join requests, permissions, admins, bans and topics; upgrade a basic group.
 - **Account**: your profile, active devices, privacy settings and the blocked list.
 - **Also**: silent and scheduled sending; chat export to HTML and JSON; translation by Telegram; message filters.
@@ -77,7 +77,7 @@ $env:CIEL_DEMO = "1"; cargo run --release
 
 ## Status
 
-Usable for daily reading and writing. **Not there yet:** calls, MTProxy, bot mini apps, payments and Premium features, several accounts in one window. The newest features have had little testing on real accounts. See the [roadmap](docs/ROADMAP.md) and the list of [concrete tasks](docs/TASKS.md).
+Usable for daily reading and writing. **Not there yet:** calls, payments and Premium features, several accounts in one window. The newest features have had little testing on real accounts. See the [roadmap](docs/ROADMAP.md) and the list of [concrete tasks](docs/TASKS.md).
 
 ## Join in
 
@@ -95,7 +95,7 @@ Pick a task from [docs/TASKS.md](docs/TASKS.md): each one says what to do, where
 
 **Что уже есть:** вход по номеру и коду, облачному паролю или QR; список чатов с папками, поиском и контактами; группы с темами; отправка, ответ, правка, удаление, реакции, закреплённые, отметки о прочтении; выделение нескольких сообщений; оформление текста и подсказки по @участникам и :эмодзи; фото с просмотрщиком, альбомы, GIF, анимированные стикеры, кастомные эмодзи; запись и проигрывание голосовых, видео в окне, общие медиа в профиле; просмотр историй; опросы и викторины; кнопки и команды ботов; создание и настройка групп и каналов; свой профиль, устройства, приватность и чёрный список; отправка без звука и по расписанию; экспорт чата; перевод; фильтры сообщений; режим призрака, режим стримера и сохранение удалённых и изменённых; значок в трее и уведомления.
 
-**Чего пока нет:** звонков, публикации своих историй, MTProxy, мини-приложений ботов, оплаты и функций Premium, нескольких аккаунтов в одном окне. Самые новые функции мало проверялись на настоящих аккаунтах.
+**Чего пока нет:** звонков, оплаты и функций Premium, нескольких аккаунтов в одном окне. Самые новые функции мало проверялись на настоящих аккаунтах.
 
 **Установка:** скачайте на странице [Releases](https://github.com/ctyzc/cielgram/releases/latest) установщик `cielgram-setup-vX.Y.Z.exe` (права администратора не нужны; установленная копия сама предлагает обновления) или zip, который можно распаковать куда угодно. Если в вашей сборке нет вшитых ключей (например, при сборке из исходников), первый экран попросит ваши `api_id` и `api_hash`: получите их на <https://my.telegram.org> (API development tools) и вставьте. Они сохранятся только на вашем компьютере, в `%APPDATA%\cielgram-rs\config.txt`. Не публикуйте эти значения.
 

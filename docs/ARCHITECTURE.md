@@ -20,6 +20,8 @@ src/
   account.rs, me.rs          devices, privacy, blocked list; own profile
   groups.rs, manage.rs       creating and editing groups and channels
   bots.rs, poll.rs, stories.rs, schedule.rs, shared.rs, seen.rs, calc.rs, translate.rs, privacy.rs
+  mtproxy.rs         MTProxy behind a local SOCKS5, so the Telegram library does not change
+  miniapp/           bot mini apps: the page protocol and a separate window with two WebView2
   update.rs, update_view.rs  new releases
   tg/mod.rs          the network thread: tokio + grammers; handles Cmd, produces Event; demo mode
   tg/                one file per feature: account, bots, cleanup, download, emoji, export, forum, groups,

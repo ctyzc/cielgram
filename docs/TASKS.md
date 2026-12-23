@@ -13,12 +13,12 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) first: it explains the `Cmd` / `Event` r
 | 10–13 | Mute and archive, drafts, jump to a message, QR login ✅ | | |
 | 14 | Several accounts in one window | L | yes |
 | 15 | Create and manage groups and channels ✅ | | |
-| 16 | MTProxy (SOCKS5 already works) | M | yes |
+| 16 | SOCKS5 and MTProxy ✅ (not yet tried with a real MTProxy) | | |
 | 17–21 | Settings, download progress, kept messages, ghost mode, installer and auto-update ✅ | | |
 | 22 | More tests for `tg` helpers (entities, media info) | S | no |
 | 23 | Voice and video calls | L | yes |
 | 24 | Posting your own stories ✅ (not yet tried on a real account) | | |
-| 25 | Bot mini apps | L | yes |
+| 25 | Bot mini apps ✅ (not yet tried with a real bot) | | |
 
 Done tasks are kept as one line each; their history is in git.
 
@@ -29,10 +29,6 @@ Done tasks are kept as one line each; their history is in git.
 **Where:** `data_dir()` in `src/main.rs`, `spawn` in `src/tg/mod.rs`, an account switcher in the settings sidebar. Every global cache in `src/tg` must be emptied on a switch: access keys differ between accounts and message numbers repeat.
 **Done when:** two accounts can be signed in and switched, and nothing of one shows up in the other. Coordinate in the issue first: there is work in progress.
 
-## 16. MTProxy
-**Where:** the connection settings in `src/tg/mod.rs`, the Proxy section of the settings.
-**Done when:** the app works through an MTProxy link.
-
 ## 22. Tests for helpers / Тесты помощников
 **Where:** `spans()`, `media_info()`, `service_text()` in `src/tg/mod.rs`; move the pure parts into functions that take plain data.
 **Done when:** `cargo test` covers emoji and Cyrillic offsets.
@@ -40,7 +36,3 @@ Done tasks are kept as one line each; their history is in git.
 ## 23. Calls / Звонки
 **What:** one-to-one voice calls first. Telegram calls need its own key exchange and media transport, so start with a short design note in the issue.
 **Done when:** a call with an official client connects and both sides hear each other.
-
-## 25. Bot mini apps / Мини-приложения ботов
-**What:** mini apps are web pages; this needs a web view, which the app does not have. Propose the approach in the issue first.
-**Done when:** a bot's mini app opens and can send data back.

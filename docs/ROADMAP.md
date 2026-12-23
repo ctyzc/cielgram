@@ -7,9 +7,9 @@ Status of each stage. The concrete tasks live in [TASKS.md](TASKS.md). / Кон�
 | 1. MVP | Login, chat list, history, sending text, new messages, theme, animations | ✅ done |
 | 2. Daily chatting | Formatting and links, reply, edit, delete, reactions, avatars, search, folders, pinned, read marks, typing, cache, notifications, tray, selection, suggestions | ✅ done |
 | 3. Media | Photos and viewer, files, voice, audio, video, GIF, stickers, custom emoji, shared media | ✅ done |
-| 4. Groups, profiles, settings | Profiles, group and channel management, own profile, devices, privacy, blocked list | 🔶 several accounts and MTProxy are missing |
+| 4. Groups, profiles, settings | Profiles, group and channel management, own profile, devices, privacy, blocked list | 🔶 several accounts are missing |
 | 5. Extra features | Ghost mode, kept messages, filters, streamer mode, translation, chat export, scheduled sending | ✅ done |
-| 6. Heavy things | Stories, polls, bots, installer and auto-update; calls, mini apps, payments, Premium | 🔶 calls, mini apps and payments are missing |
+| 6. Heavy things | Stories, polls, bots, installer and auto-update; mini apps, calls, payments, Premium | 🔶 calls and payments are missing |
 
 ## Principles / Принципы
 
