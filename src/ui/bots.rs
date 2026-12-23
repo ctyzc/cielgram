@@ -248,7 +248,7 @@ impl Cielgram {
         match action {
             Action::Send => {
                 // В группе бот узнаёт, что отвечают ему, по ответу на его сообщение.
-                if self.reply.is_none() && self.bot_kind(chat) == Some(ChatKind::Group) {
+                if self.reply.is_none() && !crate::migrated::is_old(msg) && self.bot_kind(chat) == Some(ChatKind::Group) {
                     self.reply = Some(msg);
                 }
                 let reply_to = self.take_reply();
@@ -265,7 +265,7 @@ impl Cielgram {
 
     /// Бот попросил ответить на своё сообщение: ставим ответ на него.
     pub(super) fn bot_force_reply(&mut self, m: &Msg) {
-        if !m.outgoing && matches!(m.markup.as_deref(), Some(Markup::ForceReply)) && self.editing.is_none() {
+        if !m.outgoing && !crate::migrated::is_old(m.id) && matches!(m.markup.as_deref(), Some(Markup::ForceReply)) && self.editing.is_none() {
             self.reply = Some(m.id);
         }
     }

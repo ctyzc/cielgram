@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use super::{Tx, migrated, previews, to_msg};
 use crate::{
     lang::tr,
-    migrated::{is_old, real},
+    migrated::{old_id, split},
     model::{Cmd, Event},
 };
 
@@ -20,11 +20,10 @@ pub(super) async fn run(client: &Client, tx: &Tx, refs: &HashMap<i64, PeerRef>, 
         Cmd::ForwardMany { from, to, ids } => {
             let (source, target) = (peer(from)?, peer(to)?);
             // Сначала те, что из старой группы: они старше. За один запрос Telegram берёт не больше ста.
-            let (old, new): (Vec<i32>, Vec<i32>) = ids.into_iter().partition(|id| is_old(*id));
+            let (old, new) = split(ids);
             let mut parts = Vec::new();
             if let Some(first) = old.first() {
-                let (old_source, _) = migrated::route(client, from, source, *first).await?;
-                let old: Vec<i32> = old.iter().map(|id| real(*id)).collect();
+                let (old_source, _) = migrated::route(client, from, source, old_id(*first)).await?;
                 parts.extend(old.chunks(100).map(|part| (old_source, part.to_vec())));
             }
             parts.extend(new.chunks(100).map(|part| (source, part.to_vec())));
@@ -41,11 +40,11 @@ pub(super) async fn run(client: &Client, tx: &Tx, refs: &HashMap<i64, PeerRef>, 
         }
         Cmd::DeleteMany { chat, ids, revoke } => {
             let peer = peer(chat)?;
-            let (old, ids): (Vec<i32>, Vec<i32>) = ids.into_iter().partition(|id| is_old(*id));
+            let (old, ids) = split(ids);
             for part in old.chunks(100) {
                 // В супергруппе окно обещает удаление у всех: и для старой части так же.
-                client.invoke(&tl::functions::messages::DeleteMessages { revoke: true, id: part.iter().map(|id| real(*id)).collect() }).await?;
-                let _ = tx.send(Event::Deleted { chat: Some(chat), ids: part.to_vec() }).await;
+                client.invoke(&tl::functions::messages::DeleteMessages { revoke: true, id: part.to_vec() }).await?;
+                let _ = tx.send(Event::Deleted { chat: Some(chat), ids: part.iter().map(|id| old_id(*id)).collect() }).await;
             }
             for part in ids.chunks(100) {
                 if peer.id.kind() == PeerKind::Channel {

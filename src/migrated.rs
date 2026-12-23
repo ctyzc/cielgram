@@ -23,6 +23,13 @@ pub fn real(id: i32) -> i32 {
     if is_old(id) { id.wrapping_sub(i32::MIN) } else { id }
 }
 
+/// Делит выбранные в ленте на старые (уже с настоящими номерами у Telegram) и новые:
+/// одинаковые номера из двух чатов не должны попасть в один запрос.
+pub fn split(ids: Vec<i32>) -> (Vec<i32>, Vec<i32>) {
+    let (old, new): (Vec<i32>, Vec<i32>) = ids.into_iter().partition(|id| is_old(*id));
+    (old.into_iter().map(real).collect(), new)
+}
+
 /// Обычная группа, из которой получилась супергруппа.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Old {
@@ -100,6 +107,12 @@ mod tests {
             assert_eq!(real(old_id(id)), id);
             assert_eq!(real(id), id);
         }
+    }
+
+    #[test]
+    fn a_selection_with_the_same_number_in_both_chats_stays_apart() {
+        assert_eq!(split(vec![old_id(40), old_id(41), 40]), (vec![40, 41], vec![40]));
+        assert_eq!(split(vec![7]), (vec![], vec![7]));
     }
 
     #[test]
