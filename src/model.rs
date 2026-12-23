@@ -129,6 +129,13 @@ pub struct MediaInfo {
     pub animated: bool,
 }
 
+impl Span {
+    /// Участок не пуст, лежит в тексте и не режет букву пополам.
+    pub fn fits(&self, text: &str) -> bool {
+        !self.range.is_empty() && text.get(self.range.clone()).is_some()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Msg {
     pub id: i32,
@@ -645,6 +652,15 @@ mod tests {
                 list.splice(range, new[after - count..after].iter().copied());
             }
             assert_eq!(list, new, "{old:?} -> {new:?}");
+        }
+    }
+
+    #[test]
+    fn formatting_that_cuts_a_letter_is_dropped() {
+        let fits = |range| Span { range, kind: SpanKind::Bold }.fits("да ok");
+        assert!(fits(0..4) && fits(5..7));
+        for bad in [1..4, 0..3, 5..99, 9..12, 3..3] {
+            assert!(!fits(bad.clone()), "{bad:?}");
         }
     }
 }

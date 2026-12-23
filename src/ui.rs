@@ -659,6 +659,9 @@ impl Cielgram {
                     let mut msgs = msgs;
                     let before = self.msgs.get(&chat).cloned().unwrap_or_default();
                     self.note_missed(chat, &before, &msgs);
+                    if self.keep_place(chat, &msgs, cx) {
+                        return;
+                    }
                     // Пока человек читает выше, уже подгруженное старое остаётся на месте.
                     if self.selected == Some(chat) && self.scroller.read(cx).is_scrolled_up() {
                         if let Some(at) = msgs.first().and_then(|first| before.iter().position(|m| m.id == first.id)) {
@@ -943,6 +946,32 @@ impl Cielgram {
             self.refresh_list(true, true, cx);
         }
         self.reload(chat);
+    }
+
+    /// Свежий ответ не смыкается с показанным (пришло слишком много), а человек читает выше:
+    /// показанное остаётся как кусок старой переписки, к новым ведёт «К последним».
+    fn keep_place(&mut self, chat: i64, fresh: &[Msg], cx: &mut Context<Self>) -> bool {
+        if self.selected != Some(chat) || self.detached.contains(&chat) || !self.scroller.read(cx).is_scrolled_up() {
+            return false;
+        }
+        let Some(list) = self.msgs.get_mut(&chat) else { return false };
+        let seen = list.iter().filter(|m| !self.live.contains(&(chat, m.id))).map(|m| m.id).max();
+        if !matches!((fresh.first(), seen), (Some(first), Some(seen)) if first.id > seen) {
+            return false;
+        }
+        let seen = seen.unwrap_or(0);
+        list.retain(|m| m.id <= seen);
+        self.detached.insert(chat);
+        self.loaded.insert(chat);
+        self.ready.insert(chat);
+        self.older_pending = None;
+        if !self.is_forum(chat) {
+            crate::history_cache::save(chat, fresh);
+        }
+        self.apply_read(chat);
+        self.show_fresh(cx);
+        cx.notify();
+        true
     }
 
     /// Пока мы не слушали, что-то могли удалить или изменить: при включённом сохранении
@@ -1616,7 +1645,7 @@ impl Cielgram {
         if self.older_pending == Some((chat, first)) {
             return;
         }
-        if self.scroller.read(cx).logical_scroll_top().item_ix > 0 {
+        if self.scroller.read(cx).logical_scroll_top().item_ix >= 3 {
             return;
         }
         self.older_pending = Some((chat, first));
@@ -2423,7 +2452,15 @@ impl Cielgram {
         let filter_list = self.filters.list.clone();
         let translations = self.translations.clone();
         let this = cx.entity().downgrade();
-        let list = MessageScroller::new("history", self.scroller.clone(), move |ix, _, _| {
+        let list = MessageScroller::new("history", self.scroller.clone(), move |ix, _, cx| {
+            // Список сообщает только о смене «прокручено / внизу», но не о том, что дошли до начала.
+            // Поэтому спрашиваем о старых, когда рисуются первые строки.
+            if ix < 3 {
+                let this = this.clone();
+                cx.defer(move |cx| {
+                    this.update(cx, |this, cx| this.check_top(cx)).ok();
+                });
+            }
             let all = shown.borrow();
             // Просвет между сообщениями ставим сами: у пустой строки альбома его быть не должно.
             let last = ix + 1 == all.len();
@@ -2713,7 +2750,9 @@ fn message_text(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> AnyEle
 /// Текст сообщения с жирным, курсивом, кодом и кликабельными ссылками; с ним его раскладка,
 /// если оформление есть.
 fn rich_text(m: &Msg, weak: &WeakEntity<Cielgram>) -> (AnyElement, Option<TextLayout>) {
-    if m.spans.is_empty() {
+    // Смещения из файла на диске могут попасть в середину буквы: такое оформление пропускаем.
+    let spans: Vec<&Span> = m.spans.iter().filter(|sp| sp.fits(&m.text)).collect();
+    if spans.is_empty() {
         return (m.text.clone().into_any_element(), None);
     }
     let ink = if m.outgoing { c(theme::OUT_FG) } else { c(theme::FG) };
@@ -2738,9 +2777,9 @@ fn rich_text(m: &Msg, weak: &WeakEntity<Cielgram>) -> (AnyElement, Option<TextLa
     };
     // Участки могут перекрываться (жирный + ссылка): режем по границам и складываем стили.
     let mut cuts: Vec<usize> = vec![0, m.text.len()];
-    for sp in &m.spans {
-        cuts.push(sp.range.start.min(m.text.len()));
-        cuts.push(sp.range.end.min(m.text.len()));
+    for sp in &spans {
+        cuts.push(sp.range.start);
+        cuts.push(sp.range.end);
     }
     cuts.sort_unstable();
     cuts.dedup();
@@ -2749,7 +2788,7 @@ fn rich_text(m: &Msg, weak: &WeakEntity<Cielgram>) -> (AnyElement, Option<TextLa
         let (a, b) = (w[0], w[1]);
         let mut st = HighlightStyle::default();
         let mut any = false;
-        for sp in m.spans.iter().filter(|sp: &&Span| sp.range.start <= a && sp.range.end >= b) {
+        for sp in spans.iter().filter(|sp| sp.range.start <= a && sp.range.end >= b) {
             style_of(&sp.kind, &mut st);
             any = true;
         }
@@ -2757,8 +2796,7 @@ fn rich_text(m: &Msg, weak: &WeakEntity<Cielgram>) -> (AnyElement, Option<TextLa
             highlights.push((a..b, st));
         }
     }
-    let hits: Vec<(Range<usize>, SpanKind)> = m
-        .spans
+    let hits: Vec<(Range<usize>, SpanKind)> = spans
         .iter()
         .filter(|sp| matches!(sp.kind, SpanKind::Link(_) | SpanKind::Mention(_) | SpanKind::Hashtag))
         .map(|sp| (sp.range.clone(), sp.kind.clone()))

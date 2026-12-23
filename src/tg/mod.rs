@@ -1607,6 +1607,14 @@ pub fn demo() -> Handle {
                             .collect();
                         let _ = ev_tx.send(Event::SearchResults { chat, query, msgs }).await;
                     }
+                    Cmd::LoadOlder { chat, before_id } => {
+                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                        let msgs: Vec<Msg> = (before_id - 20..before_id)
+                            .filter(|i| *i > -60)
+                            .map(|i| Msg { id: i, chat_id: chat, outgoing: false, sender: "Анна".into(), text: format!("Старое сообщение {i}"), date: now - 60 * (31 - i as i64), reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0 })
+                            .collect();
+                        let _ = ev_tx.send(Event::History { chat, msgs, older: true }).await;
+                    }
                     Cmd::OpenChat(id) => {
                         // CIEL_DEMO_DELAY=мс: история приходит с задержкой, как по медленной сети.
                         if let Some(ms) = std::env::var("CIEL_DEMO_DELAY").ok().and_then(|v| v.parse().ok()) {
