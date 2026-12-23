@@ -704,7 +704,10 @@ impl Cielgram {
         let scale = window.scale_factor();
         // Вертикальный кадр посередине, как на телефоне.
         let height = (view.height / px(1.) - 100.).max(240.);
-        let width = (height * 9. / 16.).min(view.width / px(1.) - 160.).max(200.);
+        // Уже 300 не становимся: в низком окне поле ответа и реакции не помещались.
+        let width = (height * 9. / 16.).max(300.).min(view.width / px(1.) - 160.).max(200.);
+        // Под шапкой и ответом кадр ниже колонки: картинку вписываем в то, что остаётся.
+        let tall = (height - 100.).max(160.);
 
         let path = self.stories.files.get(&at).cloned();
         let failed = self.stories.failed.get(&at).cloned();
@@ -718,7 +721,7 @@ impl Cielgram {
                 v.loaded = Some(key);
                 let size = full.size(0);
                 let (w, h) = (i32::from(size.width) as f32 / scale, i32::from(size.height) as f32 / scale);
-                let k = (width / w).min(height / h);
+                let k = (width / w).min(tall / h);
                 media = Some(img(ImageSource::from(full)).w(px(w * k)).h(px(h * k)).into_any_element());
             }
         }

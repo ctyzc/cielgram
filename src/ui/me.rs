@@ -285,9 +285,9 @@ impl Cielgram {
     }
 
     fn pick_my_photo(&mut self, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(tr("Выбрать фото", "Choose a photo").into()) });
+        let paths = crate::desktop::pick(cx, PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(tr("Выбрать фото", "Choose a photo").into()) });
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(mut paths))) = paths.await else { return };
+            let Some(mut paths) = paths.await else { return };
             let Some(path) = paths.pop() else { return };
             this.update(cx, |this, cx| {
                 this.me_request(Request::SetPhoto(path));

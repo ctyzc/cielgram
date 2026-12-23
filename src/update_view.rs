@@ -76,7 +76,7 @@ impl Updates {
         let State::Available(release) = &self.state else { return };
         let release = release.clone();
         let Some(dir) = update::installed_dir() else {
-            cx.open_url(&release.page());
+            crate::desktop::open_url(cx, &release.page());
             return;
         };
         let done = Arc::new(AtomicU64::new(0));

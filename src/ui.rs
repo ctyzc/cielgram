@@ -85,6 +85,9 @@ struct MediaState {
 }
 
 fn open_path(path: &std::path::Path) {
+    if crate::desktop::demo() {
+        return;
+    }
     let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
 }
 
@@ -1380,7 +1383,7 @@ impl Cielgram {
             self.open_chat(id, window, cx);
         } else if self.open_bot_link(&format!("https://t.me/{who}"), window, cx) {
         } else if !who.is_empty() && who.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && who.parse::<i64>().is_err() {
-            cx.open_url(&format!("https://t.me/{who}"));
+            crate::desktop::open_url(cx, &format!("https://t.me/{who}"));
         }
     }
 
@@ -2058,14 +2061,14 @@ impl Cielgram {
     }
 
     fn pick_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions {
+        let rx = crate::desktop::pick(cx, PathPromptOptions {
             files: true,
             directories: false,
             multiple: true,
             prompt: None,
         });
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await {
+            if let Some(paths) = rx.await {
                 this.update_in(cx, |this, _, cx| this.stage(paths, cx)).ok();
             }
         })
@@ -3188,7 +3191,7 @@ fn rich_text(m: &Msg, open: bool, weak: &WeakEntity<Cielgram>) -> (AnyElement, O
                 // Открываем только обычные веб-ссылки.
                 SpanKind::Link(u) if u.starts_with("http://") || u.starts_with("https://") => {
                     if !weak.update(cx, |this, cx| this.open_bot_link(u, window, cx)).unwrap_or(false) {
-                        cx.open_url(u);
+                        crate::desktop::open_url(cx, u);
                     }
                 }
                 SpanKind::BotCommand => {
@@ -3259,7 +3262,7 @@ fn link_card(m: &Msg, st: &MediaState) -> Option<AnyElement> {
             .cursor_pointer()
             .on_click(move |_, _, cx| {
                 if url.starts_with("http://") || url.starts_with("https://") {
-                    cx.open_url(&url);
+                    crate::desktop::open_url(cx, &url);
                 }
             })
             .child(
@@ -3672,7 +3675,7 @@ impl Render for Cielgram {
                     .child(mac::primary("keys-save", tr("Сохранить и продолжить", "Save and continue"))
                         .on_click(cx.listener(|this, _, window, cx| this.submit(4, window, cx))))
                     .child(mac::link("open-my-telegram", tr("Открыть my.telegram.org", "Open my.telegram.org"))
-                        .on_click(|_, _, cx| cx.open_url("https://my.telegram.org/apps")))
+                        .on_click(|_, _, cx| crate::desktop::open_url(cx, "https://my.telegram.org/apps")))
                     .children(self.error.clone().map(|e| div().w_full().text_center().text_sm().text_color(c(theme::RED)).child(e))),
             ),
             Phase::NeedPhone => {

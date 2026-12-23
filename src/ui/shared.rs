@@ -276,7 +276,7 @@ impl Cielgram {
                     .hover(|s| s.bg(c(theme::DIALOG_OVER)))
                     .on_click(move |_, _, cx| {
                         if let Some(u) = &first {
-                            cx.open_url(u);
+                            crate::desktop::open_url(cx, u);
                         }
                     })
                     .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(title))

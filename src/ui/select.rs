@@ -207,11 +207,14 @@ impl Cielgram {
                 .px_2()
                 .flex()
                 .items_center()
+                // В узком окне кнопки уходят на вторую строку, а не выдавливают счётчик.
+                .flex_wrap()
+                .justify_end()
                 .gap_1()
                 .child(mac::icon_button("sel-close", IconName::Close).on_click(cx.listener(|this, _, _, cx| {
                     this.end_selection(cx);
                 })))
-                .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).child(tf!("Выбрано: {count}", "Selected: {count}")))
+                .child(div().flex_1().whitespace_nowrap().text_sm().font_weight(FontWeight::SEMIBOLD).child(tf!("Выбрано: {count}", "Selected: {count}")))
                 .child(button("sel-forward", IconName::Forward, tr("Переслать", "Forward"), theme::FG)
                     .on_click(cx.listener(|this, _, window, cx| this.forward_selection(window, cx))))
                 .child(button("sel-copy", IconName::Copy, tr("Копировать", "Copy"), theme::FG)
