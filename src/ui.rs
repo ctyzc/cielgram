@@ -394,7 +394,7 @@ impl Cielgram {
             }
             Event::SendFailed { chat, text, reply_to, edit, error } => {
                 self.error = Some(tf!("Не отправлено: {error}", "Not sent: {error}"));
-                if !text.is_empty() {
+                if !text.is_empty() && !self.failed_elsewhere(chat, &text, reply_to, edit) {
                     if self.selected == Some(chat) {
                         let typed = self.compose.read(cx).value().to_string();
                         let back = if typed.is_empty() { text } else { format!("{text} {typed}") };

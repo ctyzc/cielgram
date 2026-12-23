@@ -753,13 +753,13 @@ async fn send_album(
     album: Vec<(PathBuf, outgoing::Kind)>,
     caption: &str,
     reply_to: Option<i32>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<i32>> {
     let mut ups = Vec::new();
     for (path, kind) in album {
         ups.push(upload(client, path, kind).await?);
     }
     let sent = if ups.len() == 1 {
-        let Some(u) = ups.pop() else { return Ok(()) };
+        let Some(u) = ups.pop() else { return Ok(None) };
         let msg = grammers_client::message::InputMessage::new().text(caption).reply_to(reply_to);
         let msg = match (u.kind, u.video) {
             (outgoing::Kind::Photo, _) => msg.photo(u.file),
@@ -785,16 +785,20 @@ async fn send_album(
         client.send_album(peer, medias).await?
     };
     let lost = sent.iter().filter(|m| m.is_none()).count();
+    // Тема форума, в которую легло отправленное: туда же пойдут следующие части.
+    let mut topic = None;
     for m in sent.into_iter().flatten() {
         if let Some(p) = previews() {
             p.want(client, tx, chat, &m);
         }
-        let _ = tx.send(Event::New(to_msg(&m))).await;
+        let msg = to_msg(&m);
+        topic = topic.or(Some(msg.topic).filter(|t| *t > 1));
+        let _ = tx.send(Event::New(msg)).await;
     }
     if lost > 0 {
         let _ = tx.send(Event::Error(tf!("Не отправилось файлов: {lost}", "Files not sent: {lost}"))).await;
     }
-    Ok(())
+    Ok(topic)
 }
 
 /// Долгие запросы пишутся в `slow.log`: только название команды и время, без содержимого.
@@ -1270,10 +1274,12 @@ async fn handle_cmd(
                     (p, kind)
                 })
                 .collect();
+            let mut topic = None;
             for (n, album) in outgoing::albums(files).into_iter().enumerate() {
-                let (caption, reply_to) = if n == 0 { (caption.as_str(), reply_to) } else { ("", None) };
+                // Без ответа на начало темы следующие части ушли бы в общую тему форума.
+                let (caption, reply_to) = if n == 0 { (caption.as_str(), reply_to) } else { ("", topic) };
                 match send_album(client, tx, chat, peer, album, caption, reply_to).await {
-                    Ok(()) => {}
+                    Ok(sent) => topic = topic.or(sent),
                     // Первый не ушёл: вернём подпись в поле. Дальше подпись уже у получателя.
                     Err(e) if n == 0 => return Err(e),
                     Err(e) => {

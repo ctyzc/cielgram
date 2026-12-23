@@ -22,6 +22,8 @@ pub(super) struct Forum {
     topics: HashMap<i64, Vec<Topic>>,
     /// Недописанный текст по темам.
     drafts: HashMap<(i64, i32), String>,
+    /// Из какой темы ушла отправка: по чату и тому, на что она отвечала.
+    sent: HashMap<(i64, Option<i32>), i32>,
 }
 
 impl Cielgram {
@@ -52,7 +54,32 @@ impl Cielgram {
 
     /// На что отвечает отправляемое сообщение.
     pub(super) fn take_reply(&mut self) -> Option<i32> {
-        self.reply.take().or_else(|| self.topic_root())
+        let reply_to = self.reply.take().or_else(|| self.topic_root());
+        if let Some((chat, topic)) = self.selected.and_then(|c| Some((c, self.open_topic(c)?))) {
+            self.forum.sent.insert((chat, reply_to), topic);
+        }
+        reply_to
+    }
+
+    /// Не ушло, а открыта уже другая тема: текст возвращается в черновик своей темы,
+    /// иначе его отправили бы не туда. `true` — в поле ввода класть не надо.
+    pub(super) fn failed_elsewhere(&mut self, chat: i64, text: &str, reply_to: Option<i32>, edit: Option<i32>) -> bool {
+        if !self.is_forum(chat) {
+            return false;
+        }
+        if let Some(id) = edit {
+            // Правку возвращаем, только пока изменяемое сообщение на экране.
+            return !self.msgs.get(&chat).is_some_and(|l| l.iter().any(|m| m.id == id));
+        }
+        let from = self.forum.sent.get(&(chat, reply_to)).copied();
+        if from.is_some() && from == self.open_topic(chat) && self.selected == Some(chat) {
+            return false;
+        }
+        if let Some(topic) = from {
+            let draft = self.forum.drafts.entry((chat, topic)).or_default();
+            *draft = if draft.is_empty() { text.to_string() } else { format!("{text} {draft}") };
+        }
+        true
     }
 
     /// Заново запрашивает то, что сейчас открыто в чате.

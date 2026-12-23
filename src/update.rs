@@ -94,6 +94,8 @@ fn agent(src: &Source) -> Result<ureq::Agent> {
         .user_agent("cielgram");
     let proxy = crate::settings::proxy();
     if !proxy.is_empty() {
+        // `socks5h`: имя GitHub узнаёт прокси, а не этот компьютер.
+        let proxy = proxy.replacen("socks5://", "socks5h://", 1);
         config = config.proxy(Some(ureq::Proxy::new(&proxy).context(tr("прокси из настроек не подошёл", "the proxy from settings did not work"))?));
     }
     Ok(config.build().into())
