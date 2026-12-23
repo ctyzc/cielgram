@@ -49,6 +49,34 @@ impl std::fmt::Debug for Page {
     }
 }
 
+/// Как окну приложения ходить в интернет.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Route {
+    Direct,
+    /// Через SOCKS5 без пароля: `адрес:порт`.
+    Socks5(String),
+    /// Прокси выбран, но WebView2 им пользоваться не умеет (MTProxy, пароль):
+    /// сайт увидит настоящий адрес.
+    Exposed,
+}
+
+pub fn route(proxy: &str) -> Route {
+    if proxy.is_empty() {
+        return Route::Direct;
+    }
+    match proxy.strip_prefix("socks5://") {
+        // Адрес уходит в командную строку браузера: ничего, кроме адреса и порта.
+        Some(a) if !a.is_empty() && a.chars().all(|c| c.is_ascii_alphanumeric() || ".-_:[]".contains(c)) => Route::Socks5(a.to_string()),
+        _ => Route::Exposed,
+    }
+}
+
+/// Маршрут по прокси, с которым работает Telegram, а пока его нет — по выбранному.
+pub fn current_route() -> Route {
+    let active = crate::settings::active_proxy();
+    route(&if active.is_empty() { crate::settings::proxy() } else { active })
+}
+
 /// Имя бота, приложение и параметр из ссылки `t.me/…`. `None` — это не мини-приложение.
 pub fn app_link(url: &str) -> Option<(String, Source)> {
     let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).unwrap_or(url);
@@ -447,6 +475,16 @@ mod tests {
 
     fn app(keyboard: bool) -> App {
         App::new("Бот".into(), keyboard)
+    }
+
+    #[test]
+    fn only_a_socks5_proxy_without_password_reaches_the_window() {
+        assert_eq!(route(""), Route::Direct);
+        assert_eq!(route("socks5://127.0.0.1:1080"), Route::Socks5("127.0.0.1:1080".into()));
+        assert_eq!(route("socks5://[::1]:1080"), Route::Socks5("[::1]:1080".into()));
+        for p in ["socks5://bob:pw@host:1", "socks5://host:1 --no-sandbox", "tg://proxy?server=a&port=1&secret=00"] {
+            assert_eq!(route(p), Route::Exposed, "{p}");
+        }
     }
 
     #[test]

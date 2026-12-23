@@ -702,6 +702,7 @@ async fn run(
     // Прокси берётся из настроек при запуске. Мимо него не ходим, даже если он не отвечает.
     let mut params = ConnectionParams::default();
     let proxy = crate::settings::proxy();
+    crate::settings::set_active_proxy(&proxy);
     if crate::mtproxy::is_link(&proxy) {
         // MTProxy: grammers ходит к переходнику на этом компьютере, а тот — к прокси.
         let server = crate::mtproxy::parse(&proxy).map_err(|e| anyhow::anyhow!(e))?;

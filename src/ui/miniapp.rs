@@ -6,7 +6,7 @@ use super::{Cielgram, bots::Dialog};
 use crate::{
     bots::Request,
     lang::tr,
-    miniapp::{self, Back, Launch, Out, Page, Source},
+    miniapp::{self, Back, Launch, Out, Page, Route, Source},
     model::Cmd,
 };
 
@@ -33,7 +33,8 @@ impl Cielgram {
 
     /// Открыть приложение бота. Первый раз спрашиваем: бот увидит, кто его открыл.
     pub(super) fn mini_launch(&mut self, launch: Launch, cx: &mut Context<Self>) {
-        if self.apps.allowed.contains(&self.bot_key_of(&launch)) {
+        // Если прокси на окно не действует, спрашиваем каждый раз.
+        if self.apps.allowed.contains(&self.bot_key_of(&launch)) && miniapp::current_route() != Route::Exposed {
             self.mini_request(launch, cx);
         } else {
             let who = if launch.username.is_empty() {
@@ -89,6 +90,10 @@ impl Cielgram {
             url: page.url.clone(),
             keyboard: matches!(launch.source, Source::Keyboard { .. }),
             data,
+            proxy: match miniapp::current_route() {
+                Route::Socks5(address) => Some(address),
+                _ => None,
+            },
             demo,
         };
         match miniapp::open(spec, move |out| {
@@ -165,12 +170,16 @@ impl Cielgram {
 
     /// Вопрос перед первым запуском приложения бота.
     pub(super) fn mini_question(who: &str) -> (String, String) {
-        (
-            tr("Запустить мини-приложение?", "Launch the mini app?").into(),
-            tf!(
+        let mut text = tf!(
                 "{who} откроет свою веб-страницу в отдельном окне. Она увидит ваше имя и имя пользователя. Номер телефона и геопозицию cielgram не передаёт.",
                 "{who} will open its web page in a separate window. It will see your name and username. cielgram does not share your phone number or location."
-            ),
-        )
+        );
+        if miniapp::current_route() == Route::Exposed {
+            text = format!("{}\n\n{text}", tr(
+                "Внимание: прокси cielgram на это окно не действует (MTProxy и прокси с паролем браузеру не передать). Сайт увидит ваш настоящий IP-адрес.",
+                "Warning: cielgram's proxy does not apply to this window (MTProxy and password proxies cannot be given to the browser). The site will see your real IP address.",
+            ));
+        }
+        (tr("Запустить мини-приложение?", "Launch the mini app?").into(), text)
     }
 }

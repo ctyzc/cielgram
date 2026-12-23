@@ -91,6 +91,8 @@ pub struct Spec {
     pub keyboard: bool,
     /// Хранилище страниц (localStorage, кэш).
     pub data: PathBuf,
+    /// SOCKS5 `адрес:порт`, если cielgram работает через него.
+    pub proxy: Option<String>,
     /// Демо: открыть в этой точке, не забирая фокус, и показать вшитую страницу.
     pub demo: Option<(i32, i32)>,
 }
@@ -215,7 +217,10 @@ fn local(body: &'static str) -> wry::http::Response<Cow<'static, [u8]>> {
 fn build(hwnd: HWND, spec: &Spec, context: &mut WebContext) -> wry::Result<(WebView, WebView)> {
     let at = hwnd as isize;
     let parent = Parent(hwnd);
+    // Обе части окна делят одно хранилище, поэтому параметры браузера у них обязаны совпадать.
+    let args = browser_args(spec.proxy.as_deref());
     let chrome = WebViewBuilder::new_with_web_context(context)
+        .with_additional_browser_args(args.clone())
         .with_custom_protocol("ciel".into(), |_, _| local(include_str!("chrome.html")))
         .with_https_scheme(true)
         .with_url("ciel://localhost/chrome")
@@ -229,6 +234,7 @@ fn build(hwnd: HWND, spec: &Spec, context: &mut WebContext) -> wry::Result<(WebV
 
     let demo = spec.demo.is_some();
     let mut content = WebViewBuilder::new_with_web_context(context)
+        .with_additional_browser_args(args)
         .with_initialization_script(BRIDGE)
         .with_ipc_handler(move |r| {
             // Сообщения принимаем только от страницы по https.
@@ -260,6 +266,16 @@ fn build(hwnd: HWND, spec: &Spec, context: &mut WebContext) -> wry::Result<(WebV
         content.with_url(&spec.url)
     };
     Ok((chrome, content.build_as_child(&parent)?))
+}
+
+/// Свои параметры заменяют параметры wry целиком, поэтому его обычные повторены здесь.
+fn browser_args(proxy: Option<&str>) -> String {
+    let mut args = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required".to_string();
+    if let Some(address) = proxy {
+        // WebRTC иначе ходит по UDP мимо прокси и выдаёт настоящий адрес.
+        args += &format!(" --proxy-server=socks5://{address} --force-webrtc-ip-handling-policy=disable_non_proxied_udp");
+    }
+    args
 }
 
 fn layout(hwnd: HWND) {

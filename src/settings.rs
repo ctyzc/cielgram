@@ -99,6 +99,18 @@ pub fn set_proxy(v: String) {
     }
 }
 
+/// С каким прокси подключались к Telegram: новый из настроек заработает только после перезапуска.
+static ACTIVE_PROXY: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+pub fn active_proxy() -> String {
+    ACTIVE_PROXY.lock().map(|p| p.clone()).unwrap_or_default()
+}
+pub fn set_active_proxy(v: &str) {
+    if let Ok(mut p) = ACTIVE_PROXY.lock() {
+        *p = v.to_string();
+    }
+}
+
 /// Приводит введённый адрес к виду для библиотеки или объясняет, что с ним не так.
 pub fn parse_proxy(input: &str) -> Result<String, &'static str> {
     let format = tr("Нужен вид адрес:порт или имя:пароль@адрес:порт", "Expected host:port or user:password@host:port");
