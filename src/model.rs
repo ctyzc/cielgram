@@ -435,6 +435,30 @@ pub fn bump_chat(chats: &mut Vec<Chat>, chat: i64, text: &str, date: i64, outgoi
     true
 }
 
+/// Какие строки ленты заменить, чтобы из списка номеров `old` получился `new`.
+pub fn splices(old: &[i32], new: &[i32]) -> Vec<(std::ops::Range<usize>, usize)> {
+    let (mut i, mut j) = (0, 0);
+    let mut out = Vec::new();
+    while i < old.len() || j < new.len() {
+        if i < old.len() && j < new.len() && old[i] == new[j] {
+            (i, j) = (i + 1, j + 1);
+            continue;
+        }
+        let (from, added) = (i, j);
+        // Оба списка идут по возрастанию номеров: меньший номер есть только с одной стороны.
+        while i < old.len() && (j == new.len() || old[i] < new[j]) {
+            i += 1;
+        }
+        while j < new.len() && (i == old.len() || new[j] < old[i]) {
+            j += 1;
+        }
+        out.push((from..i, j - added));
+    }
+    // С конца: тогда ранние номера строк не съезжают.
+    out.reverse();
+    out
+}
+
 /// Возвращает в список сохранённое: прежние тексты и удалённые сообщения.
 /// `tail` значит, что список доходит до самых новых сообщений.
 pub fn merge_kept(msgs: &mut Vec<Msg>, kept: &std::collections::BTreeMap<i32, Msg>, tail: bool) {
@@ -600,5 +624,27 @@ mod tests {
         assert_eq!(d.get(2), "second", "другой чат не тронут");
         d.save(2, "");
         assert_eq!(d.get(2), "");
+    }
+
+    #[test]
+    fn splices_turn_the_old_list_into_the_new_one() {
+        let cases: [(&[i32], &[i32]); 6] = [
+            (&[1, 2, 4], &[1, 2, 3, 4]),
+            (&[1, 2, 3, 4, 5], &[2, 4, 5, 6]),
+            (&[], &[1]),
+            (&[1], &[]),
+            (&[10, 11], &[1, 2]),
+            (&[1, 2], &[1, 2]),
+        ];
+        for (old, new) in cases {
+            let mut list = old.to_vec();
+            let found = splices(old, new);
+            for (range, count) in found {
+                // Вставляемые номера берём из `new` по месту: перед диапазоном списки уже равны после всех замен.
+                let after = list.get(range.end).and_then(|id| new.iter().position(|x| x == id)).unwrap_or(new.len());
+                list.splice(range, new[after - count..after].iter().copied());
+            }
+            assert_eq!(list, new, "{old:?} -> {new:?}");
+        }
     }
 }

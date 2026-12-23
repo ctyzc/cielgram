@@ -360,6 +360,16 @@ impl Previews {
     }
 }
 
+/// Уже скачанная картинка сообщения: чат из кэша сразу выглядит как обычно и не прыгает,
+/// когда приходит свежий ответ.
+pub fn cached_preview(chat: i64, id: i32) -> Option<PathBuf> {
+    let dir = &previews()?.dir;
+    [".jpg", ".webp", ".tgs", ".webm", "_thumb.jpg"]
+        .iter()
+        .map(|tail| dir.join(format!("{chat}_{id}{tail}")))
+        .find(|p| p.is_file())
+}
+
 fn previews() -> Option<&'static Previews> {
     PREVIEWS.get()
 }
@@ -438,12 +448,6 @@ fn save_json<T: serde::Serialize>(path: &std::path::Path, v: &T) {
 
 fn load_json<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Option<T> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
-}
-
-fn chat_cache_path(chat: i64) -> Option<PathBuf> {
-    let dir = DATA.get()?.join("cache");
-    let _ = std::fs::create_dir_all(&dir);
-    Some(dir.join(format!("{chat}.json")))
 }
 
 async fn run(
@@ -570,6 +574,8 @@ async fn run(
             tx: &tx,
         };
         login(qr).await?;
+        // Вход заново — возможно, в другой аккаунт: чужие переписки из кэша не показываем.
+        crate::history_cache::clear();
     }
     let me = client.get_me().await?;
     let _ = tx
@@ -1474,10 +1480,6 @@ async fn history(
     older: bool,
 ) -> anyhow::Result<()> {
     let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
-    let cache = if older { None } else { chat_cache_path(chat) };
-    if let Some(msgs) = cache.as_deref().and_then(load_json::<Vec<Msg>>) {
-        let _ = tx.send(Event::History { chat, msgs, older: false }).await;
-    }
     let mut it = client.iter_messages(peer).offset_id(before_id).limit(40);
     let mut msgs = Vec::new();
     while let Some(m) = it.next().await? {
@@ -1487,9 +1489,6 @@ async fn history(
         msgs.push(to_msg(&m));
     }
     msgs.reverse();
-    if let Some(p) = &cache {
-        save_json(p, &msgs);
-    }
     let _ = tx.send(Event::History { chat, msgs, older }).await;
     if !older {
         if !crate::settings::ghost() {
@@ -1609,6 +1608,10 @@ pub fn demo() -> Handle {
                         let _ = ev_tx.send(Event::SearchResults { chat, query, msgs }).await;
                     }
                     Cmd::OpenChat(id) => {
+                        // CIEL_DEMO_DELAY=мс: история приходит с задержкой, как по медленной сети.
+                        if let Some(ms) = std::env::var("CIEL_DEMO_DELAY").ok().and_then(|v| v.parse().ok()) {
+                            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                        }
                         let mut msgs: Vec<Msg> = (1..=30)
                             .map(|i| Msg {
                                 id: i,

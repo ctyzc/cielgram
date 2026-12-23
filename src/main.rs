@@ -5,6 +5,7 @@ mod lang;
 mod audio;
 mod emoji;
 mod groups;
+mod history_cache;
 mod filters;
 mod privacy;
 mod translate;
@@ -45,6 +46,12 @@ pub fn apply_font(cx: &mut App) {
 fn main() {
     // Настройки нужны раньше сети: режим призрака должен действовать с первого запроса.
     settings::load(&data_dir());
+    // Кэш переписок. В демо только по просьбе и в своей временной папке.
+    if std::env::var_os("CIEL_DEMO").is_none() {
+        history_cache::init(data_dir().join("cache"));
+    } else if std::env::var_os("CIEL_DEMO_CACHE").is_some() {
+        history_cache::init(std::env::temp_dir().join("cielgram-rs-demo-cache"));
+    }
     // CIEL_DEMO_LOOK=1: английский и голубой акцент в демо, на диск не пишется.
     if std::env::var_os("CIEL_DEMO").is_some() && std::env::var_os("CIEL_DEMO_LOOK").is_some() {
         settings::set_english(true);

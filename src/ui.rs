@@ -80,6 +80,10 @@ pub struct Cielgram {
     own_deleted: std::collections::HashSet<(i64, i32)>,
     /// Пришедшие за этот запуск: их можно досыпать к ответу истории, старые из кэша — нет.
     live: std::collections::HashSet<(i64, i32)>,
+    /// Чаты, у которых в памяти настоящая переписка (из кэша или от Telegram), а не только новое.
+    loaded: std::collections::HashSet<i64>,
+    /// Чаты, сверенные с Telegram за этот запуск: только их можно записывать в кэш.
+    synced: std::collections::HashSet<i64>,
     /// Что пересылаем: (чат, сообщение). Пока задано, открыт выбор получателя.
     forwarding: Option<(i64, i32)>,
     forward_search: Entity<InputState>,
@@ -302,6 +306,8 @@ impl Cielgram {
             kept: crate::kept::Kept::new(crate::settings::dir().filter(|_| std::env::var_os("CIEL_DEMO").is_none())),
             own_deleted: Default::default(),
             live: Default::default(),
+            loaded: Default::default(),
+            synced: Default::default(),
             search_open: false,
             searching: false,
             results: None,
@@ -569,6 +575,7 @@ impl Cielgram {
                 {
                     slot.reactions = m.reactions;
                 }
+                self.remember(m.chat_id);
                 if self.selected == Some(m.chat_id) {
                     self.refresh_list(false, false, cx);
                 }
@@ -650,6 +657,14 @@ impl Cielgram {
                     }
                 } else {
                     let mut msgs = msgs;
+                    let before = self.msgs.get(&chat).cloned().unwrap_or_default();
+                    self.note_missed(chat, &before, &msgs);
+                    // Пока человек читает выше, уже подгруженное старое остаётся на месте.
+                    if self.selected == Some(chat) && self.scroller.read(cx).is_scrolled_up() {
+                        if let Some(at) = msgs.first().and_then(|first| before.iter().position(|m| m.id == first.id)) {
+                            msgs.splice(0..0, before[..at].iter().cloned());
+                        }
+                    }
                     // Пока шёл запрос, могли прийти сообщения новее ответа: не выбрасываем их.
                     if !self.detached.contains(&chat) {
                         if let (Some(last), Some(old)) = (msgs.last().map(|m| m.id), self.msgs.get(&chat)) {
@@ -663,8 +678,11 @@ impl Cielgram {
                     self.detached.remove(&chat);
                     self.older_pending = None;
                     self.apply_read(chat);
+                    self.loaded.insert(chat);
+                    self.synced.insert(chat);
+                    self.remember(chat);
                     if self.selected == Some(chat) {
-                        self.refresh_list(true, true, cx);
+                        self.show_fresh(cx);
                         if std::env::var_os("CIEL_DEMO_MEDIA").is_some() {
                             self.scroller.update(cx, |s, cx| {
                                 s.scroll_to_item(13, cx);
@@ -803,7 +821,7 @@ impl Cielgram {
                 }
                 // Отправили, находясь в старой части переписки: возвращаемся к последним.
                 if m.outgoing && self.selected == Some(chat) && self.detached.contains(&chat) {
-                    self.reload(chat);
+                    self.back_to_latest(chat, cx);
                 }
                 // Форум: в ленту идёт только открытая тема, остальное считается в списке тем.
                 if !self.topic_shows(&m) {
@@ -824,6 +842,7 @@ impl Cielgram {
                     self.read_topic(chat);
                 }
                 self.apply_read(chat);
+                self.remember(chat);
                 if self.selected == Some(chat) {
                     self.refresh_list(true, true, cx);
                 }
@@ -842,6 +861,7 @@ impl Cielgram {
                     *slot = m;
                 }
                 self.apply_read(chat);
+                self.remember(chat);
                 if self.selected == Some(chat) {
                     self.refresh_list(false, false, cx);
                 }
@@ -874,6 +894,10 @@ impl Cielgram {
                         });
                     }
                 }
+                let touched: Vec<i64> = self.synced.iter().copied().filter(|c| chat.is_none_or(|x| x == *c)).collect();
+                for c in touched {
+                    self.remember(c);
+                }
                 if self.picked.get().is_some_and(|p| ids.contains(&p)) {
                     self.picked.set(None);
                 }
@@ -881,6 +905,92 @@ impl Cielgram {
             }
         }
         cx.notify();
+    }
+
+    /// Переписка из кэша: видна сразу, пока Telegram отвечает. `replace` — в памяти сейчас
+    /// кусок из середины, его надо выбросить, даже если в кэше пусто.
+    fn show_cached(&mut self, chat: i64, replace: bool) {
+        match crate::history_cache::load(chat) {
+            Some(mut list) => {
+                let last = list.last().map_or(0, |m| m.id);
+                if let Some(old) = self.msgs.get(&chat).filter(|_| !replace) {
+                    list.extend(old.iter().filter(|m| m.id > last && self.live.contains(&(chat, m.id))).cloned());
+                }
+                for m in &list {
+                    if let Some(path) = crate::tg::cached_preview(chat, m.id) {
+                        self.media.borrow_mut().previews.entry((chat, m.id)).or_insert(path);
+                    }
+                }
+                self.msgs.insert(chat, list);
+                self.loaded.insert(chat);
+                self.restore(chat, true);
+                self.apply_read(chat);
+            }
+            None if replace => {
+                self.msgs.remove(&chat);
+                self.loaded.remove(&chat);
+            }
+            None => {}
+        }
+    }
+
+    /// Уход из куска старой переписки к свежим сообщениям.
+    fn back_to_latest(&mut self, chat: i64, cx: &mut Context<Self>) {
+        self.detached.remove(&chat);
+        self.ready.remove(&chat);
+        if !self.is_forum(chat) {
+            self.show_cached(chat, true);
+            self.refresh_list(true, true, cx);
+        }
+        self.reload(chat);
+    }
+
+    /// Пока мы не слушали, что-то могли удалить или изменить: при включённом сохранении
+    /// это остаётся у нас, как и при изменениях на глазах.
+    fn note_missed(&mut self, chat: i64, before: &[Msg], fresh: &[Msg]) {
+        if !crate::settings::keep_deleted() || self.is_forum(chat) {
+            return;
+        }
+        let skip = before
+            .iter()
+            .map(|m| m.id)
+            .filter(|id| self.own_deleted.contains(&(chat, *id)) || self.live.contains(&(chat, *id)))
+            .collect();
+        for m in crate::history_cache::missed(before, fresh, &skip) {
+            self.kept.put(&m);
+        }
+    }
+
+    /// Кладёт хвост открытого чата в кэш.
+    fn remember(&self, chat: i64) {
+        if self.synced.contains(&chat) && !self.detached.contains(&chat) && !self.is_forum(chat) {
+            if let Some(list) = self.msgs.get(&chat) {
+                crate::history_cache::save(chat, list);
+            }
+        }
+    }
+
+    /// Свежий ответ поверх показанного: меняются только разошедшиеся строки, поэтому
+    /// место чтения остаётся на экране.
+    fn show_fresh(&mut self, cx: &mut Context<Self>) {
+        let new = self.selected.and_then(|id| self.msgs.get(&id)).cloned().unwrap_or_default();
+        if *self.shown.borrow() == new {
+            return;
+        }
+        let ids = |list: &[Msg]| list.iter().map(|m| m.id).collect::<Vec<_>>();
+        let splices = crate::model::splices(&ids(&self.shown.borrow()), &ids(&new));
+        // Пустая лента: сразу встаём в конец.
+        if self.shown.borrow().is_empty() {
+            self.refresh_list(true, true, cx);
+            return;
+        }
+        *self.shown.borrow_mut() = new;
+        self.scroller.update(cx, |s, cx| {
+            for (old, count) in splices {
+                s.splice(old, count, cx);
+            }
+            s.remeasure(cx);
+        });
     }
 
     /// `count_changed`: число строк поменялось, иначе строки только перемеряются.
@@ -930,7 +1040,10 @@ impl Cielgram {
         self.compose.update(cx, |s, cx| s.set_value(draft, window, cx));
         self.selected = Some(id);
         self.ready.remove(&id);
-        self.detached.remove(&id);
+        let was_detached = self.detached.remove(&id);
+        if !self.is_forum(id) && (was_detached || !self.loaded.contains(&id)) {
+            self.show_cached(id, was_detached);
+        }
         self.search_open = false;
         self.info_open = false;
         self.results = None;
@@ -1230,6 +1343,29 @@ impl Cielgram {
             .child(self.language_setting(cx))
             .child(div().px_3().py_1().flex().child(self.pill("open-filters", tr("Фильтры сообщений…", "Message filters…"), cx, |this, _, cx| this.open_filters(cx))));
         let card = card.child(self.look_settings(cx));
+        let card = card.child(
+            div()
+                .px_3()
+                .py_2()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_color(c(theme::FG)).child(tr("Кэш переписок", "Chat cache")))
+                .child(div().text_xs().text_color(c(theme::SUB)).child(tr(
+                    "Последние сообщения открытых чатов лежат на этом компьютере без шифрования, чтобы чат открывался сразу. Сохранённые удалённые сюда не входят.",
+                    "The latest messages of opened chats are stored on this computer unencrypted, so chats open at once. Kept deleted messages are not part of it.",
+                )))
+                .child(div().flex().child(self.pill(
+                    "cache-clear",
+                    &tf!("Очистить ({} КБ)", "Clear ({} KB)", crate::history_cache::size().div_ceil(1024)),
+                    cx,
+                    |this, _, cx| {
+                        crate::history_cache::clear();
+                        this.synced.clear();
+                        cx.notify();
+                    },
+                ))),
+        );
         let card = card.child(
             div()
                 .px_3()
@@ -2425,9 +2561,7 @@ impl Cielgram {
                                     .children(self.topic_back(id, cx))
                                     .children(self.detached.contains(&id).then(|| {
                                         self.pill("to-last", tr("К последним ↓", "To latest ↓"), cx, move |this, _, cx| {
-                                            this.detached.remove(&id);
-                                            this.ready.remove(&id);
-                                            this.reload(id);
+                                            this.back_to_latest(id, cx);
                                             cx.notify();
                                         })
                                     }))
@@ -2818,7 +2952,7 @@ fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<
                     None => holder.text_size(px(64.)).child(mi.label.clone()).into_any_element(),
                 }
             }
-            None => div().text_size(px(64.)).child(mi.label.clone()).into_any_element(),
+            None => div().size(px(160.)).text_size(px(64.)).child(mi.label.clone()).into_any_element(),
         },
         MediaKind::Other => div().mb_1().child(mi.label.clone()).into_any_element(),
         MediaKind::Voice | MediaKind::Audio => {
