@@ -17,7 +17,7 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) first: it explains the `Cmd` / `Event` r
 | 17–21 | Settings, download progress, kept messages, ghost mode, installer and auto-update ✅ | | |
 | 22 | More tests for `tg` helpers (entities, media info) | S | no |
 | 23 | Voice and video calls | L | yes |
-| 24 | Posting your own stories | M | yes |
+| 24 | Posting your own stories ✅ (not yet tried on a real account) | | |
 | 25 | Bot mini apps | L | yes |
 
 Done tasks are kept as one line each; their history is in git.
@@ -40,10 +40,6 @@ Done tasks are kept as one line each; their history is in git.
 ## 23. Calls / Звонки
 **What:** one-to-one voice calls first. Telegram calls need its own key exchange and media transport, so start with a short design note in the issue.
 **Done when:** a call with an official client connects and both sides hear each other.
-
-## 24. Posting stories / Публикация историй
-**Where:** `src/stories.rs`, `src/tg/stories.rs`, `src/ui/stories.rs`. Ask before publishing and make the audience visible.
-**Done when:** a photo story can be posted and deleted, with the chosen audience.
 
 ## 25. Bot mini apps / Мини-приложения ботов
 **What:** mini apps are web pages; this needs a web view, which the app does not have. Propose the approach in the issue first.

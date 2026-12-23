@@ -12,7 +12,7 @@ use gpui_kit::{
     *,
 };
 
-use super::{Cielgram, mac, motion};
+use super::{Cielgram, mac, motion, story_post};
 use crate::{
     lang::tr,
     model::Cmd,
@@ -67,15 +67,21 @@ struct Viewer {
     /// Крупная картинка, которую держим, пока смотрим.
     loaded: Option<photo::Key>,
     note: Option<String>,
+    /// Нажали «Удалить»: ждём подтверждения.
+    deleting: bool,
 }
 
 impl Viewer {
     fn new(at: (i64, i32), posted: bool) -> Self {
-        Self { posted, at, shown: Duration::ZERO, last: Instant::now(), held: None, paused: false, reported: false, video: None, opening: false, loaded: None, note: None }
+        Self { posted, at, shown: Duration::ZERO, last: Instant::now(), held: None, paused: false, reported: false, video: None, opening: false, loaded: None, note: None, deleting: false }
     }
 }
 
 pub(super) struct Stories {
+    /// Окно «Новая история».
+    pub(super) post: story_post::Post,
+    /// Свой номер.
+    own: Option<i64>,
     people: Vec<Person>,
     /// Опубликованные в открытом профиле, от новых к старым.
     profile: Option<Person>,
@@ -109,6 +115,8 @@ impl Stories {
         })
         .detach();
         Self {
+            post: story_post::Post::new(window, cx),
+            own: None,
             people: Vec::new(),
             profile: None,
             total: 0,
@@ -228,6 +236,25 @@ impl Cielgram {
                         self.story_send(Request::Thumbs { peer, ids });
                     }
                 }
+            }
+            Reply::Own { peer } => self.stories.own = Some(peer),
+            Reply::Picked(path) => self.story_file(path, window, cx),
+            Reply::Published => {
+                self.story_published(Ok(()), window, cx);
+                // Профиль с новой историей перечитается при следующем показе.
+                self.stories.profile_closed();
+            }
+            Reply::PublishFailed(error) => self.story_published(Err(error), window, cx),
+            Reply::Deleted { id } => {
+                let own = self.stories.own;
+                for p in self.stories.people.iter_mut().filter(|p| p.me).chain(self.stories.profile.iter_mut().filter(|p| Some(p.id) == own)) {
+                    let before = p.stories.len();
+                    p.stories.retain(|s| s.id != id);
+                    if p.stories.len() < before && Some(p.id) == own {
+                        self.stories.total = (self.stories.total - 1).max(0);
+                    }
+                }
+                stories::arrange(&mut self.stories.people, now());
             }
             Reply::Thumb { peer, id, path } => {
                 self.stories.thumbs.insert((peer, id), path);
@@ -501,6 +528,19 @@ impl Cielgram {
         cx.notify();
     }
 
+    /// Первое нажатие просит подтверждения, второе удаляет.
+    fn delete_story(&mut self, cx: &mut Context<Self>) {
+        let Some(v) = &mut self.stories.viewer else { return };
+        if !v.deleting {
+            // Пока решают, история не листается.
+            (v.deleting, v.paused) = (true, true);
+        } else {
+            let id = v.at.1;
+            self.story_send(Request::Delete { id });
+        }
+        cx.notify();
+    }
+
     fn hide_stories(&mut self, peer: i64, hidden: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.story_send(Request::Hide { peer, hidden });
         self.stories.menu = None;
@@ -603,7 +643,7 @@ impl Cielgram {
         }
         if self.stories.profile.as_ref().is_none_or(|p| p.id != chat) {
             let name = self.chats.iter().find(|c| c.id == chat).map(|c| c.name.clone()).unwrap_or_default();
-            let me = self.stories.person(chat).is_some_and(|p| p.me);
+            let me = self.stories.own == Some(chat);
             let avatar = self.avatars.get(&chat).cloned();
             self.stories.profile = Some(Person { id: chat, name, me, avatar, ..Default::default() });
             self.stories.total = 0;
@@ -742,6 +782,7 @@ impl Cielgram {
         }
         .clamp(0., 1.);
         let note = v.note.clone();
+        let deleting = v.deleting;
         let fade = ("story-media", ((at.0 as u64) << 32 | at.1 as u32 as u64) as usize);
 
         let white = |a: f32| hsla(0., 0., 1., a);
@@ -774,6 +815,12 @@ impl Cielgram {
                 button("story-hide-open")
                     .on_click(cx.listener(move |this, _, window, cx| this.hide_stories(peer, !hidden, window, cx)))
                     .child(if hidden { tr("Вернуть", "Unhide") } else { tr("Скрыть", "Hide") })
+            }))
+            .children(me.then(|| {
+                button("story-delete")
+                    .when(deleting, |d| d.bg(c(0xc0392b)))
+                    .on_click(cx.listener(|this, _, _, cx| this.delete_story(cx)))
+                    .child(if deleting { tr("Точно удалить?", "Delete for good?") } else { tr("Удалить", "Delete") })
             }))
             .child(button("story-close").on_click(cx.listener(|this, _, window, cx| this.close_story(window, cx))).child("✕"));
 

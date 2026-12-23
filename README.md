@@ -35,7 +35,7 @@
 - **Fast with big accounts**: only the visible chats, contacts and messages are built.
 - **Everyday chatting**: login by phone and code, cloud password or QR code; chat list with folders, search and contacts; groups with topics; send, reply, edit, delete; reactions; pinned messages; read marks; selecting several messages; formatting with keys and menu; suggestions for @members and :emoji.
 - **Text and media**: rich text and link previews; photos with a viewer, albums, GIFs, animated stickers, custom emoji; voice recording and playback; video in the window; shared media in profiles; sending files by 📎, drag and drop or Ctrl+V.
-- **Stories, polls and bots**: view stories with replies and reactions; create and vote in polls and quizzes; bot buttons, keyboards and commands.
+- **Stories, polls and bots**: view stories with replies and reactions, post your own photo or video story and delete it; create and vote in polls and quizzes; bot buttons, keyboards and commands.
 - **Groups and channels**: create them; edit name, photo, link, invite links, join requests, permissions, admins, bans and topics; upgrade a basic group.
 - **Account**: your profile, active devices, privacy settings and the blocked list.
 - **Also**: silent and scheduled sending; chat export to HTML and JSON; translation by Telegram; message filters.
@@ -77,7 +77,7 @@ $env:CIEL_DEMO = "1"; cargo run --release
 
 ## Status
 
-Usable for daily reading and writing. **Not there yet:** calls, posting stories, MTProxy, bot mini apps, payments and Premium features, several accounts in one window. The newest features have had little testing on real accounts. See the [roadmap](docs/ROADMAP.md) and the list of [concrete tasks](docs/TASKS.md).
+Usable for daily reading and writing. **Not there yet:** calls, MTProxy, bot mini apps, payments and Premium features, several accounts in one window. The newest features have had little testing on real accounts. See the [roadmap](docs/ROADMAP.md) and the list of [concrete tasks](docs/TASKS.md).
 
 ## Join in
 

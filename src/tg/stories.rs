@@ -1,4 +1,5 @@
-//! Истории через Telegram: список, файлы, отметка о просмотре, реакция, ответ, скрытие.
+//! Истории через Telegram: список, файлы, отметка о просмотре, реакция, ответ, скрытие,
+//! публикация и удаление своих.
 
 use std::{
     collections::HashMap,
@@ -11,7 +12,7 @@ use grammers_client::{Client, media::Media, peer, tl};
 use super::{Refs, Tx};
 use crate::lang::tr;
 use crate::model::Event;
-use crate::stories::{Person, Reply, Request, Story, may_report};
+use crate::stories::{Audience, Draft, MAX_SECONDS, Person, Reply, Request, Story, may_report};
 
 /// Страниц общего списка: дальше стольких людей не читаем.
 const PAGES: usize = 5;
@@ -32,6 +33,7 @@ pub async fn run(client: &Client, tx: &Tx, refs: &Refs, request: Request) {
         Request::Media { peer, id } => Some((*peer, *id)),
         _ => None,
     };
+    let posting = matches!(request, Request::Post(_));
     // Обновление списка в фоне: не вышло — ряда просто нет.
     let quiet = matches!(request, Request::Fetch | Request::Peer { .. } | Request::Seen { .. } | Request::Viewed { .. } | Request::Posted { .. } | Request::Thumbs { .. });
     if let Err(e) = handle(client, tx, refs, request).await {
@@ -39,6 +41,7 @@ pub async fn run(client: &Client, tx: &Tx, refs: &Refs, request: Request) {
         let reply = match failed {
             Some((peer, id)) => Reply::Failed { peer, id, error },
             None if quiet => return,
+            None if posting => Reply::PublishFailed(explain(&error)),
             None => Reply::Error(error),
         };
         let _ = tx.send(Event::Stories(reply)).await;
@@ -204,6 +207,7 @@ async fn handle(client: &Client, tx: &Tx, refs: &Refs, request: Request) -> anyh
     let send = |r: Reply| tx.send(Event::Stories(r));
     match request {
         Request::Fetch => {
+            let _ = send(Reply::Own { peer: ensure_own(client).await? }).await;
             let mut people = Vec::new();
             for hidden in [false, true] {
                 let (found, users, chats) = all(client, hidden).await?;
@@ -259,6 +263,20 @@ async fn handle(client: &Client, tx: &Tx, refs: &Refs, request: Request) -> anyh
                 return Err(e.into());
             }
         }
+        Request::Post(draft) => {
+            let own = ensure_own(client).await?;
+            post(client, draft).await?;
+            let _ = send(Reply::Published).await;
+            // Уже опубликовано: не получилось перечитать — история придёт с обновлением.
+            let _ = Box::pin(handle(client, tx, refs, Request::Peer { peer: own })).await;
+        }
+        Request::Delete { id } => {
+            let request = tl::functions::stories::DeleteStories { peer: tl::enums::InputPeer::PeerSelf, id: vec![id] };
+            client.invoke(&request).await?;
+            let _ = send(Reply::Deleted { id }).await;
+        }
+        // Только для демо.
+        Request::Sample { .. } => {}
         Request::Viewed { peer, id } => {
             if let Some(request) = viewed_request(crate::settings::ghost(), own(peer), input(refs, peer)?, id) {
                 client.invoke(&request).await?;
@@ -280,6 +298,142 @@ async fn handle(client: &Client, tx: &Tx, refs: &Refs, request: Request) -> anyh
             }
         }
     }
+    Ok(())
+}
+
+/// Свой номер; по нему свои истории отличаются от чужих.
+async fn ensure_own(client: &Client) -> anyhow::Result<i64> {
+    if let Some(found) = OWN.lock().ok().and_then(|o| *o) {
+        return Ok(found);
+    }
+    let id = client.get_me().await?.id().bot_api_dialog_id_unchecked();
+    if let Ok(mut own) = OWN.lock() {
+        *own = Some(id);
+    }
+    if let Ok(mut peers) = PEERS.lock() {
+        peers.insert(id, tl::enums::InputPeer::PeerSelf);
+    }
+    Ok(id)
+}
+
+/// Отказы Telegram словами.
+fn explain(error: &str) -> String {
+    let known = [
+        ("PREMIUM_ACCOUNT_REQUIRED", tr("для этого нужен Telegram Premium", "this needs Telegram Premium")),
+        ("STORIES_TOO_MUCH", tr("слишком много активных историй", "too many active stories")),
+        ("STORY_SEND_FLOOD_WEEKLY", tr("лимит историй на эту неделю исчерпан", "the weekly story limit is used up")),
+        ("STORY_SEND_FLOOD_MONTHLY", tr("лимит историй на этот месяц исчерпан", "the monthly story limit is used up")),
+        ("MEDIA_CAPTION_TOO_LONG", tr("подпись слишком длинная", "the caption is too long")),
+        ("STORY_PERIOD_INVALID", tr("такой срок недоступен", "this duration is not available")),
+    ];
+    known.iter().find(|(code, _)| error.contains(code)).map_or_else(|| error.to_string(), |(_, text)| text.to_string())
+}
+
+fn privacy_rules(audience: Audience, users: Vec<tl::enums::InputUser>) -> Vec<tl::enums::InputPrivacyRule> {
+    use tl::enums::InputPrivacyRule as R;
+    vec![match audience {
+        Audience::Everyone => R::InputPrivacyValueAllowAll,
+        Audience::Contacts => R::InputPrivacyValueAllowContacts,
+        Audience::CloseFriends => R::InputPrivacyValueAllowCloseFriends,
+        Audience::Selected => tl::types::InputPrivacyValueAllowUsers { users }.into(),
+    }]
+}
+
+/// Фото для истории: не больше 1080×1920, в JPEG, с учётом поворота из EXIF.
+fn prepare_photo(path: &Path, to: &Path) -> anyhow::Result<()> {
+    use image::ImageDecoder;
+    let mut decoder = image::ImageReader::open(path)?.with_guessed_format()?.into_decoder()?;
+    let orientation = decoder.orientation()?;
+    let mut picture = image::DynamicImage::from_decoder(decoder)?;
+    picture.apply_orientation(orientation);
+    if picture.width() > 1080 || picture.height() > 1920 {
+        picture = picture.resize(1080, 1920, image::imageops::FilterType::Lanczos3);
+    }
+    picture.to_rgb8().save_with_format(to, image::ImageFormat::Jpeg)?;
+    Ok(())
+}
+
+fn temp(name: &str) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = crate::outgoing::temp_media();
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join(format!("story-{}-{n}-{name}", std::process::id()))
+}
+
+async fn upload_photo(client: &Client, path: PathBuf) -> anyhow::Result<tl::enums::InputMedia> {
+    let ready = temp("photo.jpg");
+    let to = ready.clone();
+    tokio::task::spawn_blocking(move || prepare_photo(&path, &to)).await??;
+    let file = client.upload_file(&ready).await;
+    let _ = std::fs::remove_file(ready);
+    Ok(tl::types::InputMediaUploadedPhoto { spoiler: false, live_photo: false, file: file?.raw, stickers: None, ttl_seconds: None, video: None }.into())
+}
+
+async fn upload_video(client: &Client, path: PathBuf) -> anyhow::Result<tl::enums::InputMedia> {
+    anyhow::ensure!(
+        std::fs::metadata(&path)?.len() <= MAX_BYTES as u64,
+        tr("видео больше 100 МБ", "the video is over 100 MB")
+    );
+    let cover = temp("cover.jpg");
+    let (from, to) = (path.clone(), cover.clone());
+    let (w, h, duration) = tokio::task::spawn_blocking(move || crate::video::probe(&from, &to)).await??;
+    let thumb = client.upload_file(&cover).await;
+    let _ = std::fs::remove_file(cover);
+    anyhow::ensure!(
+        duration.as_secs() <= MAX_SECONDS,
+        tr("видео длиннее 60 секунд", "the video is longer than 60 seconds")
+    );
+    let attribute = grammers_client::media::Attribute::Video { round_message: false, supports_streaming: true, duration, w, h };
+    Ok(tl::types::InputMediaUploadedDocument {
+        nosound_video: false,
+        force_file: false,
+        spoiler: false,
+        file: client.upload_file(&path).await?.raw,
+        thumb: Some(thumb?.raw),
+        mime_type: mime_guess::from_path(&path).first_or_octet_stream().essence_str().to_string(),
+        attributes: vec![attribute.into()],
+        stickers: None,
+        ttl_seconds: None,
+        video_cover: None,
+        video_timestamp: None,
+    }
+    .into())
+}
+
+async fn post(client: &Client, draft: Draft) -> anyhow::Result<()> {
+    let video = Draft::video(&draft.path).ok_or_else(|| anyhow::anyhow!(tr("нужно фото или видео", "a photo or a video is needed")))?;
+    let users = match draft.audience {
+        Audience::Selected => draft.users.iter().map(|id| super::groups::person(*id).map(Into::into)).collect::<anyhow::Result<Vec<_>>>()?,
+        _ => Vec::new(),
+    };
+    anyhow::ensure!(
+        draft.audience != Audience::Selected || !users.is_empty(),
+        tr("не выбрано, кому показать", "nobody is selected")
+    );
+    // Сначала спрашиваем, можно ли: чтобы не загружать файл впустую.
+    client.invoke(&tl::functions::stories::CanSendStory { peer: tl::enums::InputPeer::PeerSelf }).await?;
+    let media = if video { upload_video(client, draft.path).await? } else { upload_photo(client, draft.path).await? };
+    let random_id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos() as i64;
+    client
+        .invoke(&tl::functions::stories::SendStory {
+            pinned: draft.pinned,
+            noforwards: draft.protect,
+            fwd_modified: false,
+            peer: tl::enums::InputPeer::PeerSelf,
+            media,
+            media_areas: None,
+            caption: (!draft.caption.is_empty()).then_some(draft.caption),
+            entities: None,
+            privacy_rules: privacy_rules(draft.audience, users),
+            random_id,
+            period: Some((draft.hours * 3600) as i32),
+            fwd_from_id: None,
+            fwd_from_story: None,
+            albums: None,
+            music: None,
+        })
+        .await?;
     Ok(())
 }
 
@@ -381,7 +535,27 @@ pub fn event(update: &tl::enums::Update) -> Option<Event> {
 
 #[cfg(test)]
 mod tests {
-    use super::{seen_request, tl, viewed_request};
+    use super::{Audience, prepare_photo, privacy_rules, seen_request, tl, viewed_request};
+
+    #[test]
+    fn each_audience_allows_exactly_its_own_people() {
+        use tl::enums::InputPrivacyRule as R;
+        assert_eq!(privacy_rules(Audience::Everyone, Vec::new()), [R::InputPrivacyValueAllowAll]);
+        assert_eq!(privacy_rules(Audience::Contacts, Vec::new()), [R::InputPrivacyValueAllowContacts]);
+        assert_eq!(privacy_rules(Audience::CloseFriends, Vec::new()), [R::InputPrivacyValueAllowCloseFriends]);
+        let users = vec![tl::enums::InputUser::UserSelf];
+        assert_eq!(privacy_rules(Audience::Selected, users.clone()), [tl::types::InputPrivacyValueAllowUsers { users }.into()]);
+    }
+
+    #[test]
+    fn a_big_photo_is_shrunk_to_story_size() {
+        let dir = std::env::temp_dir();
+        let (from, to) = (dir.join(format!("ciel-story-{}.png", std::process::id())), dir.join(format!("ciel-story-{}.jpg", std::process::id())));
+        image::RgbImage::new(3000, 2000).save(&from).unwrap();
+        prepare_photo(&from, &to).unwrap();
+        assert_eq!(image::image_dimensions(&to).unwrap(), (1080, 720));
+        let _ = (std::fs::remove_file(from), std::fs::remove_file(to));
+    }
 
     #[test]
     fn no_view_leaves_the_computer_in_ghost_mode() {

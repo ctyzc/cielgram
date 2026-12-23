@@ -88,6 +88,53 @@ pub fn may_report(ghost: bool, own: bool) -> bool {
     !ghost && !own
 }
 
+/// Сколько часов история может быть видна. Всё, кроме 24, — только с Telegram Premium.
+pub const HOURS: [u32; 4] = [6, 12, 24, 48];
+/// Видео длиннее этого Telegram не берёт.
+pub const MAX_SECONDS: u64 = 60;
+
+/// Кому показать свою историю.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Audience {
+    Everyone,
+    /// По умолчанию: всем подряд — только по явному выбору.
+    #[default]
+    Contacts,
+    CloseFriends,
+    /// Только отмеченные люди.
+    Selected,
+}
+
+/// Своя история до публикации.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Draft {
+    pub path: PathBuf,
+    pub caption: String,
+    pub audience: Audience,
+    /// Номера людей для [`Audience::Selected`].
+    pub users: Vec<i64>,
+    pub hours: u32,
+    /// Оставить в профиле после срока.
+    pub pinned: bool,
+    /// Запретить пересылку и снимки экрана.
+    pub protect: bool,
+}
+
+impl Draft {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path, caption: String::new(), audience: Audience::default(), users: Vec::new(), hours: 24, pinned: false, protect: false }
+    }
+
+    /// Видео ли это. `None` — такой файл в историю не годится.
+    pub fn video(path: &std::path::Path) -> Option<bool> {
+        match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+            "jpg" | "jpeg" | "png" | "webp" | "bmp" => Some(false),
+            "mp4" | "mov" | "m4v" => Some(true),
+            _ => None,
+        }
+    }
+}
+
 /// Что окно просит у Telegram-части.
 #[derive(Debug, PartialEq)]
 pub enum Request {
@@ -109,6 +156,12 @@ pub enum Request {
     Thumbs { peer: i64, ids: Vec<i32> },
     /// Историю из профиля показали на экране.
     Viewed { peer: i64, id: i32 },
+    /// Опубликовать свою историю.
+    Post(Draft),
+    /// Удалить свою историю.
+    Delete { id: i32 },
+    /// Файл-пример: в демо системный выбор файлов не открывается.
+    Sample { video: bool },
 }
 
 #[derive(Debug)]
@@ -129,11 +182,18 @@ pub enum Reply {
     /// Страница историй из профиля, от новых к старым. `total` — сколько их всего.
     Posted { peer: i64, before: i32, total: i32, stories: Vec<Story> },
     Thumb { peer: i64, id: i32, path: PathBuf },
+    /// Свой номер.
+    Own { peer: i64 },
+    /// Файл-пример готов.
+    Picked(PathBuf),
+    Published,
+    PublishFailed(String),
+    Deleted { id: i32 },
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Person, Request, Story, arrange, may_report, preload, step, step_person};
+    use super::{Draft, Person, Request, Story, arrange, may_report, preload, step, step_person};
 
     fn person(id: i64, read: i32, ids: &[i32]) -> Person {
         let stories = ids.iter().map(|&i| Story { id: i, date: i64::from(i), expires: 1000, ..Default::default() }).collect();
@@ -175,6 +235,14 @@ mod tests {
     fn preloading_never_marks_a_view() {
         let list = [person(1, 0, &[1]), person(2, 0, &[3])];
         assert_eq!(preload(&list, (1, 1)), [Request::Media { peer: 1, id: 1 }, Request::Media { peer: 2, id: 3 }]);
+    }
+
+    #[test]
+    fn only_photos_and_videos_can_be_posted() {
+        assert_eq!(Draft::video("a.JPG".as_ref()), Some(false));
+        assert_eq!(Draft::video("a.mp4".as_ref()), Some(true));
+        assert_eq!(Draft::video("a.gif".as_ref()), None);
+        assert_eq!(Draft::video("a".as_ref()), None);
     }
 
     #[test]
