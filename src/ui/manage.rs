@@ -936,7 +936,10 @@ impl Cielgram {
             let who = privacy::person(privacy::on(), user, &person.name);
             let about = if privacy::on() { String::new() } else { about };
             let answer = |id: &'static str, text: &str, approve: bool, cx: &mut Context<Self>| {
-                chip((id, i), text, !approve).on_click(cx.listener(move |this, _, _, cx| {
+                chip((id, i), text, !approve).on_click(cx.listener(move |this, click, _, cx| {
+                    if motion::repeated(click) {
+                        return;
+                    }
                     this.manage_send(Request::AnswerJoin { user, approve });
                     cx.notify();
                 }))

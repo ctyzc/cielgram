@@ -591,14 +591,21 @@ impl Cielgram {
                 this.schedule.error = None;
                 this.open_picker(chat, Target::Move(move_ids.clone()), Some(at), window, cx);
             })))
-            .child(action(("sched-now", id), tr("Отправить сейчас", "Send now"), theme::FG).on_click(cx.listener(move |this, _, _, cx| {
+            .child(action(("sched-now", id), tr("Отправить сейчас", "Send now"), theme::FG).on_click(cx.listener(move |this, click, _, cx| {
+                if motion::repeated(click) {
+                    return;
+                }
                 this.schedule.error = None;
                 this.schedule_send(Request::SendNow { chat, ids: now_ids.clone() });
                 cx.notify();
             })))
             .child(
                 action(("sched-delete", id), if sure { tr("Точно удалить?", "Really delete?") } else { tr("Удалить", "Delete") }, theme::RED)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, click, _, cx| {
+                        // Двойной щелчок не должен и спросить, и ответить.
+                        if motion::repeated(click) {
+                            return;
+                        }
                         if this.schedule.deleting == Some(id) {
                             this.schedule.deleting = None;
                             this.schedule.error = None;
