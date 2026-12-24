@@ -33,11 +33,13 @@ mod manage;
 mod migrated;
 mod polls;
 mod qr;
+mod search_all;
 mod rights;
 mod schedule;
 mod shared;
 mod shared_demo;
 mod stickers;
+mod unread;
 mod stories;
 mod stories_demo;
 mod translate;
@@ -852,6 +854,16 @@ async fn run(
                             }
                         });
                     }
+                    Cmd::SearchAll { query, more } => {
+                        let (client, tx, refs) = (client.clone(), tx.clone(), refs.clone());
+                        tokio::spawn(async move { search_all::run(&client, &tx, &refs, query, more).await });
+                    }
+                    Cmd::Unread { chat, mark } => {
+                        tokio::spawn(unread::run_around(client.clone(), tx.clone(), refs.clone(), chat, mark));
+                    }
+                    Cmd::Newer { chat, after } => {
+                        tokio::spawn(unread::run_newer(client.clone(), tx.clone(), refs.clone(), chat, after));
+                    }
                     Cmd::OpenSaved => {
                         tokio::spawn(live::open_saved(client.clone(), tx.clone(), refs.clone()));
                     }
@@ -1219,6 +1231,7 @@ async fn send_dialogs(
     let mut early = !DATA.get().is_some_and(|d| d.join("chats.json").exists());
     let mut readonly = Vec::new();
     let mut mentioned = Vec::new();
+    let mut marks = Vec::new();
     let mut drafts = Vec::new();
     while let Some(d) = it.next().await? {
         let id = d.peer_id().bot_api_dialog_id_unchecked();
@@ -1230,6 +1243,9 @@ async fn send_dialogs(
             grammers_client::tl::enums::Dialog::Dialog(x) => (x.unread_count, x.read_outbox_max_id),
             _ => (0, 0),
         };
+        if let grammers_client::tl::enums::Dialog::Dialog(x) = &d.raw {
+            marks.push((id, x.read_inbox_max_id));
+        }
         if matches!(&d.raw, grammers_client::tl::enums::Dialog::Dialog(x) if x.unread_mentions_count > 0) {
             mentioned.push(id);
         }
@@ -1309,6 +1325,7 @@ async fn send_dialogs(
     }
     let _ = tx.send(Event::ReadOnly(readonly)).await;
     let _ = tx.send(Event::Mentioned(mentioned)).await;
+    let _ = tx.send(Event::ReadMarks(marks)).await;
     let _ = tx.send(Event::Drafts(drafts)).await;
     let _ = tx.send(Event::Chats(chats)).await;
     log_slow("Dialogs", started.elapsed());
@@ -1501,8 +1518,8 @@ fn raw_event(u: &grammers_client::tl::enums::Update) -> Option<Event> {
         e::Update::UserTyping(x) => Some(Event::Typing { chat: id(PeerId::user_unchecked(x.user_id)), on: typing(&x.action) }),
         e::Update::ChatUserTyping(x) => Some(Event::Typing { chat: id(PeerId::chat_unchecked(x.chat_id)), on: typing(&x.action) }),
         e::Update::ChannelUserTyping(x) => Some(Event::Typing { chat: id(PeerId::channel_unchecked(x.channel_id)), on: typing(&x.action) }),
-        e::Update::ReadHistoryInbox(x) => Some(Event::ReadInbox { chat: peer(&x.peer), unread: x.still_unread_count }),
-        e::Update::ReadChannelInbox(x) => Some(Event::ReadInbox { chat: id(PeerId::channel_unchecked(x.channel_id)), unread: x.still_unread_count }),
+        e::Update::ReadHistoryInbox(x) => Some(Event::ReadInbox { chat: peer(&x.peer), unread: x.still_unread_count, max: x.max_id }),
+        e::Update::ReadChannelInbox(x) => Some(Event::ReadInbox { chat: id(PeerId::channel_unchecked(x.channel_id)), unread: x.still_unread_count, max: x.max_id }),
         e::Update::NotifySettings(x) => match &x.peer {
             e::NotifyPeer::Peer(p) => Some(Event::ChatFlags { chat: peer(&p.peer), muted: Some(is_muted(&x.notify_settings)), archived: None, unread_mark: None }),
             _ => None,
@@ -1961,10 +1978,11 @@ async fn handle_cmd(
             // «Прочитанным» значит и сбросить счётчик непрочитанных, а не только точку.
             if !on && !crate::settings::ghost() {
                 client.mark_as_read(peer).await?;
-                let _ = tx.send(Event::ReadInbox { chat, unread: 0 }).await;
+                let _ = tx.send(Event::ReadInbox { chat, unread: 0, max: 0 }).await;
             }
             let _ = tx.send(Event::ChatFlags { chat, muted: None, archived: None, unread_mark: Some(on) }).await;
         }
+        Cmd::ReadUpTo { chat, max_id } => unread::read_up_to(client, refs, chat, max_id).await?,
         Cmd::MarkRead { chat } => {
             if let Some(peer) = refs.get(&chat).filter(|_| !crate::settings::ghost()) {
                 client.mark_as_read(*peer).await?;
@@ -2029,6 +2047,16 @@ async fn older_part(client: &Client, tx: &Tx, chat: i64, peer: PeerRef, before_i
     fill(client, tx, chat, migrated::peer_of(old)?, offset, limit, msgs).await
 }
 
+/// Сколько сообщений приходит за один раз.
+pub const PAGE: usize = 40;
+
+/// Демо с длинной перепиской и непрочитанным (CIEL_DEMO_UNREAD=число).
+pub fn demo_unread() -> bool {
+    DEMO.load(std::sync::atomic::Ordering::Relaxed) && unread::demo::count().is_some()
+}
+
+static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 async fn history(
     client: &Client,
     tx: &Tx,
@@ -2038,7 +2066,6 @@ async fn history(
     older: bool,
 ) -> anyhow::Result<()> {
     let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
-    const PAGE: usize = 40;
     let mut msgs = Vec::new();
     let in_old = crate::migrated::is_old(before_id);
     if !in_old {
@@ -2056,9 +2083,6 @@ async fn history(
     msgs.reverse();
     let _ = tx.send(Event::History { chat, msgs, older }).await;
     if !older {
-        if !crate::settings::ghost() {
-            let _ = client.mark_as_read(peer).await;
-        }
         let msg = latest_pinned(client, peer).await;
         let _ = tx.send(Event::Pinned { chat, msg }).await;
     }
@@ -2115,6 +2139,7 @@ fn demo_video() -> Option<PathBuf> {
 
 /// Демо без аккаунта: фальшивые чаты, чтобы проверить окно (CIEL_DEMO=1).
 pub fn demo() -> Handle {
+    DEMO.store(true, std::sync::atomic::Ordering::Relaxed);
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<Cmd>();
     let (ev_tx, ev_rx) = async_channel::unbounded();
     std::thread::spawn(move || {
@@ -2177,6 +2202,10 @@ pub fn demo() -> Handle {
             let mut demo_account = account::Demo::default();
             let mut demo_me = me::Demo::default();
             let mut demo_scheduled = schedule::Demo::default();
+            if let Some(n) = unread::demo::count() {
+                chats[0].unread = n;
+                let _ = ev_tx.send(Event::ReadMarks(vec![(1, unread::demo::LAST - n)])).await;
+            }
             let _ = ev_tx.send(Event::Chats(chats)).await;
             let folders = vec![
                 Folder { id: 1, title: "Личные".into(), contacts: true, ..Default::default() },
@@ -2196,6 +2225,7 @@ pub fn demo() -> Handle {
             if std::env::var("CIEL_DEMO_CALL").as_deref() == Ok("in") {
                 demo_calls.incoming(&ev_tx, 1).await;
             }
+            let mut demo_hits = 0usize;
             while let Some(cmd) = cmd_rx.recv().await {
                 if with_bots && bots::demo(&cmd, &ev_tx, &mut bot_sent).await {
                     continue;
@@ -2335,6 +2365,12 @@ pub fn demo() -> Handle {
                             .map(|i| Msg { id: i, chat_id: chat, outgoing: false, sender: "Анна".into(), text: format!("Старое сообщение {i}"), date: now - 60 * (31 - i as i64), reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, sender_id: 0, views: 0, signature: String::new(), markup: None })
                             .collect();
                         let _ = ev_tx.send(Event::History { chat, msgs, older: true }).await;
+                    }
+                    Cmd::Unread { chat, mark } => unread::demo::around(&ev_tx, chat, mark).await,
+                    Cmd::Newer { chat, after } => unread::demo::newer(&ev_tx, chat, after).await,
+                    Cmd::OpenChat(1) if unread::demo::count().is_some() => {
+                        let last = unread::demo::LAST;
+                        let _ = ev_tx.send(Event::History { chat: 1, msgs: unread::demo::msgs(last - 39, last), older: false }).await;
                     }
                     Cmd::OpenChat(heavy::BIG) if heavy::on() => heavy::open(&ev_tx, &mut demo_polls).await,
                     Cmd::OpenChat(id) => {
@@ -2530,6 +2566,12 @@ pub fn demo() -> Handle {
                     Cmd::OpenSaved => {
                         let found = crate::find::Found { chat: live::saved_chat(100), outside: false, readonly: false };
                         let _ = ev_tx.send(Event::Open { found: Box::new(found), msg: None }).await;
+                    }
+                    Cmd::SearchAll { query, more } => {
+                        demo_hits = if more { demo_hits } else { 0 };
+                        let (hits, end) = search_all::demo(&query, demo_hits);
+                        demo_hits += hits.len();
+                        let _ = ev_tx.send(Event::SearchedAll { query, result: Ok((hits, end)) }).await;
                     }
                     Cmd::Find { query } => {
                         let list = find::demo(&query);

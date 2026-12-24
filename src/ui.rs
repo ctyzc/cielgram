@@ -32,6 +32,8 @@ mod settings_view;
 mod shared;
 mod qr;
 mod schedule;
+mod search_all;
+mod unread;
 mod find;
 mod keys;
 mod select;
@@ -215,6 +217,9 @@ pub struct Cielgram {
     search_open: bool,
     searching: bool,
     results: Option<(i64, String, Vec<Msg>)>,
+    /// Сообщения, найденные по всем чатам.
+    hits: Option<crate::msg_search::Hits>,
+    reading: unread::Reading,
     tg: tg::Handle,
     phase: Phase,
     error: Option<String>,
@@ -395,6 +400,7 @@ impl Cielgram {
         cx.subscribe_in(&search, window, |this, _, ev: &InputEvent, window, cx| {
             if matches!(ev, InputEvent::Change) {
                 this.search_typed(window, cx);
+                this.search_all_typed(window, cx);
                 cx.notify();
             }
         })
@@ -445,7 +451,11 @@ impl Cielgram {
         })
         .detach();
         // Прокрутка к началу ленты подгружает более старые сообщения.
-        cx.observe(&scroller, |this, _, cx| this.check_top(cx)).detach();
+        cx.observe(&scroller, |this, _, cx| {
+            this.check_top(cx);
+            cx.notify();
+        })
+        .detach();
 
         // События из Telegram-потока.
         let rx = tg.events.clone();
@@ -538,6 +548,8 @@ impl Cielgram {
             search_open: false,
             searching: false,
             results: None,
+            hits: None,
+            reading: Default::default(),
             tg,
             phase: Phase::Connecting,
             error: None,
@@ -871,6 +883,11 @@ impl Cielgram {
                 // Переписка уже свежая: новая история не придёт, переходим сразу.
                 self.finish_jump(id, cx);
             }
+            Event::SearchedAll { query, result } => {
+                if let Some(hits) = &mut self.hits {
+                    hits.take(&query, result);
+                }
+            }
             Event::Found { query, list } => {
                 if crate::find::query(&self.search.read(cx).value()) == Some(query.clone()) {
                     self.found = Some((query, list));
@@ -1019,10 +1036,11 @@ impl Cielgram {
                     self.apply_read(chat);
                     self.loaded.insert(chat);
                     self.synced.insert(chat);
-                    self.finish_jump(chat, cx);
                     self.remember(chat);
                     if self.selected == Some(chat) {
                         self.show_fresh(cx);
+                        self.show_unread(chat, cx);
+                        self.finish_jump(chat, cx);
                         if std::env::var_os("CIEL_DEMO_MEDIA").is_some() {
                             self.scroller.update(cx, |s, cx| {
                                 s.scroll_to_item(13, cx);
@@ -1136,7 +1154,11 @@ impl Cielgram {
                     crate::model::set_preview(&mut self.chats, chat, top, &text, date);
                 }
             }
-            Event::ReadInbox { chat, unread } => {
+            Event::ReadMarks(list) => self.reading.marks(list),
+            Event::UnreadAt { chat, msgs, mark, end } => self.on_unread_at(chat, msgs, mark, end, cx),
+            Event::Newer { chat, after, msgs, end } => self.on_newer(chat, after, msgs, end, cx),
+            Event::ReadInbox { chat, unread, max } => {
+                self.reading.server(chat, unread, max);
                 if let Some(ch) = self.chats.iter_mut().find(|c| c.id == chat) {
                     ch.unread = unread;
                 }
@@ -1149,7 +1171,8 @@ impl Cielgram {
                 // Один и тот же ответ может прийти дважды: счётчик растёт только на новом.
                 if !self.msgs.get(&chat).is_some_and(|l| l.iter().any(|x| x.id == m.id)) {
                     let text = crate::tg::preview_text(&m);
-                    let seen = self.selected == Some(chat) && window_focused() && self.topic_shows(&m);
+                    // Обычный чат читается тем, что побывало на экране; форум — целиком, как раньше.
+                    let seen = self.is_forum(chat) && self.selected == Some(chat) && window_focused() && self.topic_shows(&m);
                     crate::model::bump_chat(&mut self.chats, chat, m.id, &text, m.date, m.outgoing, seen);
                 }
                 let muted = self.chats.iter().any(|c| c.id == chat && c.muted) && self.pinged != Some((chat, m.id));
@@ -1169,9 +1192,8 @@ impl Cielgram {
                             let (name, body) = privacy::notification(privacy::on(), name, body);
                             crate::tray::notify(chat, &name, &body);
                         }
-                    } else if self.selected == Some(chat) && !self.is_forum(chat) {
-                        let _ = self.tg.cmds.send(Cmd::MarkRead { chat });
                     }
+                    self.note_unread(chat, m.id);
                 }
                 // Отправили, находясь в старой части переписки: возвращаемся к последним.
                 if m.outgoing && self.selected == Some(chat) && self.detached.contains(&chat) {
@@ -1191,6 +1213,7 @@ impl Cielgram {
                 if self.selected == Some(chat) {
                     self.bot_force_reply(&m);
                 }
+                let outgoing = m.outgoing;
                 let list = self.msgs.entry(chat).or_default();
                 if !self.detached.contains(&chat) && !list.iter().any(|x| x.id == m.id) {
                     if self.selected == Some(chat) && !cx.reduce_motion() {
@@ -1207,7 +1230,10 @@ impl Cielgram {
                     if !self.append_shown(chat, cx) {
                         self.show_fresh(cx);
                     }
-                    self.scroller.update(cx, |s, cx| s.scroll_to_end(cx));
+                    // Читающего выше вниз не тянем.
+                    if outgoing || !self.scroller.read(cx).is_scrolled_up() {
+                        self.scroller.update(cx, |s, cx| s.scroll_to_end(cx));
+                    }
                 }
             }
             Event::Edited(m) => {
@@ -1239,6 +1265,9 @@ impl Cielgram {
             }
             Event::Deleted { chat, ids } => {
                 self.shared.remove(chat, &ids);
+                if let Some(hits) = &mut self.hits {
+                    hits.remove(chat, &ids);
+                }
                 let playing = self.media.borrow().playback.map(|p| p.key);
                 if let Some(key) = playing.filter(|(c, id)| chat.is_none_or(|x| x == *c) && ids.contains(id)) {
                     self.audio.forget(key);
@@ -1546,9 +1575,7 @@ impl Cielgram {
             cx.notify();
             return;
         }
-        let Some(ch) = self.chats.iter_mut().find(|c| c.id == chat && c.unread > 0) else { return };
-        ch.unread = 0;
-        let _ = self.tg.cmds.send(Cmd::MarkRead { chat });
+        // Перерисовка заново отметит то, что на экране.
         cx.notify();
     }
 
@@ -1580,14 +1607,15 @@ impl Cielgram {
         self.info_open = false;
         self.results = None;
         if let Some(ch) = self.chats.iter_mut().find(|c| c.id == id) {
-            if !ch.forum {
-                ch.unread = 0;
-            }
             if ch.unread_mark {
                 ch.unread_mark = false;
-                let _ = self.tg.cmds.send(Cmd::MarkUnread { chat: id, on: false });
+                // Снятие точки отмечает прочитанным всё, поэтому — только когда читать нечего.
+                if ch.unread == 0 {
+                    let _ = self.tg.cmds.send(Cmd::MarkUnread { chat: id, on: false });
+                }
             }
         }
+        self.want_unread(id);
         self.picked.set(None);
         // Меню принадлежит сообщению прежнего чата: в группах и каналах такой же номер есть и в новом.
         self.menu = None;
@@ -2794,6 +2822,7 @@ impl Cielgram {
         let rows: Vec<(usize, f32, AnyElement)> =
             seen.iter().map(|(i, offset, ch)| (*i, *offset, self.chat_row(ch, cx).into_any_element())).collect();
 
+        let hits = self.hit_rows(cx);
         let archived = self.chats.iter().any(|c| c.archived);
         let in_settings = self.settings_open;
         // Ряд историй только над всеми чатами: не в папке и не в поиске.
@@ -2940,7 +2969,7 @@ impl Cielgram {
                         .children(tabs)
                         .children(archive)
                         // Отступ внизу, чтобы последний чат не прятался под панелью.
-                        .child(div().id("chats").flex_1().min_h_0().pt_1().pb(px(70.)).overflow_y_scroll().track_scroll(&self.stories.scroll).children(story_row).child(motion::moving_list(rows, count, 4.75, theme::PANEL)))
+                        .child(div().id("chats").flex_1().min_h_0().pt_1().pb(px(70.)).overflow_y_scroll().track_scroll(&self.stories.scroll).children(story_row).child(motion::moving_list(rows, count, 4.75, theme::PANEL)).children(hits))
                 }
             });
         let sidebar = sidebar
@@ -2961,6 +2990,9 @@ impl Cielgram {
         let selection = self.selection.clone();
         let chat_open = self.selected.unwrap_or_default();
         let in_group = self.chats.iter().any(|ch| ch.id == chat_open && ch.kind == ChatKind::Group);
+        let line = self.reading.line.filter(|(c, _)| *c == chat_open).map(|(_, id)| id);
+        let mark = self.reading.mark(chat_open);
+        let detached = self.detached.contains(&chat_open);
         let list = MessageScroller::new("history", self.scroller.clone(), move |ix, window, cx| {
             // Список сообщает только о смене «прокручено / внизу», но не о том, что дошли до начала.
             // Поэтому спрашиваем о старых, когда рисуются первые строки.
@@ -2971,6 +3003,12 @@ impl Cielgram {
                 });
             }
             let all = shown.borrow();
+            if detached && ix + 4 > all.len() {
+                let this = this.clone();
+                cx.defer(move |cx| {
+                    this.update(cx, |this, _| this.load_newer()).ok();
+                });
+            }
             // Просвет между сообщениями ставим сами: у пустой строки альбома его быть не должно.
             let last = ix + 1 == all.len();
             let spaced = move |el: AnyElement| if last { el } else { div().w_full().pb(px(2.)).child(el).into_any_element() };
@@ -3002,6 +3040,16 @@ impl Cielgram {
                 Some(day) => div().w_full().flex().flex_col().child(day_line(day)).child(spaced(el)).into_any_element(),
                 None => spaced(el),
             };
+            let unread_above = line == Some(head.id);
+            let spaced = move |el: AnyElement| {
+                if unread_above {
+                    div().w_full().flex().flex_col().child(unread::line()).child(spaced(el)).into_any_element()
+                } else {
+                    spaced(el)
+                }
+            };
+            // Самое новое входящее в строке: по нему двигается отметка «прочитано».
+            let seen = members.iter().chain([&m]).filter(|x| !x.outgoing && x.id > mark).map(|x| x.id).max();
             {
                 // Альбом прячется целиком, если подходит подпись любого из его сообщений.
                 let filters = filter_list.borrow();
@@ -3083,8 +3131,13 @@ impl Cielgram {
                 row
             };
             drop(sel);
-            rows::row(&row_motion, key, spaced(row), window)
+            let row = rows::row(&row_motion, key, spaced(row), window);
+            match seen {
+                Some(id) => unread::watch(row, chat_open, id, this.clone()),
+                None => row,
+            }
         })
+        .jump_button(false)
         .with_row_style(StyleRefinement::default().pb_0());
 
         // Панель действий над полем ввода.
@@ -3188,7 +3241,7 @@ impl Cielgram {
                     .child(div().flex_1().min_h_0().child(if self.search_open {
                         self.results_view(id, cx)
                     } else {
-                        list.into_any_element()
+                        self.with_down_button(id, list.into_any_element(), cx)
                     }))
                     .children(has_strip.then(|| strip.py_1()))
                     .children(self.error.clone().map(|e| {
@@ -3360,12 +3413,6 @@ impl Cielgram {
                     ),
             )
             .children(back.map(|b| div().occlude().child(b)))
-            .children(self.detached.contains(&id).then(|| {
-                div().occlude().child(self.pill("to-last", tr("К последним ↓", "To latest ↓"), cx, move |this, _, cx| {
-                    this.back_to_latest(id, cx);
-                    cx.notify();
-                }))
-            }))
             .child(
                 mac::capsule()
                     .flex_none()
