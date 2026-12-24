@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use grammers_client::{Client, tl};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 
 use super::{Refs, Tx};
 use crate::{
@@ -206,6 +206,18 @@ pub(super) fn update(u: &tl::enums::Update) -> Option<Update> {
     })
 }
 
+/// Ядро звонков этого запуска: о выходе оно должно узнать из любого потока.
+static ENGINE: std::sync::Mutex<Option<mpsc::UnboundedSender<Input>>> = std::sync::Mutex::new(None);
+
+/// Перед выходом из программы: положить трубку и освободить микрофон. Ждёт недолго.
+pub fn before_exit() {
+    let Some(engine) = ENGINE.lock().ok().and_then(|mut e| e.take()) else { return };
+    let (done, wait) = std::sync::mpsc::channel();
+    if engine.send(Input::Shutdown(done)).is_ok() {
+        let _ = wait.recv_timeout(Duration::from_secs(3));
+    }
+}
+
 /// Связь с ядром звонков, которое живёт в своём потоке.
 pub(super) struct Calls(mpsc::UnboundedSender<Input>);
 
@@ -224,6 +236,9 @@ impl Calls {
         if let Err(e) = started {
             eprintln!("calls: {e}");
         }
+        if let Ok(mut engine) = ENGINE.lock() {
+            *engine = Some(send.clone());
+        }
         Self(send)
     }
 
@@ -237,10 +252,7 @@ impl Calls {
 
     /// Перед выходом: положить трубку, но долго не ждать.
     pub(super) async fn shutdown(&self) {
-        let (done, wait) = oneshot::channel();
-        if self.0.send(Input::Shutdown(done)).is_ok() {
-            let _ = tokio::time::timeout(Duration::from_secs(3), wait).await;
-        }
+        let _ = tokio::task::spawn_blocking(before_exit).await;
     }
 }
 
@@ -254,7 +266,7 @@ pub(super) struct Demo {
 impl Demo {
     fn view(&mut self, user: i64, outgoing: bool, stage: Stage) -> View {
         self.calls += 1;
-        View { call: self.calls, user, outgoing, video: false, stage, emojis: String::new(), muted: false, since: None, trouble: None }
+        View { call: self.calls, user, outgoing, video: false, stage, emojis: String::new(), muted: false, since: None, trouble: None, other: None }
     }
 
     async fn show(&self, tx: &Tx) {

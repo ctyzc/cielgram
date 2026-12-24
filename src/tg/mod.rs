@@ -16,6 +16,7 @@ mod account;
 mod me;
 mod bots;
 mod calls;
+pub use calls::before_exit as end_calls;
 mod miniapp;
 mod cleanup;
 mod download;

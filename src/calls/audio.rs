@@ -82,13 +82,13 @@ impl Drop for Audio {
 }
 
 impl Audio {
-    /// `near` получает куски микрофона по 10 мс, `failed` — объяснение, почему звука не будет.
+    /// `near` получает куски микрофона по 10 мс, `status` — что не так со звуком (`None` — уже всё в порядке).
     pub fn start(
         source: Source,
         far: Arc<Mutex<Far>>,
         muted: Arc<AtomicBool>,
         near: impl Fn(Vec<u8>) + Send + 'static,
-        failed: impl Fn(String) + Send + Sync + 'static,
+        status: impl Fn(Option<String>) + Send + 'static,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
@@ -97,9 +97,13 @@ impl Audio {
             .spawn(move || match source {
                 Source::Synthetic(heard) => synthetic(&heard, &far, &muted, &stopped, near),
                 Source::Devices { mic, speaker } => {
-                    if let Err(e) = devices(&mic, &speaker, far, &muted, &stopped, near, Arc::new(failed)) {
-                        log_error(&e.to_string());
-                    }
+                    let queues: Arc<Mutex<Queues>> = Default::default();
+                    // Без одного из устройств разговор всё равно идёт в одну сторону.
+                    let open = |failed: Failed| {
+                        let output = open_output(&speaker, far.clone(), queues.clone(), failed.clone());
+                        (output, open_input(&mic, queues.clone(), failed))
+                    };
+                    keep_open(open, &queues, &muted, &stopped, near, status);
                 }
             })
             .ok();
@@ -249,7 +253,6 @@ fn output_stream<T>(
 where
     T: cpal::SizedSample + cpal::FromSample<f32>,
 {
-    use cpal::Sample as _;
     use cpal::traits::DeviceTrait;
     let channels = usize::from(config.channels).max(1);
     let mut resample = Resampler::new(RATE, config.sample_rate);
@@ -363,55 +366,75 @@ fn take(queue: &mut VecDeque<i16>) -> Option<[i16; FRAME]> {
     Some(frame)
 }
 
-fn devices(
-    mic: &str,
-    speaker: &str,
-    far: Arc<Mutex<Far>>,
+/// Пауза перед новой попыткой открыть пропавшее устройство.
+const REOPEN: Duration = Duration::from_millis(if cfg!(test) { 30 } else { 700 });
+
+/// Открытые динамики и микрофон; что-то из них могло не открыться.
+type Pair<S> = (anyhow::Result<S>, anyhow::Result<S>);
+
+/// Держит звук разговора, пока не скажут `stop`. Если устройство пропало (выдернули гарнитуру),
+/// открывает заново то, что теперь есть. `status` получает объяснение или `None`, когда всё в порядке.
+fn keep_open<S>(
+    open: impl Fn(Failed) -> Pair<S>,
+    queues: &Mutex<Queues>,
     muted: &AtomicBool,
     stop: &AtomicBool,
     near: impl Fn(Vec<u8>),
-    failed: Failed,
-) -> anyhow::Result<()> {
-    let queues: Arc<Mutex<Queues>> = Default::default();
-    // Без одного из устройств разговор всё равно идёт в одну сторону.
-    let output = open_output(speaker, far, queues.clone(), failed.clone());
-    let input = open_input(mic, queues.clone(), failed.clone());
-    if let Err(e) = &output {
-        failed(e.to_string());
-    }
-    if let Err(e) = &input {
-        failed(e.to_string());
-    }
-    let mut cleaner = Cleaner::new();
+    status: impl Fn(Option<String>),
+) {
     let silence = bytes(&[0i16; FRAME]);
-    let started = Instant::now();
-    let mut ticks = 0u32;
+    let mut cleaner = Cleaner::new();
+    let mut told: Option<String> = None;
     while !stop.load(Ordering::Relaxed) {
-        loop {
-            let played = take(&mut lock(&queues).played);
-            match played {
-                Some(frame) => cleaner.played(&frame),
-                None => break,
+        // У каждого открытия свой флажок: опоздавшие ошибки закрытого потока его не тронут.
+        let broken = Arc::new(Mutex::new(None::<String>));
+        let report = broken.clone();
+        let (output, input) = open(Arc::new(move |e| *lock(&report) = Some(e)));
+        let problem = output.as_ref().err().or(input.as_ref().err()).map(ToString::to_string);
+        if problem != told {
+            told.clone_from(&problem);
+            status(problem);
+        }
+        let opened = Instant::now();
+        let started = Instant::now();
+        let mut ticks = 0u32;
+        while !stop.load(Ordering::Relaxed) {
+            if let Some(e) = lock(&broken).take() {
+                log_error(&e);
+                break;
+            }
+            // Чего-то не хватает: время от времени пробуем снова, вдруг подключили.
+            if (output.is_err() || input.is_err()) && opened.elapsed() > REOPEN * 4 {
+                break;
+            }
+            loop {
+                let played = take(&mut lock(queues).played);
+                match played {
+                    Some(frame) => cleaner.played(&frame),
+                    None => break,
+                }
+            }
+            loop {
+                let frame = take(&mut lock(queues).mic);
+                let Some(frame) = frame else { break };
+                // Обрабатываем и при выключенном микрофоне: подавитель не теряет эхо из виду.
+                let clean = cleaner.clean(&frame);
+                near(if muted.load(Ordering::Relaxed) { silence.clone() } else { bytes(&clean) });
+            }
+            // Без микрофона шлём тишину, чтобы другой стороне было что получать.
+            if input.is_err() {
+                ticks += 1;
+                near(silence.clone());
+                std::thread::sleep((started + Duration::from_millis(10) * ticks).saturating_duration_since(Instant::now()));
+            } else {
+                std::thread::sleep(Duration::from_millis(4));
             }
         }
-        loop {
-            let frame = take(&mut lock(&queues).mic);
-            let Some(frame) = frame else { break };
-            // Обрабатываем и при выключенном микрофоне: подавитель не теряет эхо из виду.
-            let clean = cleaner.clean(&frame);
-            near(if muted.load(Ordering::Relaxed) { silence.clone() } else { bytes(&clean) });
-        }
-        // Без микрофона шлём тишину, чтобы другой стороне было что получать.
-        if input.is_err() {
-            ticks += 1;
-            near(silence.clone());
-            std::thread::sleep((started + Duration::from_millis(10) * ticks).saturating_duration_since(Instant::now()));
-        } else {
-            std::thread::sleep(Duration::from_millis(4));
+        drop((input, output));
+        if !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(REOPEN);
         }
     }
-    drop((input, output));
-    Ok(())
 }
 
 /// Гудки вызова или звонок входящего, пока значение живо.
@@ -451,9 +474,23 @@ impl Ringer {
             let pattern = ring_pattern(incoming);
             let far: Arc<Mutex<Far>> = Default::default();
             let queues: Arc<Mutex<Queues>> = Default::default();
-            let Ok(_stream) = open_output(&speaker, far.clone(), queues, Arc::new(|e| log_error(&e))) else { return };
+            let broken = Arc::new(AtomicBool::new(false));
+            let open = || {
+                let report = broken.clone();
+                open_output(&speaker, far.clone(), queues.clone(), Arc::new(move |e| {
+                    log_error(&e);
+                    report.store(true, Ordering::Relaxed);
+                }))
+                .ok()
+            };
+            let mut stream = open();
             let mut at = 0;
             while !stopped.load(Ordering::Relaxed) {
+                if broken.swap(false, Ordering::Relaxed) || stream.is_none() {
+                    drop(stream.take());
+                    std::thread::sleep(REOPEN);
+                    stream = open();
+                }
                 {
                     let mut far = lock(&far);
                     while far.samples.len() < PREBUFFER * 2 {
@@ -500,6 +537,48 @@ mod tests {
         drop(stream);
         let played = queues.lock().unwrap().played.len();
         assert!(played >= FRAME * 10, "{played}");
+    }
+
+    #[test]
+    fn a_lost_device_is_opened_again_and_released_at_the_end() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        /// Считает, сколько потоков сейчас открыто.
+        struct Open(Arc<AtomicUsize>);
+        impl Drop for Open {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+        let (held, opens, stop) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+        let told: Arc<Mutex<Vec<Option<String>>>> = Default::default();
+        let thread = {
+            let (held, opens, stop, told) = (held.clone(), opens.clone(), stop.clone(), told.clone());
+            std::thread::spawn(move || {
+                let open = |failed: super::Failed| {
+                    let n = opens.fetch_add(1, Ordering::Relaxed);
+                    // Первые потоки «выдергивают», вторые открываются без микрофона, третьи целы.
+                    if n == 0 {
+                        failed("unplugged".into());
+                    }
+                    let stream = || {
+                        held.fetch_add(1, Ordering::Relaxed);
+                        Open(held.clone())
+                    };
+                    (Ok(stream()), if n == 1 { Err(anyhow::anyhow!("no microphone")) } else { Ok(stream()) })
+                };
+                let queues = Default::default();
+                super::keep_open(open, &queues, &AtomicBool::new(false), &stop, |_| {}, |s| told.lock().unwrap().push(s));
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        assert_eq!(opens.load(Ordering::Relaxed), 3);
+        assert_eq!(held.load(Ordering::Relaxed), 2, "one pair is open");
+        stop.store(true, Ordering::Relaxed);
+        thread.join().unwrap();
+        assert_eq!(held.load(Ordering::Relaxed), 0, "the microphone is released");
+        assert_eq!(*told.lock().unwrap(), [Some("no microphone".to_string()), None]);
     }
 
     #[test]

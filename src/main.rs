@@ -155,6 +155,7 @@ fn main() {
         .detach_and_log_err(cx);
     });
     tray::stop();
+    tg::end_calls();
     // Открытые копии для других программ не переживают выход.
     vault::clear_opened();
     if RESTART.load(std::sync::atomic::Ordering::Relaxed) {

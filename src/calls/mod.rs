@@ -53,4 +53,6 @@ pub struct View {
     pub since: Option<std::time::Instant>,
     /// Что не так со звуком, пока разговор идёт.
     pub trouble: Option<String>,
+    /// Кто звонил во время этого разговора и получил «занято».
+    pub other: Option<i64>,
 }

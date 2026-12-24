@@ -116,6 +116,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             2 => {
                                 let nid = base_data(hwnd);
                                 Shell_NotifyIconW(NIM_DELETE, &nid);
+                                // Идущий звонок сначала кладём: выход обрывает всё сразу.
+                                crate::tg::end_calls();
                                 crate::vault::clear_opened();
                                 std::process::exit(0);
                             }

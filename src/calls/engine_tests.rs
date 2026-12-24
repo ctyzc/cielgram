@@ -20,6 +20,11 @@ struct Exchange {
     g_a_hash: Vec<u8>,
     g_b: Vec<u8>,
     discards: Vec<(u32, Why)>,
+    /// Неполадки: сколько сервер тянет с requestCall, сколько раз подряд не принимает
+    /// discardCall и чей discardCall до другой стороны не доходит вовсе.
+    slow_request: Duration,
+    failing_discards: u32,
+    lost_discards_of: Option<i64>,
 }
 
 struct Fake {
@@ -50,6 +55,8 @@ impl Server for Fake {
     async fn request(&self, user: i64, g_a_hash: Vec<u8>, versions: Vec<String>) -> anyhow::Result<Peer> {
         assert_eq!(user, self.other_id);
         assert!(!versions.is_empty());
+        let slow = self.shared.lock().unwrap().slow_request;
+        tokio::time::sleep(slow).await;
         self.shared.lock().unwrap().g_a_hash = g_a_hash.clone();
         // Для другой стороны мы — собеседник с другим номером.
         self.tell(Update::Requested { peer: CALL, user: 3 - self.other_id, g_a_hash, video: false, date: now() });
@@ -74,7 +81,18 @@ impl Server for Fake {
         Ok(())
     }
     async fn discard(&self, peer: Peer, seconds: u32, why: Why) -> anyhow::Result<()> {
-        self.shared.lock().unwrap().discards.push((seconds, why));
+        {
+            let mut shared = self.shared.lock().unwrap();
+            if shared.failing_discards > 0 {
+                shared.failing_discards -= 1;
+                anyhow::bail!("network is down");
+            }
+            // Сторона, чей это `discard`, — не та, которой он адресован.
+            if shared.lost_discards_of == Some(3 - self.other_id) {
+                return Ok(());
+            }
+            shared.discards.push((seconds, why));
+        }
         self.tell(Update::Discarded { id: peer.id, why });
         Ok(())
     }
@@ -96,12 +114,29 @@ impl Side {
     }
 
     fn wait(&self, what: &str, ok: impl Fn(&View) -> bool) -> View {
+        self.wait_for(20, what, ok)
+    }
+
+    fn ended(&self) -> String {
+        match self.wait("the end", |v| matches!(v.stage, Stage::Ended(_))).stage {
+            Stage::Ended(why) => why,
+            _ => unreachable!(),
+        }
+    }
+
+    fn close(&self) {
+        let (done, wait) = std::sync::mpsc::channel();
+        let _ = self.input.send(Input::Shutdown(done));
+        wait.recv_timeout(Duration::from_secs(10)).expect("shutdown");
+    }
+
+    fn wait_for(&self, seconds: u64, what: &str, ok: impl Fn(&View) -> bool) -> View {
         let started = std::time::Instant::now();
         loop {
             if let Some(v) = self.last().filter(|v| ok(v)) {
                 return v;
             }
-            assert!(started.elapsed() < Duration::from_secs(20), "waiting for {what}, last: {:?}", self.last());
+            assert!(started.elapsed() < Duration::from_secs(seconds), "waiting for {what}, last: {:?}", self.last());
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -167,7 +202,7 @@ fn a_call_is_answered_heard_and_hung_up() {
     a.ask(Request::Hangup);
     a.wait("caller ended", |v| matches!(v.stage, Stage::Ended(_)));
     b.wait("callee ended", |v| matches!(v.stage, Stage::Ended(_)));
-    let discards = shared.lock().unwrap().discards.clone();
+    let discards = told(&shared, 1);
     assert_eq!(discards.len(), 1);
     assert_eq!(discards[0].1, Why::Hangup);
     assert!(discards[0].0 >= 1);
@@ -181,19 +216,19 @@ fn declined_cancelled_and_busy_calls_end() {
     b.ask(Request::Hangup);
     a.wait("caller sees decline", |v| matches!(v.stage, Stage::Ended(_)));
     b.wait("callee closed", |v| matches!(v.stage, Stage::Ended(_)));
-    assert_eq!(shared.lock().unwrap().discards, [(0, Why::Busy)]);
+    assert_eq!(told(&shared, 1), [(0, Why::Busy)]);
 
     a.ask(Request::Start { user: 2 });
     let second = b.wait("second incoming", |v| v.stage == Stage::Incoming);
     // Ещё один звонок, пока этот звонит: занято, окно не меняется.
     let other = Peer { id: 99, access_hash: 1 };
     let _ = b.input.send(Input::Update(Update::Requested { peer: other, user: 3, g_a_hash: vec![0; 32], video: false, date: now() }));
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(b.last().unwrap().call, second.call);
-    assert_eq!(shared.lock().unwrap().discards.last(), Some(&(0, Why::Busy)));
+    let noted = b.wait("a note about the second caller", |v| v.other == Some(3));
+    assert_eq!((noted.call, noted.stage), (second.call, Stage::Incoming));
+    assert_eq!(told(&shared, 2).last(), Some(&(0, Why::Busy)));
     a.ask(Request::Hangup);
     b.wait("cancelled by caller", |v| v.call == second.call && matches!(v.stage, Stage::Ended(_)));
-    assert_eq!(shared.lock().unwrap().discards.last(), Some(&(0, Why::Missed)));
+    assert_eq!(told(&shared, 3).last(), Some(&(0, Why::Missed)));
 
     // Давний звонок из догрузки обновлений не должен зазвонить.
     let count = b.views.lock().unwrap().len();
@@ -216,4 +251,100 @@ fn without_p2p_nothing_connects_directly() {
         assert!(side.views.lock().unwrap().iter().all(|v| v.stage != Stage::Active), "connected directly");
     }
     a.ask(Request::Hangup);
+}
+
+/// Дожидается, пока сервер получит столько «трубку положили».
+fn told(shared: &Mutex<Exchange>, count: usize) -> Vec<(u32, Why)> {
+    let started = std::time::Instant::now();
+    loop {
+        let discards = shared.lock().unwrap().discards.clone();
+        if discards.len() >= count {
+            return discards;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "discards: {discards:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn talking(a: &Side, b: &Side) {
+    a.ask(Request::Start { user: 2 });
+    b.wait("incoming", |v| v.stage == Stage::Incoming);
+    b.ask(Request::Accept);
+    a.wait("caller active", |v| v.stage == Stage::Active);
+    b.wait("callee active", |v| v.stage == Stage::Active);
+}
+
+#[test]
+fn an_unanswered_call_ends_on_both_sides() {
+    let (a, b, shared) = pair();
+    a.ask(Request::Start { user: 2 });
+    b.wait("incoming", |v| v.stage == Stage::Incoming);
+    assert_eq!(a.ended(), "Нет ответа");
+    b.ended();
+    assert!(told(&shared, 1).contains(&(0, Why::Missed)));
+}
+
+#[test]
+fn a_silent_server_gives_a_message_and_a_late_call_is_cancelled() {
+    let (a, _b, shared) = pair();
+    shared.lock().unwrap().slow_request = Duration::from_secs(60);
+    a.ask(Request::Start { user: 2 });
+    assert!(a.ended().contains("нет связи с Telegram"));
+
+    // Трубку положили, пока запрос ещё шёл: окно закрывается сразу, а звонок,
+    // который сервер всё же создал, отменяется.
+    shared.lock().unwrap().slow_request = Duration::from_millis(1500);
+    let first = a.last().unwrap().call;
+    a.ask(Request::Start { user: 2 });
+    a.wait("calling", |v| v.call != first && v.stage == Stage::Calling);
+    std::thread::sleep(Duration::from_millis(500));
+    let asked = std::time::Instant::now();
+    a.ask(Request::Hangup);
+    assert_eq!(a.ended(), "Звонок отменён");
+    assert!(asked.elapsed() < Duration::from_millis(700), "{:?}", asked.elapsed());
+    assert_eq!(told(&shared, 1), [(0, Why::Missed)]);
+}
+
+#[test]
+fn hanging_up_without_network_reaches_the_server_later() {
+    let (a, b, shared) = pair();
+    talking(&a, &b);
+    shared.lock().unwrap().failing_discards = 2;
+    a.ask(Request::Hangup);
+    a.ended();
+    assert_eq!(told(&shared, 1)[0].1, Why::Hangup);
+    b.ended();
+}
+
+#[test]
+fn sleep_ends_the_call_with_a_message() {
+    let (a, b, shared) = pair();
+    talking(&a, &b);
+    let _ = a.input.send(Input::Woke);
+    assert!(a.ended().contains("засыпал"));
+    assert_eq!(told(&shared, 1)[0].1, Why::Disconnect);
+    assert_eq!(b.ended(), "Соединение оборвалось");
+}
+
+#[test]
+fn closing_the_program_hangs_up_before_it_returns() {
+    let (a, b, shared) = pair();
+    talking(&a, &b);
+    a.close();
+    assert_eq!(shared.lock().unwrap().discards.len(), 1, "told before closing");
+    b.ended();
+}
+
+/// Собеседник пропал без слова, как при обрыве сети: библиотека сама замечает это
+/// и через двадцать секунд сдаётся.
+#[test]
+fn a_vanished_peer_ends_the_call() {
+    let (a, b, shared) = pair();
+    talking(&a, &b);
+    shared.lock().unwrap().lost_discards_of = Some(2);
+    b.close();
+    a.wait_for(20, "reconnecting", |v| v.stage == Stage::Connecting && v.since.is_some());
+    let over = a.wait_for(45, "given up", |v| matches!(v.stage, Stage::Ended(_)));
+    assert_eq!(over.stage, Stage::Ended("Соединение оборвалось".into()));
+    assert_eq!(told(&shared, 1).last().unwrap().1, Why::Disconnect);
 }

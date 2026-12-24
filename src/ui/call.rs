@@ -158,6 +158,7 @@ impl Cielgram {
             Stage::Ringing => tr("Звонит…", "Ringing…").to_string(),
             Stage::Incoming if v.video => tr("Видеозвонок: ответим только голосом", "Video call: we answer with voice only").to_string(),
             Stage::Incoming => tr("Входящий звонок", "Incoming call").to_string(),
+            Stage::Connecting if v.since.is_some() => tr("Связь пропала, переподключаемся…", "Connection lost, reconnecting…").to_string(),
             Stage::Connecting => tr("Соединение…", "Connecting…").to_string(),
             Stage::Active => crate::model::fmt_duration(v.since.map_or(0, |s| s.elapsed().as_secs() as i32)),
             Stage::Ended(why) => why.clone(),
@@ -238,6 +239,10 @@ impl Cielgram {
             }))
             .children(v.trouble.clone().filter(|_| !ended).map(|t| div().text_xs().text_color(c(RED)).child(t)))
             .children((v.stage == Stage::Incoming && settings::proxied()).then(|| div().text_xs().text_color(c(theme::SUB)).child(proxy_warning())))
+            .children(v.other.map(|user| {
+                let text = tf!("Звонил(а) {name}: ответили «занято»", "{name} called and got a busy signal", name = self.call_name(user));
+                div().text_xs().text_color(c(theme::SUB)).child(text)
+            }))
             .children(devices)
             .children(buttons);
         let card = div().absolute().top(px(64.)).right(px(12.)).child(card);

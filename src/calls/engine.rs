@@ -11,15 +11,20 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ntgcalls as ntg;
-use tokio::sync::{mpsc, oneshot};
-use tokio::time::Instant;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinSet;
+use tokio::time::{Instant, timeout};
 
 use super::audio::{Audio, Far, Heard, RATE, Ringer, Source};
 use super::{Request, Stage, View};
 use crate::lang::tr;
 
-/// Сколько звонит, пока не считаем, что не ответят.
-const RING: Duration = Duration::from_secs(90);
+/// Сколько звонит, пока не считаем, что не ответят. В проверках короче, чтобы не ждать.
+const RING: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 90 });
+/// Сколько ждём ответа Telegram на один запрос.
+const SERVER: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 20 });
+/// Такого перерыва между соседними секундами без сна компьютера не бывает.
+const SLEPT: Duration = Duration::from_secs(20);
 /// Сколько ждём ключей и соединения после ответа.
 const CONNECT: Duration = Duration::from_secs(30);
 
@@ -97,8 +102,11 @@ pub trait Server: Send + Sync + 'static {
 pub enum Input {
     Request(Request),
     Update(Update),
+    /// Компьютер проснулся после сна. Само ядро замечает это по своим часам.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Woke,
     /// Программа закрывается: положить трубку и ответить.
-    Shutdown(oneshot::Sender<()>),
+    Shutdown(std::sync::mpsc::Sender<()>),
 }
 
 pub enum Sound {
@@ -113,7 +121,8 @@ enum Native {
     Signal { call: u64, data: Vec<u8> },
     Link { call: u64, state: ntg::ConnectionState },
     Mic { call: u64, pcm: Vec<u8> },
-    Trouble { call: u64, text: String },
+    /// `None` — со звуком снова всё в порядке.
+    Trouble { call: u64, text: Option<String> },
 }
 
 enum Step {
@@ -150,6 +159,46 @@ struct Engine<S, E> {
     signals: mpsc::UnboundedSender<(Peer, Vec<u8>)>,
     call: Option<Call>,
     calls: u64,
+    /// Растёт, когда человек кладёт трубку: ждать ответа Telegram после этого незачем.
+    stop: watch::Receiver<u64>,
+    /// Ещё не дошедшие до Telegram «трубку положили».
+    discards: JoinSet<()>,
+}
+
+/// Ожидание прервано: человек положил трубку.
+#[derive(Debug)]
+struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("cancelled")
+    }
+}
+
+impl std::error::Error for Cancelled {}
+
+fn no_answer_from_server() -> anyhow::Error {
+    anyhow::anyhow!(tr("нет связи с Telegram", "no connection to Telegram"))
+}
+
+/// Ждёт ответа Telegram, но не дольше `SERVER` и только пока не положили трубку.
+async fn ask<T>(stop: &mut watch::Receiver<u64>, request: impl Future<Output = anyhow::Result<T>>) -> anyhow::Result<T> {
+    tokio::select! {
+        answer = timeout(SERVER, request) => answer.map_err(|_| no_answer_from_server())?,
+        Ok(()) = stop.changed() => Err(Cancelled.into()),
+    }
+}
+
+/// Сообщает Telegram, что звонок кончен. Без связи повторяет, пока она не вернётся.
+async fn tell_discard<S: Server>(server: Arc<S>, peer: Peer, seconds: u32, why: Why) {
+    for attempt in 0..10u32 {
+        match timeout(SERVER, server.discard(peer, seconds, why)).await {
+            Ok(Ok(())) => return,
+            // Telegram уже считает его конченным.
+            Ok(Err(e)) if e.to_string().contains("CALL_ALREADY") || e.to_string().contains("CALL_PEER_INVALID") => return,
+            _ => tokio::time::sleep(Duration::from_secs(1 << attempt.min(4))).await,
+        }
+    }
 }
 
 fn versions() -> anyhow::Result<Vec<String>> {
@@ -180,33 +229,62 @@ fn external() -> ntg::MediaDescription {
 }
 
 /// Ведёт звонки, пока открыт канал `inputs`. Нужен свой поток: объекты ntgcalls не `Sync`.
-pub async fn run<S: Server>(server: Arc<S>, sound: Sound, mut inputs: mpsc::UnboundedReceiver<Input>, emit: impl Fn(View)) {
+pub async fn run<S: Server>(server: Arc<S>, sound: Sound, mut outside: mpsc::UnboundedReceiver<Input>, emit: impl Fn(View)) {
+    // Ядро может ждать Telegram, а «положить трубку» надо услышать и тогда.
+    let (queued, mut inputs) = mpsc::unbounded_channel();
+    let (hangups, stop) = watch::channel(0u64);
+    tokio::spawn(async move {
+        while let Some(input) = outside.recv().await {
+            if matches!(input, Input::Request(Request::Hangup) | Input::Shutdown(_)) {
+                hangups.send_modify(|n| *n += 1);
+            }
+            if queued.send(input).is_err() {
+                break;
+            }
+        }
+    });
+    // Секундные отметки: большой пропуск между ними значит, что компьютер спал.
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut seen = std::time::Instant::now();
     let (native, mut from_native) = mpsc::unbounded_channel();
     let (signals, mut queue) = mpsc::unbounded_channel::<(Peer, Vec<u8>)>();
     let sender = server.clone();
     tokio::spawn(async move {
         while let Some((peer, data)) = queue.recv().await {
             // Потерянный пакет библиотека пошлёт снова.
-            let _ = sender.signal(peer, data).await;
+            let _ = timeout(SERVER, sender.signal(peer, data)).await;
         }
     });
-    let mut engine = Engine { server, sound, emit, native, signals, call: None, calls: 0 };
+    let mut engine = Engine { server, sound, emit, native, signals, call: None, calls: 0, stop, discards: JoinSet::new() };
     loop {
         let deadline = engine.call.as_ref().and_then(|c| c.deadline);
         tokio::select! {
-            input = inputs.recv() => match input {
-                Some(Input::Request(r)) => engine.request(r).await,
-                Some(Input::Update(u)) => engine.update(u).await,
-                Some(Input::Shutdown(done)) => {
-                    engine.hangup().await;
-                    let _ = done.send(());
-                    return;
+            input = inputs.recv() => {
+                engine.stop.borrow_and_update();
+                match input {
+                    Some(Input::Request(r)) => engine.request(r).await,
+                    Some(Input::Update(u)) => engine.update(u).await,
+                    Some(Input::Woke) => engine.woke().await,
+                    Some(Input::Shutdown(done)) => {
+                        engine.close().await;
+                        let _ = done.send(());
+                        return;
+                    }
+                    None => {
+                        engine.close().await;
+                        return;
+                    }
                 }
-                None => {
-                    engine.hangup().await;
-                    return;
+            }
+            _ = tick.tick() => {
+                let now = std::time::Instant::now();
+                if now.duration_since(seen) > SLEPT {
+                    engine.woke().await;
                 }
-            },
+                seen = now;
+                while engine.discards.try_join_next().is_some() {}
+            }
             Some(event) = from_native.recv() => engine.native(event).await,
             _ = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => engine.expired().await,
         }
@@ -227,7 +305,7 @@ impl<S: Server, E: Fn(View)> Engine<S, E> {
     fn new_call(&mut self, user: i64, outgoing: bool, video: bool, peer: Peer, step: Step, stage: Stage) -> Call {
         self.calls += 1;
         Call {
-            view: View { call: self.calls, user, outgoing, video, stage, emojis: String::new(), muted: false, since: None, trouble: None },
+            view: View { call: self.calls, user, outgoing, video, stage, emojis: String::new(), muted: false, since: None, trouble: None, other: None },
             peer,
             step,
             link: None,
@@ -308,17 +386,17 @@ impl<S: Server, E: Fn(View)> Engine<S, E> {
         (self.emit)(call.view.clone());
         let prepared = async {
             let link = self.open_link(call.view.call, user, call.far.clone()).await?;
-            let dh = self.server.dh().await?;
+            let dh = ask(&mut self.stop, self.server.dh()).await?;
             let dh = ntg::DhConfig { g: dh.g, p: dh.p, random: dh.random };
             let g_a_hash = link.init_exchange(user, &dh, None).await?;
-            let peer = self.server.request(user, g_a_hash, versions()?).await?;
+            let peer = self.request_call(user, g_a_hash).await?;
             anyhow::Ok((link, peer))
         }
         .await;
         let (link, peer) = match prepared {
             Ok(x) => x,
             Err(e) => {
-                call.view.stage = Stage::Ended(explain(&e));
+                call.view.stage = Stage::Ended(if e.is::<Cancelled>() { tr("Звонок отменён", "Call cancelled").into() } else { explain(&e) });
                 (self.emit)(call.view);
                 return Ok(());
             }
@@ -331,6 +409,21 @@ impl<S: Server, E: Fn(View)> Engine<S, E> {
         Ok(())
     }
 
+    /// `phone.requestCall`. Запрос не бросаем на полпути: у собеседника уже может звонить,
+    /// и если ждать перестали, опоздавший ответ сразу отменяет такой звонок.
+    async fn request_call(&mut self, user: i64, g_a_hash: Vec<u8>) -> anyhow::Result<Peer> {
+        let server = self.server.clone();
+        let versions = versions()?;
+        let (answer, wait) = oneshot::channel();
+        self.discards.spawn(async move {
+            let result = server.request(user, g_a_hash, versions).await;
+            if let Err(Ok(peer)) = answer.send(result) {
+                tell_discard(server, peer, 0, Why::Missed).await;
+            }
+        });
+        ask(&mut self.stop, async { wait.await? }).await
+    }
+
     async fn accept(&mut self) -> anyhow::Result<()> {
         let Some(c) = &mut self.call else { return Ok(()) };
         let Step::Offered { g_a_hash } = &c.step else { return Ok(()) };
@@ -341,10 +434,10 @@ impl<S: Server, E: Fn(View)> Engine<S, E> {
         let (call, user, peer, far) = (c.view.call, c.view.user, c.peer, c.far.clone());
         self.show();
         let link = self.open_link(call, user, far).await?;
-        let dh = self.server.dh().await?;
+        let dh = ask(&mut self.stop, self.server.dh()).await?;
         let dh = ntg::DhConfig { g: dh.g, p: dh.p, random: dh.random };
         let g_b = link.init_exchange(user, &dh, Some(&g_a_hash)).await?;
-        self.server.accept(peer, g_b, versions()?).await?;
+        ask(&mut self.stop, self.server.accept(peer, g_b, versions()?)).await?;
         if let Some(c) = &mut self.call {
             c.link = Some(link);
             c.step = Step::Answered;
@@ -402,14 +495,19 @@ impl<S: Server, E: Fn(View)> Engine<S, E> {
                 match &self.call {
                     Some(c) if c.peer.id == peer.id => {}
                     Some(_) => {
-                        let _ = self.server.discard(peer, 0, Why::Busy).await;
+                        self.discards.spawn(tell_discard(self.server.clone(), peer, 0, Why::Busy));
+                        // Об отбитом звонке надо сказать: иначе о нём не узнать.
+                        if let Some(c) = &mut self.call {
+                            c.view.other = Some(user);
+                        }
+                        self.show();
                     }
                     None => {
                         let mut call = self.new_call(user, false, video, peer, Step::Offered { g_a_hash }, Stage::Incoming);
                         call.ringer = self.ringer(true);
                         self.call = Some(call);
                         self.show();
-                        let _ = self.server.received(peer).await;
+                        let _ = ask(&mut self.stop, self.server.received(peer)).await;
                     }
                 }
             }
@@ -465,6 +563,7 @@ impl<S: Server, E: Fn(View)> Engine<S, E> {
                     Why::Busy if outgoing && !talked => tr("Занято или отклонили", "Busy or declined"),
                     Why::Missed if outgoing => tr("Нет ответа", "No answer"),
                     Why::Missed => tr("Пропущенный звонок", "Missed call"),
+                    Why::Hangup if outgoing && !talked => tr("Собеседник отклонил звонок", "The call was declined"),
                     Why::Disconnect => tr("Соединение оборвалось", "The connection was lost"),
                     Why::Hangup | Why::Busy => tr("Звонок завершён", "Call ended"),
                 };
@@ -486,7 +585,7 @@ impl<S: Server, E: Fn(View)> Engine<S, E> {
     async fn confirm(&mut self, user: i64, peer: Peer, g_b: Vec<u8>) -> anyhow::Result<()> {
         let Some(link) = self.call.as_ref().and_then(|c| c.link.as_ref()) else { return Ok(()) };
         let auth = link.exchange_keys(user, &g_b, 0).await?;
-        let agreed = self.server.confirm(peer, auth.g_a_or_b, auth.key_fingerprint, versions()?).await?;
+        let agreed = ask(&mut self.stop, self.server.confirm(peer, auth.g_a_or_b, auth.key_fingerprint, versions()?)).await?;
         self.connect(agreed).await
     }
 
@@ -513,7 +612,7 @@ impl<S: Server, E: Fn(View)> Engine<S, E> {
                 }
             }
             Native::Trouble { text, .. } => {
-                c.view.trouble = Some(text);
+                c.view.trouble = text;
                 self.show();
             }
             Native::Link { state, .. } => match state {
@@ -567,8 +666,8 @@ impl<S: Server, E: Fn(View)> Engine<S, E> {
         let Some(c) = &self.call else { return };
         match c.step {
             Step::Waiting => self.drop_call(tr("Нет ответа", "No answer").into(), Why::Missed).await,
-            // Звонящий сам отменит; у себя просто убираем окно.
-            Step::Offered { .. } => self.end(tr("Пропущенный звонок", "Missed call").into()),
+            // Звонящий обычно отменяет сам, но мог и пропасть.
+            Step::Offered { .. } => self.drop_call(tr("Пропущенный звонок", "Missed call").into(), Why::Missed).await,
             _ => self.drop_call(tr("Не удалось соединиться", "Could not connect").into(), Why::Disconnect).await,
         }
     }
@@ -589,8 +688,22 @@ impl<S: Server, E: Fn(View)> Engine<S, E> {
         let (peer, seconds) = (c.peer, c.view.since.map_or(0, |s| s.elapsed().as_secs() as u32));
         self.end(text);
         if peer.id != 0 {
-            let _ = self.server.discard(peer, seconds, why).await;
+            // Не ждём: без связи запрос уйдёт позже, а окно и микрофон уже свободны.
+            self.discards.spawn(tell_discard(self.server.clone(), peer, seconds, why));
         }
+    }
+
+    /// После сна соединения уже нет, а собеседник давно не слышит.
+    async fn woke(&mut self) {
+        if self.call.is_some() {
+            self.drop_call(tr("Компьютер засыпал, звонок прерван", "The computer went to sleep, the call ended").into(), Why::Disconnect).await;
+        }
+    }
+
+    /// Перед выходом: положить трубку и дать этому дойти до Telegram.
+    async fn close(&mut self) {
+        self.hangup().await;
+        let _ = timeout(Duration::from_millis(2500), async { while self.discards.join_next().await.is_some() {} }).await;
     }
 
     async fn hangup(&mut self) {
@@ -605,6 +718,10 @@ impl<S: Server, E: Fn(View)> Engine<S, E> {
     }
 
     async fn fail(&mut self, e: anyhow::Error) {
+        // Трубку положили сами: это разберёт уже стоящая в очереди просьба.
+        if e.is::<Cancelled>() {
+            return;
+        }
         self.drop_call(explain(&e), Why::Disconnect).await;
     }
 }
