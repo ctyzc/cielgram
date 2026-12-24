@@ -16,7 +16,7 @@ pub fn total(chats: &[Chat], mentions: &HashSet<i64>) -> usize {
 
 /// Число у названия папки (`None` — «Все чаты») и признак, что всё это без звука. Ноль не пишется.
 pub fn folder(chats: &[Chat], folder: Option<&Folder>, mentions: &HashSet<i64>) -> Option<(usize, bool)> {
-    let inside = || chats.iter().filter(|c| !c.archived && folder.is_none_or(|f| f.contains(c)));
+    let inside = || chats.iter().filter(|c| folder.map_or(!c.archived, |f| f.contains(c)));
     let count = inside().filter(|c| loud(c, mentions)).count();
     if count > 0 {
         return Some((count, false));
@@ -69,6 +69,11 @@ pub fn paint(pixels: &mut [u8], side: usize, count: usize) {
             }
         }
     }
+}
+
+/// Число на строке архива: в скольких чатах там есть непрочитанное.
+pub fn archive(chats: &[Chat]) -> usize {
+    chats.iter().filter(|c| c.archived && (c.unread > 0 || c.unread_mark)).count()
 }
 
 #[cfg(test)]

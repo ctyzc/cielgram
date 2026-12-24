@@ -1,6 +1,7 @@
 //! Подписи для того, что cielgram не рисует: редкие вложения и служебные сообщения.
 
 use crate::lang::tr;
+use crate::model::{MediaInfo, MediaKind};
 use grammers_client::tl::enums::{MessageAction as A, MessageMedia as M, PhoneCallDiscardReason as R};
 
 /// Что написать вместо вложения, которое не умеем показать. `None` — показывать нечего:
@@ -10,18 +11,29 @@ pub(super) fn unsupported(media: &M) -> Option<String> {
         M::Empty | M::WebPage(_) | M::Photo(_) | M::Document(_) | M::Contact(_) | M::Poll(_) | M::Geo(_) | M::Venue(_) | M::GeoLive(_) | M::Dice(_) => return None,
         M::Game(g) => {
             let grammers_client::tl::enums::Game::Game(g) = &g.game;
-            tf!("🎮 Игра «{}»", "🎮 Game “{}”", g.title)
+            tf!("Игра «{}»", "Game “{}”", g.title)
         }
-        M::Invoice(x) => tf!("🧾 Счёт «{}»", "🧾 Invoice “{}”", x.title),
-        M::Story(_) => tr("📖 Пересланная история", "📖 Shared story").to_string(),
-        M::Giveaway(_) => tr("🎁 Розыгрыш", "🎁 Giveaway").to_string(),
-        M::GiveawayResults(_) => tr("🎁 Итоги розыгрыша", "🎁 Giveaway results").to_string(),
-        M::PaidMedia(_) => tr("⭐ Платное вложение", "⭐ Paid media").to_string(),
-        M::ToDo(_) => tr("☑ Список задач", "☑ Task list").to_string(),
-        M::VideoStream(_) => tr("🔴 Трансляция", "🔴 Live stream").to_string(),
+        M::Invoice(x) => tf!("Счёт «{}»", "Invoice “{}”", x.title),
+        M::Story(_) => tr("Пересланная история", "Shared story").to_string(),
+        M::Giveaway(_) => tr("Розыгрыш", "Giveaway").to_string(),
+        M::GiveawayResults(_) => tr("Итоги розыгрыша", "Giveaway results").to_string(),
+        M::PaidMedia(_) => tr("Платное вложение", "Paid media").to_string(),
+        M::ToDo(_) => tr("Список задач", "Task list").to_string(),
+        M::VideoStream(_) => tr("Трансляция", "Live stream").to_string(),
         _ => tr("Вложение нового вида", "A new kind of attachment").to_string(),
     };
     Some(tf!("{what}\ncielgram это не показывает: откройте в официальном Telegram", "{what}\ncielgram cannot show this: open it in the official Telegram"))
+}
+
+/// Звонок как вложение: по нему рисуется пузырь, а не служебная строка.
+pub(super) fn call(a: &A) -> Option<MediaInfo> {
+    let A::PhoneCall(c) = a else { return None };
+    let label = match c.reason {
+        Some(R::Missed) => "missed",
+        Some(R::Busy) => "busy",
+        _ => "",
+    };
+    Some(MediaInfo { kind: MediaKind::Call, label: label.into(), size: 0, w: 0, h: 0, duration: c.duration.unwrap_or(0), animated: c.video, poll: None, waveform: Vec::new(), unplayed: false })
 }
 
 pub(super) fn service_text(a: &A, who: &str) -> String {

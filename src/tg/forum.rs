@@ -196,7 +196,7 @@ pub(super) async fn demo(cmd: &Cmd, tx: &Tx, sent: &mut i32) -> bool {
         media: None,
         forwarded: None,
         deleted: false,
-        history: Vec::new(),
+        history: Vec::new(), history_at: Vec::new(),
         link: None,
         group: None,
         topic,

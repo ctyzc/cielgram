@@ -366,7 +366,7 @@ impl Cielgram {
         let channel = members.kind == Kind::Channel;
         let mut col = div().flex().flex_col().gap_1().pt_2().children(note);
         if members.can_add {
-            col = col.child(div().flex().child(self.pill("members-add", tr("➕ Добавить участников", "➕ Add members"), cx, move |this, window, cx| {
+            col = col.child(div().flex().child(self.pill("members-add", tr("Добавить участников", "Add members"), cx, move |this, window, cx| {
                 this.open_form(Mode::Add { chat }, window, cx);
             })));
         }
@@ -407,7 +407,7 @@ impl Cielgram {
                     tf!("«{name}»: снять администратора {who}?", "“{name}”: remove {who} from administrators?")
                 };
                 let button = if on { tr("Назначить", "Promote") } else { tr("Снять", "Demote") };
-                row = row.child(action(("member-admin", i), if on { tr("★ Назначить", "★ Promote") } else { tr("☆ Снять", "☆ Demote") }).on_click(cx.listener(move |this, _, _, cx| {
+                row = row.child(action(("member-admin", i), if on { tr("Назначить", "Promote") } else { tr("Снять", "Demote") }).on_click(cx.listener(move |this, _, _, cx| {
                     let request = Request::Admin { chat, user, on };
                     this.groups.confirm = Some(Confirm { text: text.clone(), button, request });
                     cx.notify();

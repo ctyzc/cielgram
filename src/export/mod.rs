@@ -107,7 +107,7 @@ pub fn wants(o: &Options, kind: MediaKind, size: u64) -> Result<(), Skip> {
         MediaKind::Voice => o.voice,
         MediaKind::Audio | MediaKind::File => o.files,
         MediaKind::Sticker => o.stickers,
-        MediaKind::Other => return Err(Skip::Unsupported),
+        MediaKind::Other | MediaKind::Call => return Err(Skip::Unsupported),
     };
     if !on {
         return Err(Skip::NotSelected);

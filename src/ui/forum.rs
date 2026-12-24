@@ -340,7 +340,7 @@ impl Cielgram {
     fn topic_row(&self, chat: i64, t: &Topic, cx: &mut Context<Self>) -> AnyElement {
         let id = t.id;
         // Режим стримера и фильтры действуют и на список тем.
-        let mut title = topic_name(privacy::on(), t);
+        let title = topic_name(privacy::on(), t);
         let last = if privacy::on() {
             privacy::preview(true, String::new())
         } else if self.filters.list.borrow().matches(chat, &t.last_text) {
@@ -348,12 +348,14 @@ impl Cielgram {
         } else {
             short(&t.last_text, 90)
         };
-        if t.pinned {
-            title.push_str("  📌");
-        }
-        if t.closed {
-            title.push_str("  🔒");
-        }
+        let mark = |icon| super::mac::icon(icon, 12., theme::DIALOG_TEXT);
+        let title = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(div().min_w_0().truncate().text_color(c(theme::FG)).child(title))
+            .children(t.pinned.then(|| mark(gpui_kit::assets::IconName::Pin)))
+            .children(t.closed.then(|| mark(gpui_kit::assets::IconName::Lock)));
         div()
             .id(("topic", id as usize))
             .mx_3()
@@ -372,7 +374,7 @@ impl Cielgram {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(div().truncate().text_color(c(theme::FG)).child(title))
+                    .child(title)
                     .child(div().truncate().text_sm().text_color(c(theme::DIALOG_TEXT)).child(last)),
             )
             .children((t.unread > 0).then(|| {

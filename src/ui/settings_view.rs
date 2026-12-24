@@ -223,8 +223,12 @@ impl Cielgram {
             }
             3 => self.look_cards(cx),
             4 => vec![
-                mac::card(vec![self.toggle_row("set-keep", tr("Сохранять удалённые и изменённые", "Keep deleted and edited"), tr("Удалённые собеседником остаются у вас, у изменённых виден прежний текст", "Messages deleted by others stay with you, edited ones show the old text"), settings::keep_deleted(), settings::set_keep_deleted, cx)])
-                    .into_any_element(),
+                mac::card(vec![
+                    self.toggle_row("set-keep", tr("Сохранять удалённые сообщения", "Keep deleted messages"), tr("Удалённые собеседником остаются у вас с пометкой корзины", "Messages deleted by others stay with you, marked with a bin"), settings::keep_deleted(), settings::set_keep_deleted, cx),
+                    self.toggle_row("set-keep-edits", tr("Сохранять историю изменений", "Keep edit history"), tr("Прежние тексты открываются из меню изменённого сообщения", "Old texts open from the menu of an edited message"), settings::keep_edits(), settings::set_keep_edits, cx),
+                    self.toggle_row("set-fade-deleted", tr("Полупрозрачные удалённые", "Translucent deleted messages"), "", settings::fade_deleted(), settings::set_fade_deleted, cx),
+                ])
+                .into_any_element(),
                 mac::section_title(tr("Кэш переписок", "Chat cache")).into_any_element(),
                 mac::card(vec![mac::row()
                     .id("cache-clear")

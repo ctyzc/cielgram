@@ -82,7 +82,7 @@ pub(super) fn view(
                 redraw(cx);
             })
     };
-    let chips = std::iter::once(chip(0, None, tr("🕘 Недавние", "🕘 Recent").into()))
+    let chips = std::iter::once(chip(0, None, tr("Недавние", "Recent").into()))
         .chain(sets.iter().enumerate().map(|(i, (set, title))| chip(i + 1, Some(*set), title.chars().take(24).collect())));
     let body = if count == 0 {
         let empty = if chosen.is_none() { tr("Недавних пока нет", "No recent ones yet") } else { tr("Загрузка…", "Loading…") };

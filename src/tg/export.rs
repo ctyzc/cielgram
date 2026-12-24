@@ -200,6 +200,8 @@ fn item(m: &grammers_client::message::Message, title: &str, media_out: &mut Hash
         return Item { msg, size: 0, ext: String::new(), skip: Some(Skip::Protected) };
     }
     use tl::enums::MessageMedia as R;
+    // Звонок — служебное сообщение, файла у него нет.
+    let msg = Msg { media: msg.media.filter(|i| i.kind != MediaKind::Call), ..msg };
     let raw_media = raw.and_then(|r| r.media.as_ref());
     let expiring = match raw_media {
         Some(R::Photo(p)) => p.ttl_seconds.is_some(),
@@ -405,7 +407,7 @@ fn demo_item(id: i32, title: &str) -> Item {
     let mut ext = String::new();
     let mut skip = None;
     let mut service = None;
-    let mk = |kind, label: &str, size| Some(MediaInfo { kind, label: label.into(), size, w: 1280, h: 960, duration: 4, animated: false, poll: None });
+    let mk = |kind, label: &str, size| Some(MediaInfo { kind, label: label.into(), size, w: 1280, h: 960, duration: 4, animated: false, poll: None, waveform: Vec::new(), unplayed: false });
     match id {
         2 => text = "<script>alert('это просто текст')</script> <img src=x onerror=alert(1)>".into(),
         3 => {
@@ -459,7 +461,7 @@ fn demo_item(id: i32, title: &str) -> Item {
         media,
         forwarded: (id == 14).then(|| "Саша".to_string()),
         deleted: false,
-        history: Vec::new(),
+        history: Vec::new(), history_at: Vec::new(),
         link: None,
         group: None,
         topic: 0,

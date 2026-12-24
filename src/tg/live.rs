@@ -32,12 +32,14 @@ pub(super) fn event(u: &tl::enums::Update) -> Option<Event> {
             tl::enums::DialogPeer::Peer(p) => Some(Event::PinnedChat { chat: peer_id(&p.peer), on: x.pinned }),
             _ => None,
         },
-        U::PinnedDialogs(x) if x.folder_id.unwrap_or(0) == 0 => {
+        // Папка 1 — архив, без папки — общий список.
+        U::PinnedDialogs(x) if x.folder_id.unwrap_or(0) <= 1 => {
             let order = x.order.as_ref()?;
-            Some(Event::PinOrder(order.iter().filter_map(|p| match p {
+            let order = order.iter().filter_map(|p| match p {
                 tl::enums::DialogPeer::Peer(p) => Some(peer_id(&p.peer)),
                 _ => None,
-            }).collect()))
+            }).collect();
+            Some(Event::PinOrder { order, archived: x.folder_id == Some(1) })
         }
         // Черновики тем форума и переписок внутри каналов пока не переносим.
         U::DraftMessage(x) if x.top_msg_id.is_none() && x.saved_peer_id.is_none() => {
@@ -118,7 +120,7 @@ pub(super) async fn open_saved(client: Client, tx: Tx, refs: Refs) {
     let _ = tx.send(event).await;
 }
 
-pub(super) fn saved_name() -> &'static str {
+pub fn saved_name() -> &'static str {
     tr("Избранное", "Saved Messages")
 }
 
@@ -194,8 +196,9 @@ mod tests {
         let pinned = tl::enums::Update::DialogPinned(tl::types::UpdateDialogPinned { pinned: true, folder_id: None, peer: dialog(7) });
         assert!(matches!(event(&pinned), Some(Event::PinnedChat { chat: 7, on: true })));
         let order = |folder_id| tl::enums::Update::PinnedDialogs(tl::types::UpdatePinnedDialogs { folder_id, order: Some(vec![dialog(2), dialog(1)]) });
-        assert!(matches!(event(&order(None)), Some(Event::PinOrder(o)) if o == [2, 1]));
+        assert!(matches!(event(&order(None)), Some(Event::PinOrder { order: o, archived: false }) if o == [2, 1]));
         // Порядок внутри архива общий список не трогает.
-        assert!(event(&order(Some(1))).is_none());
+        assert!(matches!(event(&order(Some(1))), Some(Event::PinOrder { archived: true, .. })));
+        assert!(event(&order(Some(2))).is_none());
     }
 }

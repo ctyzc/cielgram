@@ -236,7 +236,7 @@ pub(super) fn card(m: &Msg, p: &Poll, st: &MediaState, weak: &WeakEntity<Cielgra
                 .border_l_2()
                 .border_color(c(dim))
                 .text_sm()
-                .child(div().text_xs().text_color(c(dim)).child(tr("💡 Пояснение", "💡 Explanation")))
+                .child(div().text_xs().text_color(c(dim)).child(tr("Пояснение", "Explanation")))
                 .child(p.solution.clone()),
         );
     }

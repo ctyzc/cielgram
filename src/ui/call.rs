@@ -46,21 +46,24 @@ impl Cielgram {
         let _ = self.tg.cmds.send(Cmd::Call(r));
     }
 
+    /// Позвонить человеку: из шапки чата или по прошлому звонку в переписке.
+    pub(super) fn start_call(&mut self, user: i64, cx: &mut Context<Self>) {
+        // Пока идёт один звонок, второй не начинаем.
+        if self.call.view.as_ref().is_none_or(|v| matches!(v.stage, Stage::Ended(_))) {
+            if settings::proxied() {
+                self.call.ask = Some(user);
+            } else {
+                self.call_request(Request::Start { user });
+            }
+        }
+        cx.notify();
+    }
+
     /// Кнопка в шапке личного чата с человеком.
     pub(super) fn call_button(&self, id: i64, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let person = self.myself != Some(id) && self.chats.iter().any(|c| c.id == id && matches!(c.kind, ChatKind::Contact | ChatKind::NonContact));
         person.then(|| {
-            mac::icon_button("call-start", IconName::Phone).on_click(cx.listener(move |this, _, _, cx| {
-                // Пока идёт один звонок, второй не начинаем.
-                if this.call.view.as_ref().is_none_or(|v| matches!(v.stage, Stage::Ended(_))) {
-                    if settings::proxied() {
-                        this.call.ask = Some(id);
-                    } else {
-                        this.call_request(Request::Start { user: id });
-                    }
-                }
-                cx.notify();
-            }))
+            mac::icon_button("call-start", IconName::Phone).on_click(cx.listener(move |this, _, _, cx| this.start_call(id, cx)))
         })
     }
 

@@ -270,7 +270,7 @@ mod tests {
         let mut list: Vec<Msg> = (1..=6).map(Msg::blank).collect();
         for m in &mut list[1..3] {
             m.group = Some(5);
-            m.media = Some(MediaInfo { kind: MediaKind::Photo, label: String::new(), size: 0, w: 1, h: 1, duration: 0, animated: false, poll: None });
+            m.media = Some(MediaInfo { kind: MediaKind::Photo, label: String::new(), size: 0, w: 1, h: 1, duration: 0, animated: false, poll: None, waveform: Vec::new(), unplayed: false });
         }
         list[3].service = Some("закрепил".into());
         let units = units(&list);
