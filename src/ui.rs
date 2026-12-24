@@ -918,7 +918,7 @@ impl Cielgram {
             }
             Event::Mention { chat, id } => {
                 self.pinged = Some((chat, id));
-                if self.selected == Some(chat) && window_focused() {
+                if self.is_forum(chat) && self.selected == Some(chat) && window_focused() {
                     self.see_mentions(chat, true);
                 } else {
                     self.mentions.insert(chat);
@@ -1159,6 +1159,10 @@ impl Cielgram {
             Event::Newer { chat, after, msgs, end } => self.on_newer(chat, after, msgs, end, cx),
             Event::ReadInbox { chat, unread, max } => {
                 self.reading.server(chat, unread, max);
+                // Прочитано всё (хоть бы и на телефоне): значка @ тоже нет.
+                if unread == 0 {
+                    self.mentions.remove(&chat);
+                }
                 if let Some(ch) = self.chats.iter_mut().find(|c| c.id == chat) {
                     ch.unread = unread;
                 }
@@ -1597,7 +1601,10 @@ impl Cielgram {
         let draft = self.drafts.get(id).to_string();
         self.compose.update(cx, |s, cx| s.set_value(draft, window, cx));
         self.selected = Some(id);
-        self.see_mentions(id, false);
+        // Упоминание в непрочитанном увидят, когда долистают; у форума отметки по экрану нет.
+        if self.is_forum(id) || !self.chats.iter().any(|c| c.id == id && c.unread > 0) {
+            self.see_mentions(id, false);
+        }
         self.ready.remove(&id);
         let was_detached = self.detached.remove(&id);
         if !self.is_forum(id) && (was_detached || !self.loaded.contains(&id)) {
