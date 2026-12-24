@@ -1219,6 +1219,7 @@ async fn send_dialogs(
     let mut early = !DATA.get().is_some_and(|d| d.join("chats.json").exists());
     let mut readonly = Vec::new();
     let mut mentioned = Vec::new();
+    let mut drafts = Vec::new();
     while let Some(d) = it.next().await? {
         let id = d.peer_id().bot_api_dialog_id_unchecked();
         if let Ok(mut r) = refs.lock() {
@@ -1231,6 +1232,9 @@ async fn send_dialogs(
         };
         if matches!(&d.raw, grammers_client::tl::enums::Dialog::Dialog(x) if x.unread_mentions_count > 0) {
             mentioned.push(id);
+        }
+        if let grammers_client::tl::enums::Dialog::Dialog(grammers_client::tl::types::Dialog { draft: Some(draft), .. }) = &d.raw {
+            drafts.push((id, live::draft_text(draft)));
         }
         let kind = match d.peer() {
             grammers_client::peer::Peer::User(u) if u.is_bot() => ChatKind::Bot,
@@ -1305,6 +1309,7 @@ async fn send_dialogs(
     }
     let _ = tx.send(Event::ReadOnly(readonly)).await;
     let _ = tx.send(Event::Mentioned(mentioned)).await;
+    let _ = tx.send(Event::Drafts(drafts)).await;
     let _ = tx.send(Event::Chats(chats)).await;
     log_slow("Dialogs", started.elapsed());
     Ok(())
@@ -1894,6 +1899,23 @@ async fn handle_cmd(
         Cmd::ReadMentions { chat } => {
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
             client.invoke(&tl::functions::messages::ReadMentions { peer: peer.into(), top_msg_id: None }).await?;
+        }
+        Cmd::SaveDraft { chat, text } => {
+            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
+            client
+                .invoke(&tl::functions::messages::SaveDraft {
+                    no_webpage: false,
+                    invert_media: false,
+                    reply_to: None,
+                    peer: peer.into(),
+                    message: text,
+                    entities: None,
+                    media: None,
+                    effect: None,
+                    suggested_post: None,
+                    rich_message: None,
+                })
+                .await?;
         }
         Cmd::MuteFor { chat, seconds } => live::mute_for(client, tx, refs, chat, seconds).await?,
         Cmd::Mute { chat, on } => {

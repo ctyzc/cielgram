@@ -302,6 +302,8 @@ pub enum Cmd {
     MarkRead { chat: i64 },
     /// Упоминания в чате увидены.
     ReadMentions { chat: i64 },
+    /// Черновик чата для других устройств; пустой — убрать.
+    SaveDraft { chat: i64, text: String },
     /// Узнать, что за приглашением или набором стикеров.
     CheckInvite(crate::find::Invite),
     /// Согласие: вступить или добавить набор.
@@ -441,6 +443,8 @@ pub enum Event {
     ReadOnly(Vec<i64>),
     /// Чаты, где есть непрочитанные упоминания: весь список.
     Mentioned(Vec<i64>),
+    /// Черновики из Telegram.
+    Drafts(Vec<(i64, String)>),
     Invite(Box<crate::find::Preview>),
     /// Набор добавлен.
     StickersAdded(String),
@@ -739,7 +743,7 @@ pub fn utf16_range(text: &str, offset: i32, len: i32) -> std::ops::Range<usize> 
 
 /// Черновики: что набрано в поле ввода каждого чата, пока открыт другой.
 #[derive(Default, Debug)]
-pub struct Drafts(std::collections::HashMap<i64, String>);
+pub struct Drafts(std::collections::HashMap<i64, String>, std::collections::HashMap<i64, String>);
 
 impl Drafts {
     /// Запоминает текст чата; пустой или из одних пробелов — удаляет черновик.
@@ -753,6 +757,28 @@ impl Drafts {
 
     pub fn get(&self, chat: i64) -> &str {
         self.0.get(&chat).map(String::as_str).unwrap_or("")
+    }
+
+    /// Что отправить в Telegram: `None` — там уже это.
+    pub fn push(&mut self, chat: i64, text: &str) -> Option<String> {
+        let text = if text.trim().is_empty() { "" } else { text };
+        if self.1.get(&chat).map_or("", String::as_str) == text {
+            return None;
+        }
+        self.1.insert(chat, text.to_string());
+        Some(text.to_string())
+    }
+
+    /// Черновик из Telegram (набран на другом устройстве). `local` — что написано здесь.
+    /// Возвращает текст, если он должен заменить здешний: здесь с прошлой сверки не писали.
+    pub fn remote(&mut self, chat: i64, text: &str, local: &str) -> Option<String> {
+        let before = self.1.insert(chat, text.to_string()).unwrap_or_default();
+        let untouched = local.trim().is_empty() || local == before;
+        if !untouched || local == text {
+            return None;
+        }
+        self.save(chat, text);
+        Some(text.to_string())
     }
 }
 
@@ -908,6 +934,16 @@ mod tests {
 
     #[test]
     fn drafts_per_chat() {
+        let mut s = Drafts::default();
+        // Пустое при пустом не шлём.
+        assert_eq!(s.push(1, "  "), None);
+        assert_eq!(s.push(1, "привет"), Some("привет".into()));
+        assert_eq!(s.push(1, "привет"), None);
+        // Здесь не трогали — берём с телефона; дописывали — оставляем своё.
+        assert_eq!(s.remote(1, "привет всем", "привет"), Some("привет всем".into()));
+        assert_eq!(s.remote(1, "другое", "привет всем, я"), None);
+        assert_eq!(s.remote(1, "", "другое"), Some(String::new()));
+        assert_eq!(s.push(1, ""), None);
         let mut d = Drafts::default();
         assert_eq!(d.get(1), "");
         d.save(1, "привет, как д");

@@ -384,6 +384,9 @@ impl Cielgram {
             if matches!(ev, InputEvent::PressEnter { .. }) && !under && !this.accept_suggestion(window, cx) {
                 this.submit(3, window, cx);
             }
+            if matches!(ev, InputEvent::Change) {
+                this.draft_typed(window, cx);
+            }
         })
         .detach();
         cx.subscribe_in(&key_id, window, on_enter(4)).detach();
@@ -621,6 +624,10 @@ impl Cielgram {
                     } else {
                         let reply_to = self.take_reply();
                         let _ = self.tg.cmds.send(Cmd::Send { chat, text, reply_to });
+                        // Отправленное больше не черновик и на других устройствах.
+                        if !self.is_forum(chat) {
+                            self.sync_draft(chat, "");
+                        }
                     }
                     self.picked.set(None);
                 }
@@ -870,6 +877,21 @@ impl Cielgram {
                 }
             }
             Event::Myself(id) => self.myself = Some(id),
+            Event::Drafts(list) => {
+                for (chat, text) in list {
+                    let open = self.selected == Some(chat) && !self.is_forum(chat);
+                    if open && self.editing.is_none() {
+                        let typed = self.compose.read(cx).value().to_string();
+                        if let Some(text) = self.drafts.remote(chat, &text, &typed) {
+                            self.compose.update(cx, |s, cx| s.set_value(text, window, cx));
+                        }
+                    } else {
+                        let kept = self.drafts.get(chat).to_string();
+                        self.drafts.remote(chat, &text, &kept);
+                    }
+                }
+                cx.notify();
+            }
             Event::Invite(preview) => self.invite = Some(*preview),
             // Вкладка стикеров спросит список наборов заново.
             Event::StickersAdded(_) => self.sticker_tab.borrow_mut().reopen(),
