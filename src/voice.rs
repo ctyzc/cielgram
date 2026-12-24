@@ -303,7 +303,11 @@ mod tests {
     #[test]
     fn recorder_collects_the_test_signal() {
         let recorder = Recorder::start(true);
-        std::thread::sleep(Duration::from_millis(400));
+        // Не по часам: на занятой машине поток записи запускается не сразу.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while recorder.seconds() <= 0.1 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert!(recorder.seconds() > 0.1);
         assert!(recorder.levels(4).iter().any(|l| *l > 0.0));
         let (samples, rate) = recorder.finish();

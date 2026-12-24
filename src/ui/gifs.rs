@@ -140,18 +140,15 @@ mod tests {
             assert!(gifs.show((1, id)).is_none());
         }
         assert_eq!(gifs.0.borrow().players.len(), MAX_PLAYING);
-        for _ in 0..500 {
+        // Ждём, пока все четыре признают сломанными: на медленной машине декодер отвечает секунды.
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while gifs.0.borrow().bad.len() < MAX_PLAYING && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
             gifs.tick(false);
-            // Видимые заявляют о себе на каждом шаге: на медленной машине декодер отвечает
-            // дольше `KEEP`, и без этого плеер забыли бы раньше, чем признали сломанным.
-            // Сначала отпускаем заём: `show` берёт его на запись.
-            let keys: Vec<_> = gifs.0.borrow().players.keys().copied().collect();
-            for key in keys {
-                gifs.show(key);
-            }
-            if gifs.0.borrow().players.is_empty() {
-                break;
+            // Видимые заявляют о себе на каждом шаге, иначе через `KEEP` плеер забудут. Забытый
+            // при долгой паузе этот же вызов заводит заново.
+            for id in 0..MAX_PLAYING as i32 {
+                gifs.show((1, id));
             }
         }
         assert_eq!(gifs.0.borrow().bad.len(), MAX_PLAYING);
