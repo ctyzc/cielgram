@@ -121,7 +121,11 @@ impl Cielgram {
     /// Запоминает недописанное перед уходом из чата или темы.
     pub(super) fn keep_draft(&mut self, cx: &mut Context<Self>) {
         let Some(chat) = self.selected else { return };
-        let text = if self.editing.is_some() { String::new() } else { self.compose.read(cx).value().to_string() };
+        // В поле текст изменяемого сообщения: черновик уже убран на хранение в `begin_edit`.
+        if self.editing.is_some() {
+            return;
+        }
+        let text = self.compose.read(cx).value().to_string();
         match self.open_topic(chat) {
             Some(topic) if text.trim().is_empty() => {
                 self.forum.drafts.remove(&(chat, topic));
@@ -133,16 +137,40 @@ impl Cielgram {
             None if self.is_forum(chat) => {}
             None => {
                 self.drafts.save(chat, &text);
-                // Пока в поле правка, черновик на других устройствах не трогаем.
-                if self.editing.is_none() {
-                    self.sync_draft(chat, &text);
-                }
+                self.sync_draft(chat, &text);
             }
         }
     }
 
+    pub(super) fn drop_thread_draft(&mut self, chat: i64, topic: i32) {
+        self.forum.drafts.remove(&(chat, topic));
+    }
+
     pub(super) fn thread_draft(&self, chat: i64, topic: i32) -> String {
         self.forum.drafts.get(&(chat, topic)).cloned().unwrap_or_default()
+    }
+
+    /// Текст сообщения занимает поле ввода, набранное до этого не теряется.
+    pub(super) fn begin_edit(&mut self, id: i32, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_draft(cx);
+        self.editing = Some(id);
+        self.compose.update(cx, |s, cx| s.set_value(text, window, cx));
+    }
+
+    /// Правка брошена или отправлена: в поле возвращается черновик. `false` — правки не было.
+    pub(super) fn end_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.editing.take().is_none() {
+            return false;
+        }
+        let draft = match self.selected {
+            Some(chat) => match self.open_topic(chat) {
+                Some(topic) => self.thread_draft(chat, topic),
+                None => self.drafts.get(chat).to_string(),
+            },
+            None => String::new(),
+        };
+        self.compose.update(cx, |s, cx| s.set_value(draft, window, cx));
+        true
     }
 
     pub(super) fn sync_draft(&mut self, chat: i64, text: &str) {

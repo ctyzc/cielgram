@@ -119,8 +119,7 @@ impl Cielgram {
         }
         let found = self.shown.borrow().iter().rev().find(|m| m.outgoing && m.service.is_none() && !m.deleted && m.poll().is_none() && m.forwarded.is_none() && !m.text.is_empty()).map(|m| (m.id, crate::markup::unparse(&m.text, &m.spans)));
         let Some((id, text)) = found else { return };
-        self.editing = Some(id);
-        self.compose.update(cx, |s, cx| s.set_value(text, window, cx));
+        self.begin_edit(id, text, window, cx);
     }
 
     /// Esc, когда закрывать больше нечего: поиск, потом ответ, потом сам чат, если поле пустое.
