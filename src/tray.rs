@@ -11,6 +11,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_NOTIFY_NOW: u32 = WM_APP + 2;
+const WM_BADGE: u32 = WM_APP + 3;
 const ICON_ID: u32 = 1;
 
 static HIDDEN: AtomicIsize = AtomicIsize::new(0);
@@ -101,6 +102,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         match msg {
             WM_TRAY => {
                 match lp as u32 {
+                    // Щелчок по уведомлению: показываем окно и чат, о котором оно было.
+                    NIN_BALLOONUSERCLICK => {
+                        show_main();
+                        let chat = NOTIFIED.load(Ordering::SeqCst);
+                        if chat != 0 {
+                            let _ = CLICKS.0.try_send(chat);
+                        }
+                    }
                     WM_LBUTTONUP => show_main(),
                     WM_RBUTTONUP => {
                         let menu = CreatePopupMenu();
@@ -125,6 +134,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         }
                     }
                     _ => {}
+                }
+                0
+            }
+            WM_BADGE => {
+                let mut nid = base_data(hwnd);
+                nid.uFlags = NIF_ICON | NIF_TIP;
+                let painted = painted_icon(wp);
+                nid.hIcon = painted.unwrap_or_else(|| LoadIconW(std::ptr::null_mut(), IDI_APPLICATION));
+                fill(&mut nid.szTip, &if wp == 0 { "ciel".to_string() } else { format!("ciel · {wp}") });
+                Shell_NotifyIconW(NIM_MODIFY, &nid);
+                // Оболочка держит свою копию значка.
+                if let Some(icon) = painted {
+                    DestroyIcon(icon);
                 }
                 0
             }
@@ -199,8 +221,64 @@ pub fn start() {
         .ok();
 }
 
+/// Значок программы с числом на нём. `None` — без числа или значок не нарисовался.
+unsafe fn painted_icon(count: usize) -> Option<HICON> {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    const SIDE: i32 = 32;
+    if count == 0 {
+        return None;
+    }
+    unsafe {
+        let mut info: BITMAPINFO = std::mem::zeroed();
+        info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        (info.bmiHeader.biWidth, info.bmiHeader.biHeight) = (SIDE, -SIDE);
+        (info.bmiHeader.biPlanes, info.bmiHeader.biBitCount) = (1, 32);
+        let mut bits = std::ptr::null_mut();
+        let dc = CreateCompatibleDC(std::ptr::null_mut());
+        let color = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        if color.is_null() || bits.is_null() {
+            DeleteDC(dc);
+            return None;
+        }
+        let old = SelectObject(dc, color);
+        DrawIconEx(dc, 0, 0, LoadIconW(std::ptr::null_mut(), IDI_APPLICATION), SIDE, SIDE, 0, std::ptr::null_mut(), DI_NORMAL);
+        GdiFlush();
+        crate::badges::paint(std::slice::from_raw_parts_mut(bits as *mut u8, (SIDE * SIDE * 4) as usize), SIDE as usize, count);
+        SelectObject(dc, old);
+        DeleteDC(dc);
+        // Прозрачность берётся из самих пикселей, маска нужна только по форме.
+        let empty = [0u8; (SIDE * SIDE / 8) as usize];
+        let mask = CreateBitmap(SIDE, SIDE, 1, 1, empty.as_ptr() as *const _);
+        let icon = CreateIconIndirect(&ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color });
+        DeleteObject(mask);
+        DeleteObject(color);
+        (!icon.is_null()).then_some(icon)
+    }
+}
+
+/// Показывает на значке число чатов с непрочитанным.
+pub fn badge(count: usize) {
+    static SHOWN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let hwnd = HIDDEN.load(Ordering::SeqCst);
+    if hwnd != 0 && SHOWN.swap(count, Ordering::SeqCst) != count {
+        unsafe {
+            PostMessageW(hwnd as HWND, WM_BADGE, count, 0);
+        }
+    }
+}
+
+/// Чат последнего уведомления.
+static NOTIFIED: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+static CLICKS: std::sync::LazyLock<(async_channel::Sender<i64>, async_channel::Receiver<i64>)> = std::sync::LazyLock::new(async_channel::unbounded);
+
+/// Щелчки по уведомлениям: номера чатов.
+pub fn clicks() -> async_channel::Receiver<i64> {
+    CLICKS.1.clone()
+}
+
 /// Показывает всплывающее уведомление от значка в трее.
-pub fn notify(title: &str, text: &str) {
+pub fn notify(chat: i64, title: &str, text: &str) {
+    NOTIFIED.store(chat, Ordering::SeqCst);
     let hwnd = HIDDEN.load(Ordering::SeqCst);
     if hwnd == 0 {
         return;

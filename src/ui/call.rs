@@ -41,7 +41,7 @@ impl Cielgram {
 
     /// Кнопка в шапке личного чата с человеком.
     pub(super) fn call_button(&self, id: i64, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let person = self.chats.iter().any(|c| c.id == id && matches!(c.kind, ChatKind::Contact | ChatKind::NonContact));
+        let person = self.myself != Some(id) && self.chats.iter().any(|c| c.id == id && matches!(c.kind, ChatKind::Contact | ChatKind::NonContact));
         person.then(|| {
             mac::icon_button("call-start", IconName::Phone).on_click(cx.listener(move |this, _, _, cx| {
                 // Пока идёт один звонок, второй не начинаем.
@@ -112,7 +112,7 @@ impl Cielgram {
         }
         if settings::notify() {
             let (name, body) = privacy::notification(privacy::on(), self.call_name(user), tr("Входящий звонок", "Incoming call").to_string());
-            crate::tray::notify(&name, &body);
+            crate::tray::notify(0, &name, &body);
         }
         if crate::tray::hidden() {
             crate::tray::show_main();

@@ -29,7 +29,7 @@ impl Default for Emoji {
 }
 
 impl Emoji {
-    fn picture(&self, id: i64) -> Option<ImageSource> {
+    pub fn picture(&self, id: i64) -> Option<ImageSource> {
         let path = self.files.get(&id)?;
         if path.extension().is_some_and(|e| e == "webp") {
             self.players.still(path).then(|| crate::photo::file(path.clone()))
