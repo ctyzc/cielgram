@@ -287,6 +287,14 @@ pub fn in_topic(msg_topic: i32, open: i32) -> bool {
 /// Что окно просит у Telegram-части.
 #[derive(Debug)]
 pub enum Cmd {
+    /// Окно переписки вокруг отметки «прочитано».
+    Unread { chat: i64, mark: i32 },
+    /// Следующие сообщения после `after`: переписка открыта не с конца.
+    Newer { chat: i64, after: i32 },
+    /// Сообщения до `max_id` побывали на экране.
+    ReadUpTo { chat: i64, max_id: i32 },
+    /// Поиск сообщений по всем чатам; `more` — следующая порция.
+    SearchAll { query: String, more: bool },
     Phone(String),
     Code(String),
     Password(String),
@@ -426,6 +434,11 @@ pub struct ChatInfo {
 /// Что Telegram-часть сообщает окну.
 #[derive(Debug)]
 pub enum Event {
+    /// Докуда прочитаны входящие в чатах списка.
+    ReadMarks(Vec<(i64, i32)>),
+    UnreadAt { chat: i64, msgs: Vec<Msg>, mark: i32, end: bool },
+    Newer { chat: i64, after: i32, msgs: Vec<Msg>, end: bool },
+    SearchedAll { query: String, result: Result<(Vec<crate::msg_search::Hit>, bool), String> },
     Phase(Phase),
     /// Ошибка, которую стоит показать (неверный код и т. п.).
     Error(String),
@@ -466,7 +479,7 @@ pub enum Event {
     Typing { chat: i64, on: bool },
     /// Собеседник прочитал свои до `max_id`.
     /// Сколько непрочитанных осталось (прочитано здесь или на другом устройстве).
-    ReadInbox { chat: i64, unread: i32 },
+    ReadInbox { chat: i64, unread: i32, max: i32 },
     /// Поменялись пометки чата; `None` — без изменений.
     ChatFlags { chat: i64, muted: Option<bool>, archived: Option<bool>, unread_mark: Option<bool> },
     /// Сообщение не ушло: возвращаем набранное, чтобы оно не пропало.

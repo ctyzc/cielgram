@@ -33,6 +33,7 @@ mod mtproxy;
 mod markup;
 mod days;
 mod model;
+mod msg_search;
 mod outgoing;
 mod phone;
 mod photo;
