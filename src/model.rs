@@ -294,6 +294,8 @@ pub enum Cmd {
     /// Свои `api_id` и `api_hash` с my.telegram.org.
     Keys { id: String, hash: String },
     Mute { chat: i64, on: bool },
+    /// Выключить звук на время.
+    MuteFor { chat: i64, seconds: i32 },
     /// Закрепить чат вверху списка или открепить.
     PinChat { chat: i64, on: bool },
     /// Открыть «Избранное».

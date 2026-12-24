@@ -1851,9 +1851,14 @@ impl Cielgram {
         ];
         // В режиме призрака отметка о прочтении не уходит: не предлагаем действие, которое не сработает.
         let useless = crate::settings::ghost() && ch.unread > 0;
+        let mut rest = items.into_iter();
+        let sound = rest.next();
         let rows: Vec<_> = pin
             .into_iter()
-            .chain(items)
+            .chain(sound)
+            .chain((!ch.muted).then(|| (tr("Без звука на час", "Mute for an hour"), Cmd::MuteFor { chat, seconds: 3600 })))
+            .chain((!ch.muted).then(|| (tr("Без звука на день", "Mute for a day"), Cmd::MuteFor { chat, seconds: 86_400 })))
+            .chain(rest)
             .filter(|(_, cmd)| !(useless && matches!(cmd, Cmd::MarkUnread { .. })))
             .enumerate()
             .map(|(i, (label, cmd))| {
