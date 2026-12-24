@@ -1295,7 +1295,7 @@ async fn send_dialogs(
             unread,
             kind,
             read_outbox,
-            username: d.peer().username().unwrap_or_default().to_string(),
+            username: d.peer().username().filter(|n| !n.is_empty()).or_else(|| d.peer().usernames().first().copied()).unwrap_or_default().to_string(),
         });
         // Первый запуск у большого аккаунта: первые чаты показываем, не дожидаясь остальных.
         if early && chats.len() == 100 {
@@ -1381,7 +1381,7 @@ async fn archived_dialogs(client: &Client, refs: &Refs, have: &[Chat], readonly:
             let pid = PeerId::user_unchecked(u.id);
             let name = [u.first_name.as_deref(), u.last_name.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" ");
             let kind = if u.bot { ChatKind::Bot } else if u.contact { ChatKind::Contact } else { ChatKind::NonContact };
-            peers.insert(pid.bot_api_dialog_id_unchecked(), (pid, name, kind, u.username.unwrap_or_default(), u.access_hash.unwrap_or(0)));
+            peers.insert(pid.bot_api_dialog_id_unchecked(), (pid, name, kind, find::handle(u.username.as_deref(), u.usernames.as_deref()), u.access_hash.unwrap_or(0)));
         }
         let mut forums = HashSet::new();
         for g in groups {
@@ -1404,7 +1404,7 @@ async fn archived_dialogs(client: &Client, refs: &Refs, have: &[Chat], readonly:
                         forums.insert(pid.bot_api_dialog_id_unchecked());
                     }
                     let kind = if c.broadcast { ChatKind::Channel } else { ChatKind::Group };
-                    peers.insert(pid.bot_api_dialog_id_unchecked(), (pid, c.title, kind, c.username.unwrap_or_default(), c.access_hash.unwrap_or(0)));
+                    peers.insert(pid.bot_api_dialog_id_unchecked(), (pid, c.title, kind, find::handle(c.username.as_deref(), c.usernames.as_deref()), c.access_hash.unwrap_or(0)));
                 }
                 _ => {}
             }
