@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// Открывать ли пришедший в ответ чат. `asked` — что было открыто, когда просили.
+pub(super) fn answer_wanted(asked: Option<Option<i64>>, selected: Option<i64>, busy: bool) -> bool {
+    !busy && asked.is_none_or(|was| was == selected)
+}
+
 impl Cielgram {
     /// Запрос в Telegram уходит, когда набор остановился: по запросу на букву он бы быстро запретил поиск.
     pub(super) fn search_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -79,6 +84,7 @@ impl Cielgram {
     /// Ссылка на человека, группу, канал или их сообщение открывается здесь, а не в браузере.
     pub(super) fn open_public_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(link) = crate::find::invite_link(url) {
+            self.asked = Some(self.selected);
             let _ = self.tg.cmds.send(Cmd::CheckInvite(link));
             return true;
         }
@@ -93,6 +99,7 @@ impl Cielgram {
                 }
             }
             None => {
+                self.asked = Some(self.selected);
                 let _ = self.tg.cmds.send(Cmd::OpenLink { username, msg });
             }
         }
@@ -114,6 +121,7 @@ impl Cielgram {
             .child(div().text_sm().text_color(c(theme::SUB)).child(text))
             .child(mac::primary("invite-yes", button).on_click(cx.listener(move |this, _, _, cx| {
                 this.invite = None;
+                this.asked = Some(this.selected);
                 let _ = this.tg.cmds.send(Cmd::AcceptInvite(link.clone()));
                 cx.notify();
             })))
@@ -149,5 +157,18 @@ impl Cielgram {
             let _ = this.tg.cmds.send(Cmd::Join { chat });
             cx.notify();
         }))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::answer_wanted;
+
+    #[test]
+    fn a_late_answer_does_not_switch_chats() {
+        assert!(answer_wanted(Some(Some(1)), Some(1), false));
+        assert!(!answer_wanted(Some(Some(1)), Some(2), false), "уже в другом чате");
+        assert!(!answer_wanted(Some(Some(1)), Some(1), true), "открыто окно");
+        assert!(answer_wanted(None, Some(2), false));
     }
 }

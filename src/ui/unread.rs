@@ -15,6 +15,8 @@ pub(super) struct Reading {
     pub(super) line: Option<(i64, i32)>,
     /// Открыли чат с непрочитанным: чат и их число. Ждём свежую историю.
     want: Option<(i64, i32)>,
+    /// Чат, где ещё ждём окно переписки: на экране пока не то место, читать его рано.
+    held: Option<i64>,
     /// Уже запрошенное продолжение.
     newer: Option<(i64, i32)>,
     /// Отметки, которые ждут отправки.
@@ -40,6 +42,21 @@ impl Reading {
         if unread == 0 && self.want.is_some_and(|(c, _)| c == chat) {
             self.want = None;
         }
+    }
+
+    /// Попросили другое место переписки: до ответа то, что на экране, прочитанным не считается.
+    pub(super) fn hold(&mut self, chat: i64) {
+        self.held = Some(chat);
+    }
+
+    pub(super) fn release(&mut self, chat: i64) {
+        if self.held == Some(chat) {
+            self.held = None;
+        }
+    }
+
+    fn held(&self, chat: i64) -> bool {
+        self.held == Some(chat)
     }
 
     fn advance(&mut self, chat: i64, id: i32) -> bool {
@@ -116,6 +133,7 @@ impl Cielgram {
     pub(super) fn want_unread(&mut self, chat: i64) {
         self.reading.line = None;
         self.reading.newer = None;
+        self.reading.held = None;
         let jumping = self.jump_after.is_some_and(|(c, _)| c == chat);
         let unread = self.chats.iter().find(|c| c.id == chat).map_or(0, |c| c.unread);
         self.reading.want = (unread > 0 && !jumping && !self.threaded(chat)).then_some((chat, unread));
@@ -141,6 +159,8 @@ impl Cielgram {
         }
         // Начало непрочитанного старше загруженного: берём окно вокруг отметки.
         if mark > 0 && msgs.len() >= crate::tg::PAGE && msgs.first().is_some_and(|m| m.id > mark) {
+            // Пока идёт ответ, видны последние сообщения: без этого всё непрочитанное отметилось бы.
+            self.reading.hold(chat);
             let _ = self.tg.cmds.send(Cmd::Unread { chat, mark });
             return;
         }
@@ -165,6 +185,7 @@ impl Cielgram {
     }
 
     pub(super) fn on_unread_at(&mut self, chat: i64, msgs: Vec<Msg>, mark: i32, end: bool, cx: &mut Context<Self>) {
+        self.reading.release(chat);
         // Опоздавший ответ не подменяет открытые с тех пор комментарии всей группой.
         if self.selected != Some(chat) || msgs.is_empty() || self.threaded(chat) {
             return;
@@ -235,8 +256,9 @@ impl Cielgram {
         if self.selected != Some(chat) || id <= mark || !looking() || self.threaded(chat) || self.under_something() || self.settings_open || self.info_open {
             return;
         }
-        // Пока не нашли, откуда читать, отметку не двигаем: иначе черта пропадёт.
-        if self.reading.want.is_some_and(|(c, _)| c == chat) {
+        // Пока не нашли, откуда читать, отметку не двигаем: иначе черта пропадёт. То же, пока
+        // не пришло место, куда переходим: перед ним на экране мелькают самые новые.
+        if self.reading.want.is_some_and(|(c, _)| c == chat) || self.reading.held(chat) || self.jump_after.is_some_and(|(c, _)| c == chat) {
             return;
         }
         self.reading.advance(chat, id);
@@ -341,6 +363,17 @@ mod tests {
         assert_eq!(left(30, &msgs(), 5, 8, false), 28);
         assert_eq!(left(1, &msgs(), 5, 8, false), 0);
         assert_eq!(left(30, &msgs(), 5, 10, true), 0);
+    }
+
+    #[test]
+    fn nothing_is_read_while_another_place_is_awaited() {
+        let mut r = Reading::default();
+        r.hold(1);
+        assert!(r.held(1) && !r.held(2));
+        r.release(2);
+        assert!(r.held(1), "ответ про другой чат не отпускает");
+        r.release(1);
+        assert!(!r.held(1));
     }
 
     #[test]

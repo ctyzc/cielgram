@@ -797,7 +797,19 @@ async fn run(
 
     let refs: Refs = Default::default();
     let mut avatars = Avatars::new(&dir);
-    send_dialogs(&client, &tx, &refs, &mut avatars).await?;
+    // Большой список читается десятками запросов, и Telegram может попросить подождать: из-за
+    // этого программа не должна остаться без связи, список перечитаем позже.
+    let mut first = true;
+    let failed = match send_dialogs(&client, &tx, &refs, &mut avatars, first).await {
+        Ok(()) => {
+            first = false;
+            false
+        }
+        Err(e) => {
+            let _ = tx.send(Event::Error(format!("{e}"))).await;
+            true
+        }
+    };
     if let Ok(f) = load_folders(&client).await {
         save_json(&dir.join("folders.json"), &f);
         let _ = tx.send(Event::Folders(f)).await;
@@ -811,19 +823,32 @@ async fn run(
     // Полное перечитывание списка чатов дорогое (и Telegram за частые запросы заставляет ждать),
     // поэтому оно идёт в отдельной задаче и только когда без него не обойтись.
     let stale = Arc::new(tokio::sync::Notify::new());
+    if failed {
+        stale.notify_one();
+    }
     {
         let (client, tx, refs, stale) = (client.clone(), tx.clone(), refs.clone(), stale.clone());
         tokio::spawn(async move {
             loop {
                 stale.notified().await;
                 tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                if let Err(e) = send_dialogs(&client, &tx, &refs, &mut avatars).await {
-                    let _ = tx.send(Event::Error(format!("{e}"))).await;
+                match send_dialogs(&client, &tx, &refs, &mut avatars, first).await {
+                    Ok(()) => first = false,
+                    Err(e) => {
+                        let _ = tx.send(Event::Error(format!("{e}"))).await;
+                        // Пока ни разу не прочитали целиком, пробуем снова.
+                        if first {
+                            stale.notify_one();
+                        }
+                    }
                 }
                 tokio::time::sleep(std::time::Duration::from_secs(20)).await;
             }
         });
     }
+    // Чат на экране: для него одного переспрашиваем закреплённое сообщение.
+    let mut opened = 0;
+
     // Команды не должны ждать друг друга: долгая загрузка не задерживает отправку.
     // Тексты и файлы идут своими очередями, чтобы сохранять порядок отправки.
     let texts = lane(&client, &tx, &refs);
@@ -840,6 +865,9 @@ async fn run(
         tokio::select! {
             biased;
             cmd = cmds.recv() => {
+                if let Some(Cmd::OpenChat(id)) = &cmd {
+                    opened = *id;
+                }
                 let Some(cmd) = cmd else {
                     calls.shutdown().await;
                     let _ = stream.sync_update_state().await;
@@ -965,7 +993,7 @@ async fn run(
                             }
                             let _ = tx.send(ev).await;
                         } else {
-                            live::refresh(&client, &tx, &refs, &r.raw);
+                            live::refresh(&client, &tx, &refs, &r.raw, opened);
                         }
                     }
                     Ok(_) => {}
@@ -1192,18 +1220,23 @@ async fn login(mut ways: qr::QrLogin<'_>) -> anyhow::Result<()> {
     }
 }
 
+/// Столько первых чатов списка получают фото сразу, остальные — по одному и с паузой:
+/// тысячи скачиваний подряд Telegram считает наплывом.
+const EAGER_AVATARS: usize = 200;
+
 /// Скачивание аватарок в `<данные>/avatars/<id>.jpg`, не больше четырёх одновременно.
 struct Avatars {
     dir: PathBuf,
     requested: HashSet<i64>,
     gate: Arc<tokio::sync::Semaphore>,
+    slow: Arc<tokio::sync::Semaphore>,
 }
 
 impl Avatars {
     fn new(data: &std::path::Path) -> Self {
         let dir = data.join("avatars");
         let _ = std::fs::create_dir_all(&dir);
-        Self { dir, requested: HashSet::new(), gate: Arc::new(tokio::sync::Semaphore::new(4)) }
+        Self { dir, requested: HashSet::new(), gate: Arc::new(tokio::sync::Semaphore::new(4)), slow: Arc::new(tokio::sync::Semaphore::new(1)) }
     }
 
     fn want(&mut self, client: &Client, tx: &Tx, id: i64, peer: &grammers_client::peer::Peer) {
@@ -1215,9 +1248,14 @@ impl Avatars {
             let _ = tx.try_send(Event::Avatar { chat: id, path });
             return;
         }
-        let (client, tx, peer, gate) = (client.clone(), tx.clone(), peer.clone(), self.gate.clone());
+        let late = self.requested.len() > EAGER_AVATARS;
+        let gate = if late { self.slow.clone() } else { self.gate.clone() };
+        let (client, tx, peer) = (client.clone(), tx.clone(), peer.clone());
         tokio::spawn(async move {
             let Ok(_permit) = gate.acquire().await else { return };
+            if late {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            }
             let Ok(Some(photo)) = peer.photo(false).await else { return };
             let part = path.with_extension("part");
             if save_sealed(&client, &photo, &part).await.is_ok() && std::fs::rename(&part, &path).is_ok() {
@@ -1232,6 +1270,7 @@ async fn send_dialogs(
     tx: &Tx,
     refs: &Refs,
     avatars: &mut Avatars,
+    first: bool,
 ) -> anyhow::Result<()> {
     let started = std::time::Instant::now();
     let mut it = client.iter_dialogs().limit(MAX_DIALOGS);
@@ -1335,7 +1374,11 @@ async fn send_dialogs(
     let _ = tx.send(Event::ReadOnly(readonly)).await;
     let _ = tx.send(Event::Mentioned(mentioned)).await;
     let _ = tx.send(Event::ReadMarks(marks)).await;
-    let _ = tx.send(Event::Drafts(drafts)).await;
+    // Только в первый раз: дальше черновики приходят обновлениями, а собранное за долгое
+    // перечитывание уже устарело и вернуло бы в поле ввода только что отправленное.
+    if first {
+        let _ = tx.send(Event::Drafts(drafts)).await;
+    }
     let _ = tx.send(Event::Chats(chats)).await;
     log_slow("Dialogs", started.elapsed());
     Ok(())
@@ -1381,6 +1424,8 @@ async fn archived_dialogs(client: &Client, refs: &Refs, have: &[Chat], readonly:
         hash: 0,
     };
     let mut out = Vec::new();
+    // Что уже есть в списке: при тысячах чатов перебор всего списка на каждый был бы долгим.
+    let mut known: HashSet<i64> = have.iter().map(|c| c.id).collect();
     loop {
         let (dialogs, messages, users, groups, sliced) = match client.invoke(&request).await? {
             tl::enums::messages::Dialogs::Dialogs(d) => (d.dialogs, d.messages, d.users, d.chats, false),
@@ -1443,7 +1488,7 @@ async fn archived_dialogs(client: &Client, refs: &Refs, have: &[Chat], readonly:
             if let Some(date) = date {
                 offsets.push((id, d.top_message, date));
             }
-            if have.iter().any(|c| c.id == id) || out.iter().any(|c: &Chat| c.id == id) {
+            if !known.insert(id) {
                 continue;
             }
             let Some((pid, name, kind, username, hash)) = peers.get(&id).cloned() else { continue };
@@ -1939,6 +1984,9 @@ async fn handle_cmd(
         }
         Cmd::PinChat { chat, on } => live::pin_chat(client, tx, refs, chat, on).await?,
         Cmd::ReadMentions { chat } => {
+            if crate::settings::ghost() {
+                return Ok(());
+            }
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
             client.invoke(&tl::functions::messages::ReadMentions { peer: peer.into(), top_msg_id: None }).await?;
         }
@@ -2790,5 +2838,21 @@ mod dialog_tests {
         assert_eq!(next_page(DIALOG_PAGE - 1, true, &[(1, 10, 100)]), None);
         assert_eq!(next_page(DIALOG_PAGE, false, &[(1, 10, 100)]), None);
         assert_eq!(next_page(DIALOG_PAGE, true, &[]), None);
+    }
+
+    #[test]
+    fn paging_walks_a_large_account_once() {
+        // Придуманный архив: 1234 чата, чем дальше, тем старее; сервер отдаёт по странице после указанного.
+        let all: Vec<(i64, i32, i32)> = (1..=1234).map(|i| (i64::from(i), i, 100_000 - i)).collect();
+        let (mut seen, mut from, mut requests) = (Vec::new(), 0, 0);
+        loop {
+            let page: Vec<_> = all.iter().skip(from).take(DIALOG_PAGE).copied().collect();
+            requests += 1;
+            seen.extend(page.iter().map(|d| d.0));
+            let Some((last, ..)) = next_page(page.len(), true, &page) else { break };
+            from = last as usize;
+        }
+        assert_eq!(requests, 13);
+        assert!(seen.iter().copied().eq(1..=1234));
     }
 }

@@ -63,6 +63,7 @@ impl Cielgram {
         }
         match action {
             Shortcut::Saved => {
+                self.asked = Some(self.selected);
                 let _ = self.tg.cmds.send(Cmd::OpenSaved);
             }
             Shortcut::Folder(n) if n <= self.folders.len() => {

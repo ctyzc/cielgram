@@ -2,7 +2,7 @@
 
 use grammers_client::{Client, client::GlobalSearchIter, peer::Peer};
 
-use super::{Refs, Tx, name_of, previews, to_msg};
+use super::{Refs, Tx, name_of, to_msg};
 use crate::{
     model::{ChatKind, Event},
     msg_search::{Hit, PAGE},
@@ -10,7 +10,7 @@ use crate::{
 
 static LAST: tokio::sync::Mutex<Option<(String, GlobalSearchIter)>> = tokio::sync::Mutex::const_new(None);
 
-async fn page(client: &Client, tx: &Tx, refs: &Refs, query: &str, more: bool) -> anyhow::Result<(Vec<Hit>, bool)> {
+async fn page(client: &Client, refs: &Refs, query: &str, more: bool) -> anyhow::Result<(Vec<Hit>, bool)> {
     let mut last = LAST.lock().await;
     if !more || last.as_ref().is_none_or(|(q, _)| q != query) {
         *last = Some((query.to_string(), client.search_all_messages().query(query)));
@@ -43,16 +43,13 @@ async fn page(client: &Client, tx: &Tx, refs: &Refs, query: &str, more: bool) ->
                 r.entry(msg.chat_id).or_insert(peer);
             }
         }
-        if let Some(p) = previews() {
-            p.want(client, tx, msg.chat_id, &m);
-        }
         out.push(Hit { chat, msg, readonly });
     }
     Ok((out, false))
 }
 
 pub(super) async fn run(client: &Client, tx: &Tx, refs: &Refs, query: String, more: bool) {
-    let result = page(client, tx, refs, &query, more).await.map_err(|e| e.to_string());
+    let result = page(client, refs, &query, more).await.map_err(|e| e.to_string());
     let _ = tx.send(Event::SearchedAll { query, result }).await;
 }
 

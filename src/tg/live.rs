@@ -55,7 +55,7 @@ pub(super) fn draft_text(d: &tl::enums::DraftMessage) -> String {
 }
 
 /// То, ради чего надо переспросить Telegram: папки и закреплённое сообщение чата.
-pub(super) fn refresh(client: &Client, tx: &Tx, refs: &Refs, u: &tl::enums::Update) {
+pub(super) fn refresh(client: &Client, tx: &Tx, refs: &Refs, u: &tl::enums::Update, opened: i64) {
     use tl::enums::Update as U;
     let chat = match u {
         U::DialogFilter(_) | U::DialogFilterOrder(_) | U::DialogFilters => {
@@ -71,6 +71,11 @@ pub(super) fn refresh(client: &Client, tx: &Tx, refs: &Refs, u: &tl::enums::Upda
         U::PinnedChannelMessages(x) => PeerId::channel_unchecked(x.channel_id).bot_api_dialog_id_unchecked(),
         _ => return,
     };
+    // Только открытый чат: в остальных закреп спросят при открытии. Иначе после долгого
+    // перерыва у большого аккаунта это пачка запросов разом.
+    if chat != opened {
+        return;
+    }
     let Some(peer) = refs.lock().ok().and_then(|r| r.get(&chat).copied()) else { return };
     let (client, tx) = (client.clone(), tx.clone());
     tokio::spawn(async move {

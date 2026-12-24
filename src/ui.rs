@@ -231,6 +231,8 @@ pub struct Cielgram {
     outside: std::collections::HashSet<i64>,
     /// Сообщение из открытой ссылки, к которому перейти, когда придёт переписка.
     jump_after: Option<(i64, i32)>,
+    /// Какой чат был открыт, когда просили открыть другой по ссылке или приглашению.
+    asked: Option<Option<i64>>,
     /// Номер переписки с собой.
     myself: Option<i64>,
     /// Где писать нельзя: вместо поля ввода кнопка звука.
@@ -469,10 +471,14 @@ impl Cielgram {
         let rx = tg.events.clone();
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(ev) = rx.recv().await {
+                // Картинки счётчик не меняют, а приходят тысячами: ради них чаты не пересчитываем.
+                let counts = !matches!(ev, Event::Avatar { .. } | Event::MediaReady { .. } | Event::EmojiReady { .. });
                 let handled = this.update_in(cx, |this, window, cx| {
                     this.on_event(ev, window, cx);
                     // Окно в трее не рисуется, а счётчик на значке должен быть верным.
-                    crate::tray::badge(crate::badges::total(&this.chats, &this.mentions));
+                    if counts {
+                        crate::tray::badge(crate::badges::total(&this.chats, &this.mentions));
+                    }
                 });
                 if handled.is_err() {
                     break;
@@ -565,6 +571,7 @@ impl Cielgram {
             found: None,
             outside: Default::default(),
             jump_after: None,
+            asked: None,
             myself: None,
             readonly: Default::default(),
             invite: None,
@@ -842,6 +849,7 @@ impl Cielgram {
                 }
             }
             Event::Around { chat, mut msgs, target } => {
+                self.reading.release(chat);
                 // Куски всей переписки группы в окне комментариев не показываются.
                 if self.comments.on(chat) {
                     return;
@@ -905,6 +913,11 @@ impl Cielgram {
             Event::Open { found, msg } => {
                 let id = found.chat.id;
                 self.add_found(*found);
+                // Ответ мог опоздать: пока его ждали, ушли в другой чат или открыли окно.
+                let busy = self.covered || self.covered_by_window() || self.photo_viewer.is_some() || self.stories.open() || self.voice.is_some();
+                if !find::answer_wanted(self.asked.take(), self.selected, busy) {
+                    return;
+                }
                 self.contacts_open = false;
                 self.jump_after = msg.map(|msg| (id, msg));
                 self.open_chat(id, window, cx);
@@ -952,7 +965,11 @@ impl Cielgram {
                     self.mentions.insert(chat);
                 }
             }
-            Event::ReadOnly(list) => self.readonly = list.into_iter().collect(),
+            Event::ReadOnly(list) => {
+                // Группы открытого обсуждения в списке чатов нет: её запрет сохраняем.
+                let thread = self.comments.thread.as_ref().map(|t| t.chat).filter(|c| self.readonly.contains(c));
+                self.readonly = list.into_iter().chain(thread).collect();
+            }
             Event::Joined { chat } => {
                 self.outside.remove(&chat);
             }
@@ -1457,6 +1474,7 @@ impl Cielgram {
 
     /// Уход из куска старой переписки к свежим сообщениям.
     fn back_to_latest(&mut self, chat: i64, cx: &mut Context<Self>) {
+        self.reading.release(chat);
         self.detached.remove(&chat);
         self.ready.remove(&chat);
         if !self.threaded(chat) {
@@ -1694,6 +1712,7 @@ impl Cielgram {
                 self.error = Some(tr("Это сообщение раньше: прокрутите обсуждение выше", "That message is earlier: scroll the discussion up").into());
             }
             None => {
+                self.reading.hold(chat);
                 let _ = self.tg.cmds.send(Cmd::Jump { chat, id });
             }
         }
