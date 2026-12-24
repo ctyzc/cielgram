@@ -18,6 +18,7 @@ mod export;
 mod find;
 mod extras;
 mod rates;
+mod reactions;
 mod seen;
 mod groups;
 mod history_cache;

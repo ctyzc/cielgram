@@ -243,6 +243,11 @@ pub struct Cielgram {
     avatars: HashMap<i64, PathBuf>,
     /// Открытое контекстное меню: сообщение и точка клика в окне.
     menu: Option<(i32, Point<Pixels>)>,
+    /// Чат открытого меню и раскрыт ли в нём весь набор реакций.
+    menu_chat: i64,
+    menu_expanded: bool,
+    /// Что можно поставить в каждом чате, где уже открывали меню.
+    offers: HashMap<i64, crate::reactions::Offer>,
     folders: Vec<Folder>,
     /// 0 — все чаты, иначе номер папки + 1.
     folder: usize,
@@ -564,6 +569,9 @@ impl Cielgram {
             pinged: None,
             avatars: HashMap::new(),
             menu: None,
+            menu_chat: 0,
+            menu_expanded: false,
+            offers: HashMap::new(),
             folders: Vec::new(),
             folder: 0,
             pinned: HashMap::new(),
@@ -872,6 +880,10 @@ impl Cielgram {
             }
             Event::Reacted(m) => self.set_reactions(m.chat_id, m.id, m.reactions, false, cx),
             Event::Reactions { chat, id, list, min } => self.set_reactions(chat, id, list, min, cx),
+            Event::ReactionsFor { chat, offer } => {
+                self.offers.insert(chat, offer);
+                cx.notify();
+            }
             Event::PinnedChat { chat, on } => crate::model::set_pinned(&mut self.chats, chat, on),
             Event::PinOrder(order) => crate::model::pin_order(&mut self.chats, &order),
             Event::Open { found, msg } => {
@@ -2406,6 +2418,12 @@ impl Cielgram {
     }
 
     fn open_menu(&mut self, id: i32, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        self.menu_expanded = false;
+        if let Some(chat) = self.selected {
+            self.menu_chat = chat;
+            // Ограничения могли измениться: спрашиваем при каждом открытии, а пока видны прежние.
+            let _ = self.tg.cmds.send(Cmd::ReactionsFor { chat });
+        }
         self.picked.set(Some(id));
         self.menu = Some((id, pos));
         cx.notify();
@@ -2424,37 +2442,7 @@ impl Cielgram {
             return div().into_any_element();
         };
         let is_pinned = self.selected.and_then(|c| self.pinned.get(&c)).is_some_and(|p| p.id == id);
-        let mut reactions = div()
-            .flex()
-            .gap_1()
-            .px_2()
-            .py_1()
-            .rounded(px(theme::R_BOX))
-            .bg(c(theme::PANEL))
-            .border_1()
-            .border_color(c(0x2a2c33));
-        for (i, emoji) in ["👍", "❤", "😂", "🔥", "😮", "😢"].into_iter().enumerate() {
-            let mine = m.reactions.iter().any(|r| r.emoji == emoji && r.mine);
-            reactions = reactions.child(
-                div()
-                    .id(("re", i))
-                    .size(px(34.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .cursor_pointer()
-                    .bg(if mine { c(theme::DIALOG_ACTIVE) } else { c(theme::PANEL) })
-                    .hover(|s| s.bg(c(theme::DIALOG_OVER)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(chat) = this.selected {
-                            let _ = this.tg.cmds.send(Cmd::React { chat, id, emoji: emoji.to_string(), remove: mine });
-                        }
-                        this.close_menu(cx);
-                    }))
-                    .child(emoji),
-            );
-        }
+        let reactions = self.reaction_picker(&m, cx);
         let item = |key: &'static str, label: &str, danger: bool, cx: &mut Context<Self>,
                     on: Box<dyn Fn(&mut Self, &mut Window, &mut Context<Self>)>| {
             div()
@@ -2593,13 +2581,98 @@ impl Cielgram {
                             .top(px((shown - 1.0) * 8.0))
                             .opacity(shown)
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(reactions)
-                            .child(list),
+                            .children(reactions)
+                            // Раскрытый набор занимает место действий.
+                            .children((!self.menu_expanded).then_some(list)),
                     ),
                 ),
         )
         .with_priority(10)
         .into_any_element()
+    }
+
+    /// Ряд частых реакций с кнопкой «ещё», а по ней — все разрешённые.
+    fn reaction_picker(&self, m: &Msg, cx: &mut Context<Self>) -> Option<AnyElement> {
+        const CELL: f32 = 34.;
+        let chat = self.menu_chat;
+        // Ответ про другой чат сюда не попадает: набор берётся по чату самого меню.
+        if self.selected != Some(chat) || m.service.is_some() {
+            return None;
+        }
+        let (quick, all) = crate::reactions::for_message(self.offers.get(&chat)?, &m.reactions);
+        if quick.is_empty() {
+            return None;
+        }
+        let expanded = self.menu_expanded;
+        let more = !expanded && all.len() > quick.len();
+        let shown = if expanded { all } else { quick };
+        let id = m.id;
+        let cells: Vec<AnyElement> = shown
+            .into_iter()
+            .enumerate()
+            .map(|(i, emoji)| {
+                let mine = m.reactions.iter().any(|r| r.emoji == emoji && r.mine);
+                let face = match crate::reactions::custom_id(&emoji) {
+                    Some(n) => match self.media.borrow().emoji.picture(n) {
+                        Some(picture) => img(picture).size(px(24.)).object_fit(ObjectFit::Contain).into_any_element(),
+                        None => "✨".into_any_element(),
+                    },
+                    None => emoji.clone().into_any_element(),
+                };
+                div()
+                    .id(("re", i))
+                    .size(px(CELL))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .cursor_pointer()
+                    .bg(if mine { c(theme::DIALOG_ACTIVE) } else { c(theme::PANEL) })
+                    .hover(|s| s.bg(c(theme::DIALOG_OVER)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.react(chat, id, emoji.clone(), mine, expanded);
+                        this.close_menu(cx);
+                    }))
+                    .child(face)
+                    .into_any_element()
+            })
+            .collect();
+        let panel = div()
+            .flex()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .rounded(px(theme::R_BOX))
+            .bg(c(theme::PANEL))
+            .border_1()
+            .border_color(c(0x2a2c33));
+        Some(if expanded {
+            panel
+                .flex_wrap()
+                .w(px(8. * CELL + 7. * 4. + 18.))
+                .id("re-all")
+                .max_h(px(264.))
+                .overflow_y_scroll()
+                .children(cells)
+                .into_any_element()
+        } else {
+            panel
+                .children(cells)
+                .children(more.then(|| {
+                    mac::icon_button("re-more", IconName::ChevronDown).on_click(cx.listener(|this, _, _, cx| {
+                        this.menu_expanded = true;
+                        cx.notify();
+                    }))
+                }))
+                .into_any_element()
+        })
+    }
+
+    /// Реакция уходит только в тот чат, для которого её предлагали, и только пока он открыт.
+    fn react(&self, chat: i64, id: i32, emoji: String, remove: bool, recent: bool) {
+        if self.selected == Some(chat) {
+            let _ = self.tg.cmds.send(Cmd::React { chat, id, emoji, remove, recent });
+        }
     }
 
     fn picked_msg(&self) -> Option<Msg> {
@@ -3106,7 +3179,8 @@ impl Cielgram {
             let under = bots::inline(&m, &media_state.borrow().pressed, &weak);
             let author = author.filter(|_| !privacy::on());
             let picture = face.as_ref().and_then(|f| f.as_ref()).and_then(|(id, _)| this.upgrade()?.read(cx).avatars.get(id).cloned());
-            let row = bubble(&m, author, quote, picked.get() == Some(id), visual, extra, card, &weak, text, under, pop)
+            let custom = |n| media_state.borrow().emoji.picture(n);
+            let row = bubble(&m, author, quote, picked.get() == Some(id), visual, extra, card, &weak, text, under, pop, &custom)
                 .id(("msg", id as usize))
                 .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
                     let twice = ev.click_count == 2;
@@ -3903,6 +3977,7 @@ fn bubble(
     text: Option<AnyElement>,
     under: Option<AnyElement>,
     pop: Option<(f32, Vec<String>)>,
+    emoji: &dyn Fn(i64) -> Option<ImageSource>,
 ) -> Div {
     if let Some(text) = &m.service {
         return div().w_full().py_2().flex().justify_center().child(
@@ -4003,7 +4078,7 @@ fn bubble(
     });
     let history: Vec<Div> = m.history.iter().map(|old| div().text_sm().text_color(c(date)).line_through().child(old.clone())).collect();
     let reactions = (!m.reactions.is_empty()).then(|| {
-        div().mt_1().flex().flex_wrap().gap_1().children(m.reactions.iter().map(|r| {
+        div().mt_1().flex().flex_wrap().gap_1().children(m.reactions.iter().enumerate().map(|(i, r)| {
             // Новая реакция проявляется и чуть расходится в стороны.
             let shown = pop.as_ref().filter(|(_, fresh)| fresh.contains(&r.emoji)).map_or(1., |(t, _)| *t);
             div()
@@ -4012,7 +4087,32 @@ fn bubble(
                 .rounded_full()
                 .text_xs()
                 .bg(if r.mine { c(0x8e8f92) } else { hsla(0., 0., 0.5, 0.25) })
-                .child(format!("{} {}", r.emoji, r.count))
+                .flex()
+                .items_center()
+                .gap_1()
+                .map(|d| match crate::reactions::custom_id(&r.emoji) {
+                    Some(n) => match emoji(n) {
+                        Some(picture) => d.child(img(picture).size(px(16.)).object_fit(ObjectFit::Contain)),
+                        None => d.child("✨"),
+                    },
+                    None => d.child(r.emoji.clone()),
+                })
+                .child(r.count.to_string())
+                // Щелчок по реакции под сообщением ставит или снимает свою: так без Premium
+                // можно поддержать и кастомную, которую уже кто-то поставил.
+                .id(("chip", i))
+                .cursor_pointer()
+                .on_click({
+                    let (weak, chat, id, name, mine) = (weak.clone(), m.chat_id, m.id, r.emoji.clone(), r.mine);
+                    move |_, _, cx| {
+                        cx.stop_propagation();
+                        let _ = weak.update(cx, |this, _| {
+                            if !this.selecting() {
+                                this.react(chat, id, name.clone(), mine, false);
+                            }
+                        });
+                    }
+                })
         }))
     });
     let stamp = stamp.map(|s| div().flex().child(s));

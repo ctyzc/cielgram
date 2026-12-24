@@ -34,6 +34,7 @@ mod migrated;
 mod polls;
 mod qr;
 mod search_all;
+mod reactions;
 mod rights;
 mod schedule;
 mod shared;
@@ -557,8 +558,7 @@ fn reaction_list(results: &[grammers_client::tl::enums::ReactionCount]) -> Vec<R
         .iter()
         .filter_map(|c| {
             let e::ReactionCount::Count(c) = c;
-            let e::Reaction::Emoji(em) = &c.reaction else { return None };
-            Some(Reaction { emoji: em.emoticon.clone(), count: c.count, mine: c.chosen_order.is_some() })
+            Some(Reaction { emoji: reactions::name(&c.reaction)?, count: c.count, mine: c.chosen_order.is_some() })
         })
         .collect()
 }
@@ -954,6 +954,9 @@ async fn run(
                         if let Some(u) = calls::update(&r.raw) {
                             calls.update(u);
                         } else if let Some(ev) = raw_event(&r.raw).or_else(|| live::event(&r.raw)) {
+                            if let (Event::Reactions { list, .. }, Some(p)) = (&ev, previews()) {
+                                emoji::want_ids(p, &client, &tx, list.iter().filter_map(|r| crate::reactions::custom_id(&r.emoji)).collect());
+                            }
                             let _ = tx.send(ev).await;
                         } else {
                             live::refresh(&client, &tx, &refs, &r.raw);
@@ -1637,19 +1640,28 @@ async fn handle_cmd(
                 }
             }
         }
-        Cmd::React { chat, id, emoji, remove } => {
-            use grammers_client::message::InputReactions;
+        Cmd::ReactionsFor { chat } => {
+            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
+            let offer = reactions::offer(client, chat, peer).await;
+            if let Some(p) = previews() {
+                emoji::want_ids(p, client, tx, offer.all.iter().filter_map(|r| crate::reactions::custom_id(r)).collect());
+            }
+            let _ = tx.send(Event::ReactionsFor { chat, offer }).await;
+        }
+        Cmd::React { chat, id, emoji, remove, recent } => {
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
             let (peer, id) = migrated::route(client, chat, peer, id).await?;
-            let r = if remove { InputReactions::remove() } else { InputReactions::emoticon(emoji) };
-            client.send_reactions(peer, id, r).await.map_err(|e| {
+            reactions::send(client, peer, id, emoji, remove, recent).await.map_err(|e| {
                 if e.to_string().contains("REACTION_INVALID") {
                     anyhow::anyhow!(tr("Такая реакция в этом чате выключена", "This reaction is turned off in this chat"))
                 } else {
-                    e.into()
+                    e
                 }
             })?;
             if let Some(m) = client.get_messages_by_id(peer, &[id]).await?.into_iter().flatten().next() {
+                if let Some(p) = previews() {
+                    emoji::want(p, client, tx, &m);
+                }
                 let _ = tx.send(Event::Reacted(to_msg(&m))).await;
             }
         }
@@ -2137,6 +2149,43 @@ fn demo_video() -> Option<PathBuf> {
     Some(path)
 }
 
+fn demo_message_reactions(id: i32) -> Vec<Reaction> {
+    if id % 4 != 0 {
+        return Vec::new();
+    }
+    vec![Reaction { emoji: "👍".into(), count: 2, mine: true }, Reaction { emoji: "🔥".into(), count: 1, mine: false }]
+}
+
+/// Демо без Premium: своя реакция одна.
+fn demo_react(list: &mut Vec<Reaction>, emoji: &str, remove: bool) {
+    for r in list.iter_mut().filter(|r| r.mine) {
+        r.mine = false;
+        r.count -= 1;
+    }
+    list.retain(|r| r.count > 0);
+    if remove {
+        return;
+    }
+    match list.iter_mut().find(|r| r.emoji == emoji) {
+        Some(r) => (r.count, r.mine) = (r.count + 1, true),
+        None => list.push(Reaction { emoji: emoji.to_string(), count: 1, mine: true }),
+    }
+}
+
+/// «Мама» (чат 3) разрешает только часть, остальные чаты — всё.
+fn demo_offer(chat: i64) -> crate::reactions::Offer {
+    use crate::reactions::{Allowed, custom};
+    let standard: Vec<String> = "👍 👎 ❤ 🔥 🥰 👏 😁 🤔 🤯 😱 🤬 😢 🎉 🤩 🤮 💩 🙏 👌 🕊 🤡 🥱 🥴 😍 🐳 🌚 🌭 💯 🤣 ⚡ 🍌 🏆 💔 🤨 😐 🍓 🍾 💋 😈 😴 😭 🤓 👻 👀 🎃 🙈 😇 😨 🤝 ✍ 🤗 🫡 🎅 🎄 ☃ 💅 🤪 🗿 🆒 💘 🙉 🦄 😘 💊 🙊 😎 👾 🤷 😡"
+        .split_whitespace()
+        .map(String::from)
+        .collect();
+    let allowed = match chat {
+        3 => Allowed::Some(vec!["👍".into(), "❤".into(), custom(1), custom(2), custom(3)]),
+        _ => Allowed::All { custom: false },
+    };
+    crate::reactions::offer(&allowed, &standard, &[], false, false, crate::reactions::UNIQUE)
+}
+
 /// Демо без аккаунта: фальшивые чаты, чтобы проверить окно (CIEL_DEMO=1).
 pub fn demo() -> Handle {
     DEMO.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -2226,6 +2275,7 @@ pub fn demo() -> Handle {
                 demo_calls.incoming(&ev_tx, 1).await;
             }
             let mut demo_hits = 0usize;
+            let mut demo_reactions = std::collections::HashMap::<(i64, i32), Vec<Reaction>>::new();
             while let Some(cmd) = cmd_rx.recv().await {
                 if with_bots && bots::demo(&cmd, &ev_tx, &mut bot_sent).await {
                     continue;
@@ -2268,6 +2318,19 @@ pub fn demo() -> Handle {
                             Ok(format!("[{lang}] Демо-перевод сообщения {id}: так он выглядит под оригиналом."))
                         };
                         let _ = ev_tx.send(Event::Translated { chat, id, result }).await;
+                    }
+                    Cmd::ReactionsFor { chat } => {
+                        let offer = demo_offer(chat);
+                        for (n, (_, path)) in (1..).zip(crate::sticker::demo()) {
+                            let _ = ev_tx.send(Event::EmojiReady { id: n, path }).await;
+                        }
+                        let _ = ev_tx.send(Event::ReactionsFor { chat, offer }).await;
+                    }
+                    Cmd::React { chat, id, emoji, remove, .. } => {
+                        // Как в самих сообщениях демо: у каждого четвёртого уже есть реакции.
+                        let list = demo_reactions.entry((chat, id)).or_insert_with(|| demo_message_reactions(id));
+                        demo_react(list, &emoji, remove);
+                        let _ = ev_tx.send(Event::Reactions { chat, id, list: list.clone(), min: false }).await;
                     }
                     Cmd::Me(request) => {
                         for reply in demo_me.handle(request) {
@@ -2411,7 +2474,7 @@ pub fn demo() -> Handle {
                                 topic: 0,
                                 views: 0, signature: String::new(), markup: None,
                                 service: if i == 12 { Some("Анна закрепила сообщение".to_string()) } else { None },
-                                reactions: if i % 4 == 0 { vec![Reaction { emoji: "👍".into(), count: 2, mine: true }, Reaction { emoji: "🔥".into(), count: 1, mine: false }] } else { Vec::new() },
+                                reactions: demo_message_reactions(i),
                                 spans: if i % 3 != 0 { vec![Span { range: 0..13, kind: SpanKind::Bold }, Span { range: 14..28, kind: SpanKind::Italic }, Span { range: 24..32, kind: SpanKind::Link("https://example.com".into()) }] } else { Vec::new() },
                             })
                             .collect();

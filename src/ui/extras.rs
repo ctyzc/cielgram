@@ -507,7 +507,7 @@ impl Cielgram {
             }
             DoubleClick::Like => {
                 let mine = m.reactions.iter().any(|r| r.emoji == "👍" && r.mine);
-                let _ = self.tg.cmds.send(Cmd::React { chat, id, emoji: "👍".into(), remove: mine });
+                let _ = self.tg.cmds.send(Cmd::React { chat, id, emoji: "👍".into(), remove: mine, recent: false });
             }
             DoubleClick::Translate => self.translate_click(chat, id, &m.text, cx),
             DoubleClick::Copy => cx.write_to_clipboard(ClipboardItem::new_string(m.text.clone())),

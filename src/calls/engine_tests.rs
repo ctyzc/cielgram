@@ -162,7 +162,7 @@ fn warm_up() {
     WARM.call_once(|| {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async {
-            let mut link = ntgcalls::NTgCalls::new();
+            let link = ntgcalls::NTgCalls::new();
             link.create_p2p_call(1).await.expect("ntgcalls starts");
         });
     });

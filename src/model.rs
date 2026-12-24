@@ -306,7 +306,9 @@ pub enum Cmd {
     LoadOlder { chat: i64, before_id: i32 },
     Send { chat: i64, text: String, reply_to: Option<i32> },
     Edit { chat: i64, id: i32, text: String },
-    React { chat: i64, id: i32, emoji: String, remove: bool },
+    React { chat: i64, id: i32, emoji: String, remove: bool, recent: bool },
+    /// Какие реакции предложить в чате: ответ — `Event::ReactionsFor`.
+    ReactionsFor { chat: i64 },
     MarkRead { chat: i64 },
     /// Упоминания в чате увидены.
     ReadMentions { chat: i64 },
@@ -445,6 +447,7 @@ pub enum Event {
     Reacted(Msg),
     /// Реакции поменялись с чужой стороны; `min` — без пометок «моя».
     Reactions { chat: i64, id: i32, list: Vec<Reaction>, min: bool },
+    ReactionsFor { chat: i64, offer: crate::reactions::Offer },
     PinnedChat { chat: i64, on: bool },
     /// Открыть чат, которого в списке может не быть.
     Open { found: Box<crate::find::Found>, msg: Option<i32> },
