@@ -211,7 +211,11 @@ static ENGINE: std::sync::Mutex<Option<mpsc::UnboundedSender<Input>>> = std::syn
 
 /// Перед выходом из программы: положить трубку и освободить микрофон. Ждёт недолго.
 pub fn before_exit() {
-    let Some(engine) = ENGINE.lock().ok().and_then(|mut e| e.take()) else { return };
+    // Замок держится до конца ожидания. Выход идёт из двух мест сразу (поток Telegram и главный):
+    // второй должен дождаться первого, иначе программа кончается, пока звонок ещё закрывается,
+    // и падает внутри ntgcalls.
+    let mut slot = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(engine) = slot.take() else { return };
     let (done, wait) = std::sync::mpsc::channel();
     if engine.send(Input::Shutdown(done)).is_ok() {
         let _ = wait.recv_timeout(Duration::from_secs(3));
@@ -253,6 +257,30 @@ impl Calls {
     /// Перед выходом: положить трубку, но долго не ждать.
     pub(super) async fn shutdown(&self) {
         let _ = tokio::task::spawn_blocking(before_exit).await;
+    }
+}
+
+#[cfg(test)]
+mod exit_tests {
+    // Не `*`: вместе с ним пришёл бы макрос `test` из gpui.
+    use super::{ENGINE, Input, before_exit};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_second_exit_path_waits_for_the_first() {
+        let (send, mut recv) = tokio::sync::mpsc::unbounded_channel();
+        *ENGINE.lock().unwrap() = Some(send);
+        let first = std::thread::spawn(before_exit);
+        let Some(Input::Shutdown(done)) = recv.blocking_recv() else { panic!("no shutdown") };
+        let started = Instant::now();
+        let answer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            let _ = done.send(());
+        });
+        before_exit();
+        assert!(started.elapsed() >= Duration::from_millis(200), "left while the call was closing");
+        first.join().unwrap();
+        answer.join().unwrap();
     }
 }
 

@@ -104,6 +104,16 @@ struct Side {
     heard: Arc<Heard>,
 }
 
+impl Drop for Side {
+    /// Тесты не должны кончаться, пока звонок ещё закрывается: выход в этот миг роняет ntgcalls.
+    fn drop(&mut self) {
+        let (done, wait) = std::sync::mpsc::channel();
+        if self.input.send(Input::Shutdown(done)).is_ok() {
+            let _ = wait.recv_timeout(Duration::from_secs(10));
+        }
+    }
+}
+
 impl Side {
     fn ask(&self, r: Request) {
         let _ = self.input.send(Input::Request(r));
