@@ -162,7 +162,7 @@ mod tests {
             link: None,
             group: None,
             topic: 0,
-            markup: None,
+            sender_id: 0, views: 0, signature: String::new(), markup: None,
         };
         m.history.push(format!("прежний {text}"));
         m

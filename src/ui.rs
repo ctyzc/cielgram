@@ -2962,6 +2962,11 @@ impl Cielgram {
             let day = crate::days::starts_day(before, head, offset)
                 .then(|| crate::days::separator(head.date, crate::days::now(), offset, crate::settings::english()));
             let author = (in_group && crate::days::shows_author(before, head, offset)).then(|| head.sender.clone());
+            // Слева от чужих сообщений в группе — место под фото; само фото у последнего из подряд.
+            let face = (in_group && !m.outgoing && m.service.is_none()).then(|| {
+                let shown = !privacy::on() && crate::days::ends_run(&m, all.get(ix + 1), offset);
+                shown.then(|| (m.sender_id, m.sender.clone()))
+            });
             let spaced = move |el: AnyElement| match day {
                 Some(day) => div().w_full().flex().flex_col().child(day_line(day)).child(spaced(el)).into_any_element(),
                 None => spaced(el),
@@ -3014,6 +3019,7 @@ impl Cielgram {
             let pop = row_motion.borrow().pop(key);
             let under = bots::inline(&m, &media_state.borrow().pressed, &weak);
             let author = author.filter(|_| !privacy::on());
+            let picture = face.as_ref().and_then(|f| f.as_ref()).and_then(|(id, _)| this.upgrade()?.read(cx).avatars.get(id).cloned());
             let row = bubble(&m, author, quote, picked.get() == Some(id), visual, extra, card, &weak, text, under, pop)
                 .id(("msg", id as usize))
                 .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
@@ -3032,6 +3038,13 @@ impl Cielgram {
                     w_open.update(cx, |this, cx| this.open_menu(id, pos, cx)).ok();
                 })
                 .into_any_element();
+            let row = match face {
+                Some(face) => {
+                    let face = face.map(|(id, name)| mac::avatar(id, &name, picture, 32.));
+                    div().w_full().flex().items_end().child(div().flex_none().w(px(44.)).pl(px(12.)).pb(px(2.)).children(face)).child(div().flex_1().min_w_0().child(row)).into_any_element()
+                }
+                None => row,
+            };
             let sel = selection.borrow();
             let row = if sel.active_in(chat_open) && m_selectable {
                 select::selectable(row, id, sel.has(id), &this)
@@ -3828,6 +3841,12 @@ fn bubble(
     } else {
         fmt_time(m.date)
     };
+    if m.views > 0 {
+        stamp = format!("👁 {}  {stamp}", crate::days::short_count(m.views));
+    }
+    if !m.signature.is_empty() && !privacy::on() {
+        stamp = format!("{}  {stamp}", m.signature);
+    }
     if m.deleted {
         stamp = tf!("🗑 удалено  {stamp}", "🗑 deleted  {stamp}");
     }
@@ -3891,7 +3910,8 @@ fn bubble(
         div().text_sm().text_color(c(date)).child(label)
     });
     let author = author.map(|name| {
-        let color = mac::colors(crate::days::name_seed(&name)).0;
+        let seed = if m.sender_id != 0 { m.sender_id } else { crate::days::name_seed(&name) };
+        let color = mac::colors(seed).0;
         div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(c(color)).truncate().child(name)
     });
     let history: Vec<Div> = m.history.iter().map(|old| div().text_sm().text_color(c(date)).line_through().child(old.clone())).collect();
