@@ -205,7 +205,7 @@ impl Cielgram {
             self.mini_launch(Launch { username, chat, source }, cx);
             return true;
         }
-        let Some((username, start)) = bots::bot_link(url) else { return false };
+        let Some((username, start)) = bots::bot_link(url) else { return self.open_public_link(url, window, cx) };
         match self.chats.iter().find(|c| c.username.eq_ignore_ascii_case(&username)).map(|c| c.id) {
             Some(id) => {
                 if let Some(param) = start {

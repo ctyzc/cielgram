@@ -14,6 +14,7 @@ mod clipboard_image;
 mod desktop;
 mod emoji;
 mod export;
+mod find;
 mod extras;
 mod rates;
 mod seen;

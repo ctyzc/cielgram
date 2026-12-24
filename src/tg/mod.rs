@@ -24,6 +24,7 @@ mod live;
 mod download;
 mod emoji;
 mod export;
+mod find;
 mod forum;
 mod groups;
 mod heavy;
@@ -835,6 +836,14 @@ async fn run(
                     Cmd::Send { .. } | Cmd::Forward { .. } | Cmd::ForwardMany { .. } | Cmd::SendSticker { .. } | Cmd::Scheduled(crate::schedule::Request::Text { .. }) => { let _ = texts.send(cmd); }
                     Cmd::SendFiles { .. } | Cmd::SendVoice { .. } | Cmd::Scheduled(crate::schedule::Request::Files { .. }) => { let _ = files.send(cmd); }
                     Cmd::Call(request) => calls.request(request),
+                    cmd @ (Cmd::Find { .. } | Cmd::OpenLink { .. } | Cmd::Join { .. }) => {
+                        let (client, tx, refs, stale) = (client.clone(), tx.clone(), refs.clone(), stale.clone());
+                        tokio::spawn(async move {
+                            if find::run(client, tx, refs, cmd).await {
+                                stale.notify_one();
+                            }
+                        });
+                    }
                     Cmd::OpenSaved => {
                         tokio::spawn(live::open_saved(client.clone(), tx.clone(), refs.clone()));
                     }
@@ -2450,7 +2459,20 @@ pub fn demo() -> Handle {
                         }
                     }
                     Cmd::OpenSaved => {
-                        let _ = ev_tx.send(Event::Open(Box::new(live::saved_chat(100)))).await;
+                        let found = crate::find::Found { chat: live::saved_chat(100), outside: false };
+                        let _ = ev_tx.send(Event::Open { found: Box::new(found), msg: None }).await;
+                    }
+                    Cmd::Find { query } => {
+                        let list = find::demo(&query);
+                        let _ = ev_tx.send(Event::Found { query, list }).await;
+                    }
+                    Cmd::OpenLink { username, msg } => {
+                        if let Some(found) = find::demo(&username.to_lowercase()).into_iter().next() {
+                            let _ = ev_tx.send(Event::Open { found: Box::new(found), msg }).await;
+                        }
+                    }
+                    Cmd::Join { chat } => {
+                        let _ = ev_tx.send(Event::Joined { chat }).await;
                     }
                     Cmd::PinChat { chat, on } => {
                         let _ = ev_tx.send(Event::PinnedChat { chat, on }).await;

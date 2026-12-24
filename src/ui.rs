@@ -32,6 +32,7 @@ mod settings_view;
 mod shared;
 mod qr;
 mod schedule;
+mod find;
 mod keys;
 mod select;
 mod sticker_tab;
@@ -218,6 +219,12 @@ pub struct Cielgram {
     phase: Phase,
     error: Option<String>,
     chats: Vec<Chat>,
+    /// Ответ поиска по Telegram и запрос, на который он пришёл.
+    found: Option<(String, Vec<crate::find::Found>)>,
+    /// Открытые по поиску группы и каналы, где меня нет.
+    outside: std::collections::HashSet<i64>,
+    /// Сообщение из открытой ссылки, к которому перейти, когда придёт переписка.
+    jump_after: Option<(i64, i32)>,
     avatars: HashMap<i64, PathBuf>,
     /// Открытое контекстное меню: сообщение и точка клика в окне.
     menu: Option<(i32, Point<Pixels>)>,
@@ -284,7 +291,10 @@ fn listed_chats<'a>(chats: &'a [Chat], folders: &[Folder], folder: usize, q: &st
                     None => true,
                 }
         })
-        .filter(|ch| q.is_empty() || ch.name.to_lowercase().contains(q))
+        .filter(|ch| {
+            let name = q.trim_start_matches('@');
+            q.is_empty() || ch.name.to_lowercase().contains(q) || (!name.is_empty() && ch.username.to_lowercase().contains(name))
+        })
         .collect()
 }
 
@@ -369,8 +379,9 @@ impl Cielgram {
         cx.subscribe_in(&key_id, window, on_enter(4)).detach();
         cx.subscribe_in(&key_hash, window, on_enter(4)).detach();
         // Поиск фильтрует список по мере набора.
-        cx.subscribe_in(&search, window, |_, _, ev: &InputEvent, _, cx| {
+        cx.subscribe_in(&search, window, |this, _, ev: &InputEvent, window, cx| {
             if matches!(ev, InputEvent::Change) {
+                this.search_typed(window, cx);
                 cx.notify();
             }
         })
@@ -513,6 +524,9 @@ impl Cielgram {
             phase: Phase::Connecting,
             error: None,
             chats: Vec::new(),
+            found: None,
+            outside: Default::default(),
+            jump_after: None,
             avatars: HashMap::new(),
             menu: None,
             folders: Vec::new(),
@@ -821,13 +835,22 @@ impl Cielgram {
             Event::Reactions { chat, id, list, min } => self.set_reactions(chat, id, list, min, cx),
             Event::PinnedChat { chat, on } => crate::model::set_pinned(&mut self.chats, chat, on),
             Event::PinOrder(order) => crate::model::pin_order(&mut self.chats, &order),
-            Event::Open(chat) => {
-                let id = chat.id;
-                if !self.chats.iter().any(|c| c.id == id) {
-                    self.chats.push(*chat);
-                }
+            Event::Open { found, msg } => {
+                let id = found.chat.id;
+                self.add_found(*found);
                 self.contacts_open = false;
+                self.jump_after = msg.map(|msg| (id, msg));
                 self.open_chat(id, window, cx);
+                // Переписка уже свежая: новая история не придёт, переходим сразу.
+                self.finish_jump(id, cx);
+            }
+            Event::Found { query, list } => {
+                if crate::find::query(&self.search.read(cx).value()) == Some(query.clone()) {
+                    self.found = Some((query, list));
+                }
+            }
+            Event::Joined { chat } => {
+                self.outside.remove(&chat);
             }
             Event::Folders(f) => {
                 self.folders = f;
@@ -937,6 +960,7 @@ impl Cielgram {
                     self.apply_read(chat);
                     self.loaded.insert(chat);
                     self.synced.insert(chat);
+                    self.finish_jump(chat, cx);
                     self.remember(chat);
                     if self.selected == Some(chat) {
                         self.show_fresh(cx);
@@ -2510,7 +2534,7 @@ impl Cielgram {
             .cursor_pointer()
             .when(active, |d| d.bg(c(theme::DIALOG_ACTIVE)))
             .hover(|s| s.bg(c(if active { theme::DIALOG_ACTIVE } else { theme::DIALOG_OVER })))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_chat(id, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_row(id, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                 this.chat_menu = Some((id, ev.position));
                 cx.notify();
@@ -2657,7 +2681,9 @@ impl Cielgram {
     fn main_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.stories_fetch();
         let q = self.search.read(cx).value().to_lowercase();
-        let listed = listed_chats(&self.chats, &self.folders, self.folder, &q);
+        let mut listed = listed_chats(&self.chats, &self.folders, self.folder, &q);
+        let found = self.found_rows(&q, &listed);
+        listed.extend(found.iter());
         // Чаты, поменявшиеся местами, переезжают; другая папка или поиск — просто другой список.
         let ids: Vec<i64> = listed.iter().map(|ch| ch.id).collect();
         let time = if cx.reduce_motion() { std::time::Duration::ZERO } else { theme::WRAP };
@@ -3095,6 +3121,7 @@ impl Cielgram {
                     .children(self.unsent_voice_strip(id, cx))
                     .child(match (&self.voice, self.start_bar(id, cx)) {
                         _ if self.selecting() => self.selection_bar(cx),
+                        _ if self.outside.contains(&id) => self.join_bar(id, cx).unwrap_or_else(div),
                         (Some(rec), _) => self.recording_bar(rec, cx),
                         (None, Some(start)) => start,
                         (None, None) => self.compose_bar(cx),

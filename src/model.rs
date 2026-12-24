@@ -298,6 +298,12 @@ pub enum Cmd {
     PinChat { chat: i64, on: bool },
     /// Открыть «Избранное».
     OpenSaved,
+    /// Найти людей, группы и каналы по всему Telegram.
+    Find { query: String },
+    /// Открыть `t.me/<имя>`, при `msg` — на этом сообщении.
+    OpenLink { username: String, msg: Option<i32> },
+    /// Вступить в группу или подписаться на канал.
+    Join { chat: i64 },
     Archive { chat: i64, on: bool },
     MarkUnread { chat: i64, on: bool },
     CancelDownload { chat: i64, id: i32 },
@@ -409,7 +415,9 @@ pub enum Event {
     Reactions { chat: i64, id: i32, list: Vec<Reaction>, min: bool },
     PinnedChat { chat: i64, on: bool },
     /// Открыть чат, которого в списке может не быть.
-    Open(Box<Chat>),
+    Open { found: Box<crate::find::Found>, msg: Option<i32> },
+    Found { query: String, list: Vec<crate::find::Found> },
+    Joined { chat: i64 },
     /// Порядок закреплённых чатов сверху вниз.
     PinOrder(Vec<i64>),
     Info { chat: i64, info: ChatInfo },
