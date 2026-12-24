@@ -418,6 +418,8 @@ pub enum Event {
     Open { found: Box<crate::find::Found>, msg: Option<i32> },
     Found { query: String, list: Vec<crate::find::Found> },
     Joined { chat: i64 },
+    /// Номер переписки с собой: позвонить туда нельзя.
+    Myself(i64),
     /// Порядок закреплённых чатов сверху вниз.
     PinOrder(Vec<i64>),
     Info { chat: i64, info: ChatInfo },

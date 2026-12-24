@@ -782,6 +782,8 @@ async fn run(
         .send(Event::Phase(Phase::Ready { me: me.full_name() }))
         .await;
 
+    let _ = tx.send(Event::Myself(me.id().bot_api_dialog_id_unchecked())).await;
+
     let refs: Refs = Default::default();
     let mut avatars = Avatars::new(&dir);
     send_dialogs(&client, &tx, &refs, &mut avatars).await?;

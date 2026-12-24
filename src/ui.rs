@@ -225,6 +225,8 @@ pub struct Cielgram {
     outside: std::collections::HashSet<i64>,
     /// Сообщение из открытой ссылки, к которому перейти, когда придёт переписка.
     jump_after: Option<(i64, i32)>,
+    /// Номер переписки с собой.
+    myself: Option<i64>,
     avatars: HashMap<i64, PathBuf>,
     /// Открытое контекстное меню: сообщение и точка клика в окне.
     menu: Option<(i32, Point<Pixels>)>,
@@ -527,6 +529,7 @@ impl Cielgram {
             found: None,
             outside: Default::default(),
             jump_after: None,
+            myself: None,
             avatars: HashMap::new(),
             menu: None,
             folders: Vec::new(),
@@ -849,6 +852,7 @@ impl Cielgram {
                     self.found = Some((query, list));
                 }
             }
+            Event::Myself(id) => self.myself = Some(id),
             Event::Joined { chat } => {
                 self.outside.remove(&chat);
             }
