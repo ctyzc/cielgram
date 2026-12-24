@@ -2714,8 +2714,7 @@ impl Cielgram {
         }
         if m.outgoing {
             let text = crate::markup::unparse(&m.text, &m.spans);
-            // У опроса нет текста, который можно изменить.
-            if m.poll().is_none() {
+            if m.can_edit() {
                 list = list.child(item("m-edit", tr("Изменить", "Edit"), false, cx, Box::new(move |this, window, cx| {
                     this.reply = None;
                     this.begin_edit(id, text.clone(), window, cx);
