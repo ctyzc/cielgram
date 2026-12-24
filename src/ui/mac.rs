@@ -90,8 +90,8 @@ pub(super) fn round_button(id: &'static str, name: IconName, lit: bool) -> State
         .child(icon(name, 20., ink))
 }
 
-/// Кружок чата: фото или первая буква на цветном фоне (цвет постоянный для чата).
-pub(super) fn avatar(id: i64, name: &str, picture: Option<std::path::PathBuf>, size: f32) -> Div {
+/// Пара цветов по номеру: кружок без фото и имя автора в группе.
+pub(super) fn colors(id: i64) -> (u32, u32) {
     const COLORS: [(u32, u32); 7] = [
         (0xff885e, 0xff516a),
         (0xffcd6a, 0xffa85c),
@@ -101,7 +101,12 @@ pub(super) fn avatar(id: i64, name: &str, picture: Option<std::path::PathBuf>, s
         (0x72d5fd, 0x2a9ef1),
         (0xe0a2f3, 0xd669ed),
     ];
-    let (top, bottom) = COLORS[id.unsigned_abs() as usize % COLORS.len()];
+    COLORS[id.unsigned_abs() as usize % COLORS.len()]
+}
+
+/// Кружок чата: фото или первая буква на цветном фоне (цвет постоянный для чата).
+pub(super) fn avatar(id: i64, name: &str, picture: Option<std::path::PathBuf>, size: f32) -> Div {
+    let (top, bottom) = colors(id);
     let initial = name.chars().next().map(|ch| ch.to_uppercase().to_string()).unwrap_or_default();
     let radius = crate::extras::avatar_shape().radius(size);
     div()

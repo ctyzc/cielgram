@@ -2269,13 +2269,15 @@ pub fn demo() -> Handle {
                                 id: i,
                                 chat_id: id,
                                 outgoing: i % 3 == 0,
-                                sender: String::new(),
+                                // Вторая демо-переписка — группа: у чужих сообщений есть авторы.
+                                sender: if i % 3 == 0 || id != 2 { String::new() } else { ["Анна", "Саша", "Борис"][(i / 4) as usize % 3].into() },
                                 text: if i % 3 == 0 {
                                     format!("Ответ номер {i}")
                                 } else {
                                     format!("Привет! Сообщение {i}: проверяем перенос длинной строки на русском языке в пузыре.")
                                 },
-                                date: now - 60 * (31 - i as i64),
+                                // Начало переписки — позавчерашнее: видно разделитель дней.
+                                date: now - 60 * (31 - i as i64) - if i <= 8 { 2 * 86_400 } else { 0 },
                                 reply_to: if i % 5 == 0 { Some(i - 2) } else { None },
                                 edited: i % 7 == 0,
                                 read: i % 2 == 0,

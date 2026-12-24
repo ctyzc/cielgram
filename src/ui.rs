@@ -62,8 +62,8 @@ use crate::{
     sticker,
     video,
     model::{
-        Chat, ChatInfo, Cmd, Drafts, Event, Folder, MediaKind, Msg, Phase, Span, SpanKind, fit_box, fmt_date, fmt_duration,
-        fmt_size, fmt_time, fmt_time_short,
+        Chat, ChatInfo, ChatKind, Cmd, Drafts, Event, Folder, MediaKind, Msg, Phase, Span, SpanKind, fit_box, fmt_date, fmt_duration,
+        fmt_size, fmt_time,
     },
     theme::{self, c},
     tg,
@@ -2467,7 +2467,7 @@ impl Cielgram {
                             .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(c(theme::FG)).child(chat.name.clone()))
                             .children(chat.muted.then(|| mac::icon(IconName::VolumeOff, 13., theme::SUB)))
                             .child(div().flex_1())
-                            .child(div().flex_none().text_xs().text_color(c(theme::SUB)).child(fmt_time_short(chat.last_date))),
+                            .child(div().flex_none().text_xs().text_color(c(theme::SUB)).child(crate::days::in_list(chat.last_date, crate::days::now(), crate::model::local_offset_secs(), crate::settings::english()))),
                     )
                     .child(
                         div()
@@ -2797,6 +2797,7 @@ impl Cielgram {
         let row_motion = self.rows.clone();
         let selection = self.selection.clone();
         let chat_open = self.selected.unwrap_or_default();
+        let in_group = self.chats.iter().any(|ch| ch.id == chat_open && ch.kind == ChatKind::Group);
         let list = MessageScroller::new("history", self.scroller.clone(), move |ix, window, cx| {
             // Список сообщает только о смене «прокручено / внизу», но не о том, что дошли до начала.
             // Поэтому спрашиваем о старых, когда рисуются первые строки.
@@ -2811,15 +2812,28 @@ impl Cielgram {
             let last = ix + 1 == all.len();
             let spaced = move |el: AnyElement| if last { el } else { div().w_full().pb(px(2.)).child(el).into_any_element() };
             let Some(mut m) = all.get(ix).cloned() else { return div().into_any_element() };
+            // Сообщение перед этим (перед всем альбомом): от него зависят дата и имя автора.
+            let mut first = ix;
             // Альбом рисуется целиком в строке своего последнего сообщения, остальные строки пустые.
             let mut members = Vec::new();
             if let Some(range) = album::group_of(&all, ix) {
                 if ix + 1 != range.end {
                     return div().into_any_element();
                 }
+                first = range.start;
                 members = all[range].to_vec();
                 m = album::representative(&members);
             }
+            let before = first.checked_sub(1).and_then(|i| all.get(i));
+            let offset = crate::model::local_offset_secs();
+            let head = all.get(first).unwrap_or(&m);
+            let day = crate::days::starts_day(before, head, offset)
+                .then(|| crate::days::separator(head.date, crate::days::now(), offset, crate::settings::english()));
+            let author = (in_group && crate::days::shows_author(before, head, offset)).then(|| head.sender.clone());
+            let spaced = move |el: AnyElement| match day {
+                Some(day) => div().w_full().flex().flex_col().child(day_line(day)).child(spaced(el)).into_any_element(),
+                None => spaced(el),
+            };
             {
                 // Альбом прячется целиком, если подходит подпись любого из его сообщений.
                 let filters = filter_list.borrow();
@@ -2834,7 +2848,9 @@ impl Cielgram {
                     if filter_list.borrow().hides(x.chat_id, x.id, x.outgoing, &x.text) {
                         tr("Скрыто фильтром", "Hidden by a filter").to_string()
                     } else {
-                        privacy::preview(privacy::on(), short(&x.line(), 60))
+                        let line = privacy::preview(privacy::on(), short(&x.line(), 60));
+                        let who = if x.outgoing { tr("Вы", "You") } else { x.sender.as_str() };
+                        if !in_group || privacy::on() || who.is_empty() { line } else { format!("{who}: {line}") }
                     }
                 });
                 (rid, text.unwrap_or_else(|| tr("Ответ на сообщение", "Reply to a message").to_string()))
@@ -2853,7 +2869,7 @@ impl Cielgram {
                 visual = Some(Visual { width: album::WIDTH, draw: Box::new(draw) });
             } else if let Some(mi) = m.media.as_ref().filter(|i| i.kind == MediaKind::Photo) {
                 // С подписью или шапкой пузырь не бывает уже строки текста.
-                let framed = text.is_some() || card.is_some() || quote.is_some() || m.forwarded.is_some() || !m.reactions.is_empty() || !m.history.is_empty();
+                let framed = author.is_some() || text.is_some() || card.is_some() || quote.is_some() || m.forwarded.is_some() || !m.reactions.is_empty() || !m.history.is_empty();
                 let size = crate::photo::frame(mi.w, mi.h, framed);
                 let (state, weak, m) = (media_state.clone(), weak.clone(), m.clone());
                 let draw = move |corners| album::tile(&m, size, &state.borrow(), &weak, corners);
@@ -2865,7 +2881,8 @@ impl Cielgram {
             let m_selectable = m.service.is_none();
             let pop = row_motion.borrow().pop(key);
             let under = bots::inline(&m, &media_state.borrow().pressed, &weak);
-            let row = bubble(&m, quote, picked.get() == Some(id), visual, extra, card, &weak, text, under, pop)
+            let author = author.filter(|_| !privacy::on());
+            let row = bubble(&m, author, quote, picked.get() == Some(id), visual, extra, card, &weak, text, under, pop)
                 .id(("msg", id as usize))
                 .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
                     let twice = ev.click_count == 2;
@@ -3633,8 +3650,16 @@ struct Visual {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Дата посередине ленты.
+fn day_line(text: String) -> Div {
+    div().w_full().py_2().flex().justify_center().child(
+        div().px_3().py(px(2.)).rounded_full().bg(hsla(0., 0., 0.5, 0.18)).text_xs().font_weight(FontWeight::SEMIBOLD).text_color(c(theme::DIALOG_TEXT)).child(text),
+    )
+}
+
 fn bubble(
     m: &Msg,
+    author: Option<String>,
     quote: Option<(i32, String)>,
     picked: bool,
     visual: Option<Visual>,
@@ -3731,6 +3756,10 @@ fn bubble(
         let label = if who.is_empty() { tr("Переслано", "Forwarded").to_string() } else { tf!("Переслано от {who}", "Forwarded from {who}") };
         div().text_sm().text_color(c(date)).child(label)
     });
+    let author = author.map(|name| {
+        let color = mac::colors(crate::days::name_seed(&name)).0;
+        div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(c(color)).truncate().child(name)
+    });
     let history: Vec<Div> = m.history.iter().map(|old| div().text_sm().text_color(c(date)).line_through().child(old.clone())).collect();
     let reactions = (!m.reactions.is_empty()).then(|| {
         div().mt_1().flex().flex_wrap().gap_1().children(m.reactions.iter().map(|r| {
@@ -3767,6 +3796,7 @@ fn bubble(
                 .px_3()
                 .py(px(6.))
                 .bg(c(bg))
+                .children(author)
                 .children(quote)
                 .children(forwarded)
                 .children(extra)
@@ -3779,7 +3809,7 @@ fn bubble(
         ));
     };
 
-    let head = quote.is_some() || forwarded.is_some();
+    let head = author.is_some() || quote.is_some() || forwarded.is_some();
     let round = |on: bool, r: f32| if on { px(r) } else { px(0.) };
     let corners = Corners {
         top_left: round(!head, crate::extras::bubble_radius()),
@@ -3794,7 +3824,7 @@ fn bubble(
             .w(px(width))
             .flex_none()
             .when(head || !footless, |d| d.bg(c(bg)))
-            .children(head.then(|| div().px_3().pt(px(6.)).pb(px(4.)).children(quote).children(forwarded)))
+            .children(head.then(|| div().px_3().pt(px(6.)).pb(px(4.)).children(author).children(quote).children(forwarded)))
             .child(div().relative().child((visual.draw)(corners)).children(pill))
             .children((!footless).then(|| div().px_3().py(px(6.)).children(history).children(text).children(card).children(reactions).children(stamp))),
         under,
