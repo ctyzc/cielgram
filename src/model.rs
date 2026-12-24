@@ -272,6 +272,8 @@ pub fn in_topic(msg_topic: i32, open: i32) -> bool {
 /// Что окно просит у Telegram-части.
 #[derive(Debug)]
 pub enum Cmd {
+    /// Поиск сообщений по всем чатам; `more` — следующая порция.
+    SearchAll { query: String, more: bool },
     Phone(String),
     Code(String),
     Password(String),
@@ -398,6 +400,7 @@ pub struct ChatInfo {
 /// Что Telegram-часть сообщает окну.
 #[derive(Debug)]
 pub enum Event {
+    SearchedAll { query: String, result: Result<(Vec<crate::msg_search::Hit>, bool), String> },
     Phase(Phase),
     /// Ошибка, которую стоит показать (неверный код и т. п.).
     Error(String),

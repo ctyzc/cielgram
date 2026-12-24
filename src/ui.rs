@@ -32,6 +32,7 @@ mod settings_view;
 mod shared;
 mod qr;
 mod schedule;
+mod search_all;
 mod find;
 mod keys;
 mod select;
@@ -215,6 +216,8 @@ pub struct Cielgram {
     search_open: bool,
     searching: bool,
     results: Option<(i64, String, Vec<Msg>)>,
+    /// Сообщения, найденные по всем чатам.
+    hits: Option<crate::msg_search::Hits>,
     tg: tg::Handle,
     phase: Phase,
     error: Option<String>,
@@ -384,6 +387,7 @@ impl Cielgram {
         cx.subscribe_in(&search, window, |this, _, ev: &InputEvent, window, cx| {
             if matches!(ev, InputEvent::Change) {
                 this.search_typed(window, cx);
+                this.search_all_typed(window, cx);
                 cx.notify();
             }
         })
@@ -522,6 +526,7 @@ impl Cielgram {
             search_open: false,
             searching: false,
             results: None,
+            hits: None,
             tg,
             phase: Phase::Connecting,
             error: None,
@@ -847,6 +852,11 @@ impl Cielgram {
                 // Переписка уже свежая: новая история не придёт, переходим сразу.
                 self.finish_jump(id, cx);
             }
+            Event::SearchedAll { query, result } => {
+                if let Some(hits) = &mut self.hits {
+                    hits.take(&query, result);
+                }
+            }
             Event::Found { query, list } => {
                 if crate::find::query(&self.search.read(cx).value()) == Some(query.clone()) {
                     self.found = Some((query, list));
@@ -964,10 +974,10 @@ impl Cielgram {
                     self.apply_read(chat);
                     self.loaded.insert(chat);
                     self.synced.insert(chat);
-                    self.finish_jump(chat, cx);
                     self.remember(chat);
                     if self.selected == Some(chat) {
                         self.show_fresh(cx);
+                        self.finish_jump(chat, cx);
                         if std::env::var_os("CIEL_DEMO_MEDIA").is_some() {
                             self.scroller.update(cx, |s, cx| {
                                 s.scroll_to_item(13, cx);
@@ -1184,6 +1194,9 @@ impl Cielgram {
             }
             Event::Deleted { chat, ids } => {
                 self.shared.remove(chat, &ids);
+                if let Some(hits) = &mut self.hits {
+                    hits.remove(chat, &ids);
+                }
                 let playing = self.media.borrow().playback.map(|p| p.key);
                 if let Some(key) = playing.filter(|(c, id)| chat.is_none_or(|x| x == *c) && ids.contains(id)) {
                     self.audio.forget(key);
@@ -2719,6 +2732,7 @@ impl Cielgram {
         let rows: Vec<(usize, f32, AnyElement)> =
             seen.iter().map(|(i, offset, ch)| (*i, *offset, self.chat_row(ch, cx).into_any_element())).collect();
 
+        let hits = self.hit_rows(cx);
         let archived = self.chats.iter().any(|c| c.archived);
         let in_settings = self.settings_open;
         // Ряд историй только над всеми чатами: не в папке и не в поиске.
@@ -2862,7 +2876,7 @@ impl Cielgram {
                         .children(tabs)
                         .children(archive)
                         // Отступ внизу, чтобы последний чат не прятался под панелью.
-                        .child(div().id("chats").flex_1().min_h_0().pt_1().pb(px(70.)).overflow_y_scroll().track_scroll(&self.stories.scroll).children(story_row).child(motion::moving_list(rows, count, 4.75, theme::PANEL)))
+                        .child(div().id("chats").flex_1().min_h_0().pt_1().pb(px(70.)).overflow_y_scroll().track_scroll(&self.stories.scroll).children(story_row).child(motion::moving_list(rows, count, 4.75, theme::PANEL)).children(hits))
                 }
             });
         let sidebar = sidebar

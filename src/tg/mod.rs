@@ -32,6 +32,7 @@ mod manage;
 mod migrated;
 mod polls;
 mod qr;
+mod search_all;
 mod schedule;
 mod shared;
 mod shared_demo;
@@ -845,6 +846,10 @@ async fn run(
                                 stale.notify_one();
                             }
                         });
+                    }
+                    Cmd::SearchAll { query, more } => {
+                        let (client, tx, refs) = (client.clone(), tx.clone(), refs.clone());
+                        tokio::spawn(async move { search_all::run(&client, &tx, &refs, query, more).await });
                     }
                     Cmd::OpenSaved => {
                         tokio::spawn(live::open_saved(client.clone(), tx.clone(), refs.clone()));
@@ -2130,6 +2135,7 @@ pub fn demo() -> Handle {
             if std::env::var("CIEL_DEMO_CALL").as_deref() == Ok("in") {
                 demo_calls.incoming(&ev_tx, 1).await;
             }
+            let mut demo_hits = 0usize;
             while let Some(cmd) = cmd_rx.recv().await {
                 if with_bots && bots::demo(&cmd, &ev_tx, &mut bot_sent).await {
                     continue;
@@ -2463,6 +2469,12 @@ pub fn demo() -> Handle {
                     Cmd::OpenSaved => {
                         let found = crate::find::Found { chat: live::saved_chat(100), outside: false };
                         let _ = ev_tx.send(Event::Open { found: Box::new(found), msg: None }).await;
+                    }
+                    Cmd::SearchAll { query, more } => {
+                        demo_hits = if more { demo_hits } else { 0 };
+                        let (hits, end) = search_all::demo(&query, demo_hits);
+                        demo_hits += hits.len();
+                        let _ = ev_tx.send(Event::SearchedAll { query, result: Ok((hits, end)) }).await;
                     }
                     Cmd::Find { query } => {
                         let list = find::demo(&query);
