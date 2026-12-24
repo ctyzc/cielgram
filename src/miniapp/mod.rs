@@ -298,7 +298,8 @@ impl App {
     }
 
     fn ask_link(&mut self, url: &str) -> Vec<Effect> {
-        if !crate::bots::web_link(url) || url.len() > 4096 {
+        // Открытый вопрос не подменяется: иначе страница успеет сменить адрес под нажатием.
+        if self.popup.is_some() || !crate::bots::web_link(url) || url.len() > 4096 {
             return Vec::new();
         }
         use crate::lang::tr;
@@ -485,6 +486,15 @@ mod tests {
         for p in ["socks5://bob:pw@host:1", "socks5://host:1 --no-sandbox", "tg://proxy?server=a&port=1&secret=00"] {
             assert_eq!(route(p), Route::Exposed, "{p}");
         }
+    }
+
+    #[test]
+    fn a_page_cannot_swap_the_address_under_the_question() {
+        let mut a = app(false);
+        a.on_page("web_app_open_link", r#"{"url":"https://first.example/"}"#);
+        assert!(a.on_page("web_app_open_link", r#"{"url":"https://second.example/"}"#).is_empty());
+        let out = a.on_chrome("popup", "open");
+        assert!(out.contains(&Effect::Out(Out::OpenLink("https://first.example/".into()))));
     }
 
     #[test]
