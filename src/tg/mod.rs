@@ -1197,8 +1197,10 @@ async fn send_dialogs(
     avatars: &mut Avatars,
 ) -> anyhow::Result<()> {
     let started = std::time::Instant::now();
-    let mut it = client.iter_dialogs().limit(100);
+    let mut it = client.iter_dialogs().limit(MAX_DIALOGS);
     let mut chats = Vec::new();
+    // Список из прошлого запуска уже на экране: неполным его не заменяем.
+    let mut early = !DATA.get().is_some_and(|d| d.join("chats.json").exists());
     while let Some(d) = it.next().await? {
         let id = d.peer_id().bot_api_dialog_id_unchecked();
         if let Ok(mut r) = refs.lock() {
@@ -1251,6 +1253,11 @@ async fn send_dialogs(
             read_outbox,
             username: d.peer().username().unwrap_or_default().to_string(),
         });
+        // Первый запуск у большого аккаунта: первые чаты показываем, не дожидаясь остальных.
+        if early && chats.len() == 100 {
+            early = false;
+            let _ = tx.send(Event::Chats(chats.clone())).await;
+        }
     }
     // Архив Telegram отдаёт отдельным запросом.
     match archived_dialogs(client, refs, &chats).await {
@@ -1265,6 +1272,20 @@ async fn send_dialogs(
     let _ = tx.send(Event::Chats(chats)).await;
     log_slow("Dialogs", started.elapsed());
     Ok(())
+}
+
+/// Сколько чатов списка (и столько же архива) читаем: запас на очень большой аккаунт.
+const MAX_DIALOGS: usize = 5000;
+/// Столько Telegram отдаёт за один запрос.
+const DIALOG_PAGE: usize = 100;
+
+/// Откуда просить следующую страницу списка: по последнему чату, у которого известно сообщение.
+/// `None` — страница последняя. `last` — номер и дата верхнего сообщения каждого чата по порядку.
+fn next_page(got: usize, sliced: bool, last: &[(i64, i32, i32)]) -> Option<(i64, i32, i32)> {
+    if !sliced || got < DIALOG_PAGE {
+        return None;
+    }
+    last.last().copied()
 }
 
 /// Строка сообщения для списка чатов.
@@ -1283,91 +1304,112 @@ fn is_muted(s: &grammers_client::tl::enums::PeerNotifySettings) -> bool {
 async fn archived_dialogs(client: &Client, refs: &Refs, have: &[Chat]) -> anyhow::Result<Vec<Chat>> {
     use grammers_client::tl;
     use grammers_session::types::{PeerAuth, PeerId};
-    let request = tl::functions::messages::GetDialogs {
+    let mut request = tl::functions::messages::GetDialogs {
         exclude_pinned: false,
         folder_id: Some(1),
         offset_date: 0,
         offset_id: 0,
         offset_peer: tl::enums::InputPeer::Empty,
-        limit: 100,
+        limit: DIALOG_PAGE as i32,
         hash: 0,
     };
-    let (dialogs, messages, users, groups) = match client.invoke(&request).await? {
-        tl::enums::messages::Dialogs::Dialogs(d) => (d.dialogs, d.messages, d.users, d.chats),
-        tl::enums::messages::Dialogs::Slice(d) => (d.dialogs, d.messages, d.users, d.chats),
-        tl::enums::messages::Dialogs::NotModified(_) => return Ok(Vec::new()),
-    };
-    let id_of = |p: &tl::enums::Peer| {
-        match p {
-            tl::enums::Peer::User(x) => PeerId::user_unchecked(x.user_id),
-            tl::enums::Peer::Chat(x) => PeerId::chat_unchecked(x.chat_id),
-            tl::enums::Peer::Channel(x) => PeerId::channel_unchecked(x.channel_id),
-        }
-    };
-    // Имя, вид, имя пользователя и ключ доступа каждого участника ответа.
-    let mut peers: HashMap<i64, (PeerId, String, ChatKind, String, i64)> = HashMap::new();
-    for u in users {
-        let tl::enums::User::User(u) = u else { continue };
-        let pid = PeerId::user_unchecked(u.id);
-        let name = [u.first_name.as_deref(), u.last_name.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" ");
-        let kind = if u.bot { ChatKind::Bot } else if u.contact { ChatKind::Contact } else { ChatKind::NonContact };
-        peers.insert(pid.bot_api_dialog_id_unchecked(), (pid, name, kind, u.username.unwrap_or_default(), u.access_hash.unwrap_or(0)));
-    }
-    let mut forums = HashSet::new();
-    for g in groups {
-        match g {
-            tl::enums::Chat::Chat(c) if c.migrated_to.is_none() => {
-                let pid = PeerId::chat_unchecked(c.id);
-                peers.insert(pid.bot_api_dialog_id_unchecked(), (pid, c.title, ChatKind::Group, String::new(), 0));
-            }
-            tl::enums::Chat::Channel(c) => {
-                let pid = PeerId::channel_unchecked(c.id);
-                if c.forum {
-                    forums.insert(pid.bot_api_dialog_id_unchecked());
-                }
-                let kind = if c.broadcast { ChatKind::Channel } else { ChatKind::Group };
-                peers.insert(pid.bot_api_dialog_id_unchecked(), (pid, c.title, kind, c.username.unwrap_or_default(), c.access_hash.unwrap_or(0)));
-            }
-            _ => {}
-        }
-    }
     let mut out = Vec::new();
-    for d in dialogs {
-        let tl::enums::Dialog::Dialog(d) = d else { continue };
-        let id = id_of(&d.peer).bot_api_dialog_id_unchecked();
-        if have.iter().any(|c| c.id == id) {
-            continue;
-        }
-        let Some((pid, name, kind, username, hash)) = peers.get(&id).cloned() else { continue };
-        if let Ok(mut r) = refs.lock() {
-            r.insert(id, PeerRef { id: pid, auth: PeerAuth::from_hash(hash) });
-        }
-        if let Ok(mut n) = NAMES.lock() {
-            n.insert(id, name.clone());
-        }
-        let last = messages.iter().find_map(|m| match m {
-            tl::enums::Message::Message(m) if m.id == d.top_message && id_of(&m.peer_id) == pid => {
-                Some((crate::markup::mask(&m.message, &spans(&m.message, m.entities.as_ref())), i64::from(m.date)))
+    loop {
+        let (dialogs, messages, users, groups, sliced) = match client.invoke(&request).await? {
+            tl::enums::messages::Dialogs::Dialogs(d) => (d.dialogs, d.messages, d.users, d.chats, false),
+            tl::enums::messages::Dialogs::Slice(d) => (d.dialogs, d.messages, d.users, d.chats, true),
+            tl::enums::messages::Dialogs::NotModified(_) => break,
+        };
+        let id_of = |p: &tl::enums::Peer| {
+            match p {
+                tl::enums::Peer::User(x) => PeerId::user_unchecked(x.user_id),
+                tl::enums::Peer::Chat(x) => PeerId::chat_unchecked(x.chat_id),
+                tl::enums::Peer::Channel(x) => PeerId::channel_unchecked(x.channel_id),
             }
-            _ => None,
-        });
-        let (last_text, last_date) = last.unwrap_or_default();
-        out.push(Chat {
-            id,
-            name,
-            last_text,
-            last_date,
-            unread: d.unread_count,
-            kind,
-            read_outbox: d.read_outbox_max_id,
-            username,
-            pinned: false,
-            muted: is_muted(&d.notify_settings),
-            archived: true,
-            forum: forums.contains(&id),
-            unread_mark: d.unread_mark,
-            top: d.top_message,
-        });
+        };
+        // Имя, вид, имя пользователя и ключ доступа каждого участника ответа.
+        let mut peers: HashMap<i64, (PeerId, String, ChatKind, String, i64)> = HashMap::new();
+        for u in users {
+            let tl::enums::User::User(u) = u else { continue };
+            let pid = PeerId::user_unchecked(u.id);
+            let name = [u.first_name.as_deref(), u.last_name.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" ");
+            let kind = if u.bot { ChatKind::Bot } else if u.contact { ChatKind::Contact } else { ChatKind::NonContact };
+            peers.insert(pid.bot_api_dialog_id_unchecked(), (pid, name, kind, u.username.unwrap_or_default(), u.access_hash.unwrap_or(0)));
+        }
+        let mut forums = HashSet::new();
+        for g in groups {
+            match g {
+                tl::enums::Chat::Chat(c) if c.migrated_to.is_none() => {
+                    let pid = PeerId::chat_unchecked(c.id);
+                    peers.insert(pid.bot_api_dialog_id_unchecked(), (pid, c.title, ChatKind::Group, String::new(), 0));
+                }
+                tl::enums::Chat::Channel(c) => {
+                    let pid = PeerId::channel_unchecked(c.id);
+                    if c.forum {
+                        forums.insert(pid.bot_api_dialog_id_unchecked());
+                    }
+                    let kind = if c.broadcast { ChatKind::Channel } else { ChatKind::Group };
+                    peers.insert(pid.bot_api_dialog_id_unchecked(), (pid, c.title, kind, c.username.unwrap_or_default(), c.access_hash.unwrap_or(0)));
+                }
+                _ => {}
+            }
+        }
+        let got = dialogs.len();
+        let before = out.len();
+        let mut offsets = Vec::new();
+        for d in dialogs {
+            let tl::enums::Dialog::Dialog(d) = d else { continue };
+            let id = id_of(&d.peer).bot_api_dialog_id_unchecked();
+            let date = messages.iter().find_map(|m| match m {
+                tl::enums::Message::Message(m) if m.id == d.top_message && id_of(&m.peer_id) == id_of(&d.peer) => Some(m.date),
+                tl::enums::Message::Service(m) if m.id == d.top_message && id_of(&m.peer_id) == id_of(&d.peer) => Some(m.date),
+                _ => None,
+            });
+            if let Some(date) = date {
+                offsets.push((id, d.top_message, date));
+            }
+            if have.iter().any(|c| c.id == id) || out.iter().any(|c: &Chat| c.id == id) {
+                continue;
+            }
+            let Some((pid, name, kind, username, hash)) = peers.get(&id).cloned() else { continue };
+            if let Ok(mut r) = refs.lock() {
+                r.insert(id, PeerRef { id: pid, auth: PeerAuth::from_hash(hash) });
+            }
+            if let Ok(mut n) = NAMES.lock() {
+                n.insert(id, name.clone());
+            }
+            let last = messages.iter().find_map(|m| match m {
+                tl::enums::Message::Message(m) if m.id == d.top_message && id_of(&m.peer_id) == pid => {
+                    Some((crate::markup::mask(&m.message, &spans(&m.message, m.entities.as_ref())), i64::from(m.date)))
+                }
+                _ => None,
+            });
+            let (last_text, last_date) = last.unwrap_or_default();
+            out.push(Chat {
+                id,
+                name,
+                last_text,
+                last_date,
+                unread: d.unread_count,
+                kind,
+                read_outbox: d.read_outbox_max_id,
+                username,
+                pinned: false,
+                muted: is_muted(&d.notify_settings),
+                archived: true,
+                forum: forums.contains(&id),
+                unread_mark: d.unread_mark,
+                top: d.top_message,
+            });
+        }
+        let Some((id, offset_id, offset_date)) = next_page(got, sliced, &offsets) else { break };
+        // Ничего нового не пришло: сервер отдаёт то же самое.
+        if out.len() == before || out.len() >= MAX_DIALOGS {
+            break;
+        }
+        let Some(peer) = refs.lock().ok().and_then(|r| r.get(&id).copied()) else { break };
+        request.exclude_pinned = true;
+        (request.offset_id, request.offset_date, request.offset_peer) = (offset_id, offset_date, peer.into());
     }
     Ok(out)
 }
@@ -2494,5 +2536,19 @@ mod cache_tests {
         let events = cached_events(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(matches!(&events[..], [Event::Phase(Phase::Ready { .. }), Event::Avatar { chat: 5, .. }, Event::Chats(c), Event::Folders(f)] if c.len() == 1 && f.len() == 1));
+    }
+}
+
+#[cfg(test)]
+mod dialog_tests {
+    use super::{DIALOG_PAGE, next_page};
+
+    #[test]
+    fn full_slice_asks_for_more() {
+        assert_eq!(next_page(DIALOG_PAGE, true, &[(1, 10, 100), (2, 7, 90)]), Some((2, 7, 90)));
+        // Неполная страница, весь список разом или не от чего отсчитывать — конец.
+        assert_eq!(next_page(DIALOG_PAGE - 1, true, &[(1, 10, 100)]), None);
+        assert_eq!(next_page(DIALOG_PAGE, false, &[(1, 10, 100)]), None);
+        assert_eq!(next_page(DIALOG_PAGE, true, &[]), None);
     }
 }
