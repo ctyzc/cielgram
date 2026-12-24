@@ -19,6 +19,7 @@ mod calls;
 pub use calls::before_exit as end_calls;
 mod miniapp;
 mod cleanup;
+mod kinds;
 mod download;
 mod emoji;
 mod export;
@@ -100,7 +101,7 @@ fn to_msg(m: &grammers_client::message::Message) -> Msg {
         history: Vec::new(),
         link: link_preview(m),
         group: m.grouped_id(),
-        service: m.action().map(|a| service_text(a, &m.sender().map(name_of).unwrap_or_default())),
+        service: m.action().map(|a| kinds::service_text(a, &m.sender().map(name_of).unwrap_or_default())),
     }
 }
 
@@ -196,28 +197,6 @@ fn link_preview(m: &grammers_client::message::Message) -> Option<LinkPreview> {
     (!card.title.is_empty() || !card.description.is_empty()).then_some(card)
 }
 
-fn service_text(a: &grammers_client::tl::enums::MessageAction, who: &str) -> String {
-    use grammers_client::tl::enums::MessageAction as A;
-    let who = if who.is_empty() { tr("Кто-то", "Someone") } else { who };
-    match a {
-        A::PinMessage => tf!("{who} закрепил(а) сообщение", "{who} pinned a message"),
-        A::ChatCreate(_) | A::ChannelCreate(_) => tr("Чат создан", "Chat created").to_string(),
-        A::ChatAddUser(_) => tf!("{who} добавил(а) участника", "{who} added a member"),
-        A::ChatDeleteUser(_) => tf!("{who} удалил(а) участника", "{who} removed a member"),
-        A::ChatJoinedByLink(_) | A::ChatJoinedByRequest => tf!("{who} присоединился(ась)", "{who} joined"),
-        A::ChatEditTitle(t) => tf!("{who} изменил(а) название: {}", "{who} changed the title: {}", t.title),
-        A::ChatEditPhoto(_) => tf!("{who} сменил(а) фото чата", "{who} changed the chat photo"),
-        A::ChatDeletePhoto => tf!("{who} убрал(а) фото чата", "{who} removed the chat photo"),
-        A::ChatMigrateTo(_) | A::ChannelMigrateFrom(_) => tr("Группа стала супергруппой", "The group became a supergroup").to_string(),
-        A::TopicCreate(t) => tf!("{who} создал(а) тему «{}»", "{who} created the topic “{}”", t.title),
-        A::TopicEdit(_) => tf!("{who} изменил(а) тему", "{who} changed a topic"),
-        A::SetMessagesTtl(_) => tf!("{who} изменил(а) автоудаление сообщений", "{who} changed auto-delete"),
-        A::PhoneCall(_) => tr("Звонок", "Call").to_string(),
-        A::GroupCall(_) => tr("Групповой звонок", "Group call").to_string(),
-        _ => tr("Служебное сообщение", "Service message").to_string(),
-    }
-}
-
 /// Последнее закреплённое сообщение чата (через поиск с фильтром «закреплённые»).
 async fn latest_pinned(client: &Client, peer: PeerRef) -> Option<Msg> {
     let mut it = client
@@ -230,7 +209,12 @@ fn media_info(m: &grammers_client::message::Message) -> Option<MediaInfo> {
     use grammers_client::media::Media;
     use grammers_client::tl::enums as e;
     let mk = |kind, label: String, size: u64, w, h, duration, animated| MediaInfo { kind, label, size, w, h, duration, animated, poll: None };
-    Some(match m.media()? {
+    let Some(media) = m.media() else {
+        // То, чего библиотека не разбирает: пузырь не должен остаться пустым.
+        let grammers_client::tl::enums::Message::Message(raw) = &m.raw else { return None };
+        return kinds::unsupported(raw.media.as_ref()?).map(|label| mk(MediaKind::Other, label, 0, 0, 0, 0, false));
+    };
+    Some(match media {
         Media::Photo(p) => {
             let (mut w, mut h) = (0, 0);
             if let Some(e::Photo::Photo(ph)) = &p.raw.photo {
