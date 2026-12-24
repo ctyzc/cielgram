@@ -1298,7 +1298,7 @@ async fn send_dialogs(
         }
     }
     // Архив Telegram отдаёт отдельным запросом.
-    match archived_dialogs(client, refs, &chats, &mut readonly, &mut mentioned).await {
+    match archived_dialogs(client, refs, &chats, &mut readonly, &mut mentioned, &mut drafts).await {
         Ok(more) => chats.extend(more),
         Err(e) => {
             let _ = tx.send(Event::Error(tf!("Не удалось загрузить архив: {e}", "Could not load the archive: {e}"))).await;
@@ -1342,7 +1342,7 @@ fn is_muted(s: &grammers_client::tl::enums::PeerNotifySettings) -> bool {
 }
 
 /// Чаты из архива (папка 1), до ста самых свежих.
-async fn archived_dialogs(client: &Client, refs: &Refs, have: &[Chat], readonly: &mut Vec<i64>, mentioned: &mut Vec<i64>) -> anyhow::Result<Vec<Chat>> {
+async fn archived_dialogs(client: &Client, refs: &Refs, have: &[Chat], readonly: &mut Vec<i64>, mentioned: &mut Vec<i64>, drafts: &mut Vec<(i64, String)>) -> anyhow::Result<Vec<Chat>> {
     use grammers_client::tl;
     use grammers_session::types::{PeerAuth, PeerId};
     let mut request = tl::functions::messages::GetDialogs {
@@ -1424,6 +1424,9 @@ async fn archived_dialogs(client: &Client, refs: &Refs, have: &[Chat], readonly:
             if d.unread_mentions_count > 0 {
                 mentioned.push(id);
             }
+            if let Some(draft) = &d.draft {
+                drafts.push((id, live::draft_text(draft)));
+            }
             if let Ok(mut r) = refs.lock() {
                 r.insert(id, PeerRef { id: pid, auth: PeerAuth::from_hash(hash) });
             }
@@ -1504,7 +1507,11 @@ fn raw_event(u: &grammers_client::tl::enums::Update) -> Option<Event> {
         e::Update::ReadHistoryInbox(x) => Some(Event::ReadInbox { chat: peer(&x.peer), unread: x.still_unread_count }),
         e::Update::ReadChannelInbox(x) => Some(Event::ReadInbox { chat: id(PeerId::channel_unchecked(x.channel_id)), unread: x.still_unread_count }),
         e::Update::NotifySettings(x) => match &x.peer {
-            e::NotifyPeer::Peer(p) => Some(Event::ChatFlags { chat: peer(&p.peer), muted: Some(is_muted(&x.notify_settings)), archived: None, unread_mark: None }),
+            e::NotifyPeer::Peer(p) => {
+                let e::PeerNotifySettings::Settings(s) = &x.notify_settings;
+                live::mute_changed(peer(&p.peer), s.mute_until);
+                Some(Event::ChatFlags { chat: peer(&p.peer), muted: Some(is_muted(&x.notify_settings)), archived: None, unread_mark: None })
+            }
             _ => None,
         },
         e::Update::DialogUnreadMark(x) => match &x.peer {

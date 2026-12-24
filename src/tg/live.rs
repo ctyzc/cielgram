@@ -132,6 +132,15 @@ pub(super) fn forget_mute(chat: i64) {
     }
 }
 
+/// Звук поменяли на другом устройстве: свой срок снимаем, если он там уже не тот.
+pub(super) fn mute_changed(chat: i64, until: Option<i32>) {
+    if let Ok(mut m) = MUTES.lock() {
+        if m.get(&chat).is_some_and(|t| Some(*t) != until) {
+            m.remove(&chat);
+        }
+    }
+}
+
 /// Выключает звук на время. Telegram вернёт его сам, а окно узнаёт об этом по своим часам.
 pub(super) async fn mute_for(client: &Client, tx: &Tx, refs: &HashMap<i64, PeerRef>, chat: i64, seconds: i32) -> anyhow::Result<()> {
     let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;

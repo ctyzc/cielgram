@@ -619,8 +619,9 @@ impl Cielgram {
             _ => {
                 let text = take(&self.compose, window, cx);
                 if let (Some(chat), false) = (self.selected, text.trim().is_empty()) {
-                    if let Some(id) = self.editing.take() {
+                    if let Some(id) = self.editing {
                         let _ = self.tg.cmds.send(Cmd::Edit { chat, id, text });
+                        self.end_edit(window, cx);
                     } else {
                         let reply_to = self.take_reply();
                         let _ = self.tg.cmds.send(Cmd::Send { chat, text, reply_to });
@@ -655,7 +656,13 @@ impl Cielgram {
                 self.error = Some(tf!("Не отправлено: {error}", "Not sent: {error}"));
                 if !text.is_empty() && !self.failed_elsewhere(chat, &text, reply_to, edit) {
                     if self.selected == Some(chat) {
-                        let typed = self.compose.read(cx).value().to_string();
+                        // Неудачная правка не должна склеиваться с черновиком.
+                        let typed = if edit.is_some() && self.editing.is_none() {
+                            self.keep_draft(cx);
+                            String::new()
+                        } else {
+                            self.compose.read(cx).value().to_string()
+                        };
                         let back = if typed.is_empty() { text } else { format!("{text} {typed}") };
                         self.compose.update(cx, |s, cx| s.set_value(back, window, cx));
                         self.reply = reply_to.filter(|r| Some(*r) != self.topic_root());
@@ -1831,10 +1838,9 @@ impl Cielgram {
 
     /// Бросает изменение сообщения: поле ввода снова пустое.
     fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.editing.take().is_none() {
+        if !self.end_edit(window, cx) {
             return false;
         }
-        self.compose.update(cx, |s, cx| s.set_value("", window, cx));
         cx.notify();
         true
     }
@@ -2279,6 +2285,10 @@ impl Cielgram {
         let caption = self.compose.read(cx).value().to_string();
         if !caption.is_empty() {
             self.compose.update(cx, |s, cx| s.set_value("", window, cx));
+            if let Some(chat) = self.selected.filter(|c| !self.is_forum(*c)) {
+                self.drafts.save(chat, "");
+                self.sync_draft(chat, "");
+            }
         }
         let paths = std::mem::take(&mut self.staged);
         let reply_to = self.take_reply();
@@ -2460,16 +2470,19 @@ impl Cielgram {
             .border_color(c(0x2a2c33))
             .overflow_hidden()
             // На сообщения из старой группы (до преобразования в супергруппу) ответить нельзя.
-            .children((!crate::migrated::is_old(id)).then(|| item("m-reply", tr("Ответить", "Reply"), false, cx, Box::new(move |this, _, _| {
+            .children((!crate::migrated::is_old(id)).then(|| item("m-reply", tr("Ответить", "Reply"), false, cx, Box::new(move |this, window, cx| {
+                this.end_edit(window, cx);
                 this.reply = Some(id);
-                this.editing = None;
             }))))
             .child(item("m-pin", if is_pinned { tr("Открепить", "Unpin") } else { tr("Закрепить", "Pin") }, false, cx, Box::new(move |this, _, _| {
                 if let Some(chat) = this.selected {
                     let _ = this.tg.cmds.send(Cmd::Pin { chat, id, pin: !is_pinned });
                 }
             })));
-        list = list.child(item("m-select", tr("Выбрать", "Select"), false, cx, Box::new(move |this, _, cx| this.start_selection(id, cx))));
+        list = list.child(item("m-select", tr("Выбрать", "Select"), false, cx, Box::new(move |this, window, cx| {
+            this.end_edit(window, cx);
+            this.start_selection(id, cx);
+        })));
         list = list.child(item("m-forward", tr("Переслать", "Forward"), false, cx, Box::new(move |this, window, cx| {
             if let Some(chat) = this.selected {
                 this.selection.borrow_mut().forward.clear();
@@ -2523,10 +2536,8 @@ impl Cielgram {
             // У опроса нет текста, который можно изменить.
             if m.poll().is_none() {
                 list = list.child(item("m-edit", tr("Изменить", "Edit"), false, cx, Box::new(move |this, window, cx| {
-                    this.editing = Some(id);
                     this.reply = None;
-                    let t = text.clone();
-                    this.compose.update(cx, |s, cx| s.set_value(t, window, cx));
+                    this.begin_edit(id, text.clone(), window, cx);
                 })));
             }
             list = list

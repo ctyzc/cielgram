@@ -501,8 +501,8 @@ impl Cielgram {
             DoubleClick::Nothing => {}
             DoubleClick::Reply if crate::migrated::is_old(id) => {}
             DoubleClick::Reply => {
+                self.end_edit(window, cx);
                 self.reply = Some(id);
-                self.editing = None;
                 self.compose.update(cx, |s, cx| s.focus(window, cx));
             }
             DoubleClick::Like => {
@@ -512,11 +512,10 @@ impl Cielgram {
             DoubleClick::Translate => self.translate_click(chat, id, &m.text, cx),
             DoubleClick::Copy => cx.write_to_clipboard(ClipboardItem::new_string(m.text.clone())),
             DoubleClick::Edit => {
-                self.editing = Some(id);
                 self.reply = None;
                 let text = crate::markup::unparse(&m.text, &m.spans);
+                self.begin_edit(id, text, window, cx);
                 self.compose.update(cx, |s, cx| {
-                    s.set_value(text, window, cx);
                     s.focus(window, cx);
                 });
             }
