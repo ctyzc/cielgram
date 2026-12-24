@@ -95,7 +95,7 @@ pub(super) async fn open_saved(client: Client, tx: Tx, refs: Refs) {
                 r.insert(id, peer);
             }
             let _ = tx.send(Event::Myself(id)).await;
-            Event::Open { found: Box::new(crate::find::Found { chat: saved_chat(id), outside: false }), msg: None }
+            Event::Open { found: Box::new(crate::find::Found { chat: saved_chat(id), outside: false, readonly: false }), msg: None }
         }
         Err(e) => Event::Error(format!("{e}")),
     };
@@ -109,6 +109,52 @@ pub(super) fn saved_name() -> &'static str {
 /// Пустая запись списка для переписки с собой.
 pub(super) fn saved_chat(id: i64) -> Chat {
     Chat { id, name: saved_name().into(), last_text: String::new(), last_date: 0, unread: 0, kind: ChatKind::Contact, read_outbox: 0, username: String::new(), pinned: false, muted: false, archived: false, unread_mark: false, forum: false, top: 0 }
+}
+
+/// Временные отключения звука, взведённые в этом запуске: чат и до какого времени.
+static MUTES: std::sync::LazyLock<std::sync::Mutex<HashMap<i64, i32>>> = std::sync::LazyLock::new(Default::default);
+
+/// Звук поменяли по-другому: прежний срок больше не действует.
+pub(super) fn forget_mute(chat: i64) {
+    if let Ok(mut m) = MUTES.lock() {
+        m.remove(&chat);
+    }
+}
+
+/// Выключает звук на время. Telegram вернёт его сам, а окно узнаёт об этом по своим часам.
+pub(super) async fn mute_for(client: &Client, tx: &Tx, refs: &HashMap<i64, PeerRef>, chat: i64, seconds: i32) -> anyhow::Result<()> {
+    let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
+    let until = (crate::days::now() as i32).saturating_add(seconds);
+    client
+        .invoke(&tl::functions::account::UpdateNotifySettings {
+            peer: tl::enums::InputNotifyPeer::Peer(tl::types::InputNotifyPeer { peer: peer.into() }),
+            settings: tl::enums::InputPeerNotifySettings::Settings(tl::types::InputPeerNotifySettings {
+                show_previews: None,
+                silent: None,
+                mute_until: Some(until),
+                sound: None,
+                stories_muted: None,
+                stories_hide_sender: None,
+                stories_sound: None,
+            }),
+        })
+        .await?;
+    let _ = tx.send(Event::ChatFlags { chat, muted: Some(true), archived: None, unread_mark: None }).await;
+    unmute_later(tx.clone(), chat, until, seconds);
+    Ok(())
+}
+
+pub(super) fn unmute_later(tx: Tx, chat: i64, until: i32, seconds: i32) {
+    if let Ok(mut m) = MUTES.lock() {
+        m.insert(chat, until);
+    }
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(seconds.max(0) as u64)).await;
+        if MUTES.lock().is_ok_and(|m| m.get(&chat) == Some(&until)) {
+            forget_mute(chat);
+            let _ = tx.send(Event::ChatFlags { chat, muted: Some(false), archived: None, unread_mark: None }).await;
+        }
+    });
 }
 
 #[cfg(test)]

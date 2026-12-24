@@ -21,6 +21,7 @@ async fn page(client: &Client, tx: &Tx, refs: &Refs, query: &str, more: bool) ->
         let Some(m) = it.next().await? else { return Ok((out, true)) };
         let msg = to_msg(&m);
         let mut chat = super::live::saved_chat(msg.chat_id);
+        let mut readonly = false;
         if let Some(peer) = m.peer() {
             // У «Избранного» своё имя, его не заменяем своим.
             if !matches!(peer, Peer::User(u) if u.is_self()) {
@@ -34,6 +35,7 @@ async fn page(client: &Client, tx: &Tx, refs: &Refs, query: &str, more: bool) ->
                 };
                 chat.forum = matches!(peer, Peer::Group(g) if matches!(&g.raw, grammers_client::tl::enums::Chat::Channel(c) if c.forum));
                 chat.username = peer.username().unwrap_or_default().to_string();
+                readonly = matches!(peer, Peer::Channel(c) if !c.raw.creator && c.raw.admin_rights.is_none());
             }
         }
         if let Some(peer) = m.peer_ref().await.ok().flatten() {
@@ -44,7 +46,7 @@ async fn page(client: &Client, tx: &Tx, refs: &Refs, query: &str, more: bool) ->
         if let Some(p) = previews() {
             p.want(client, tx, msg.chat_id, &m);
         }
-        out.push(Hit { chat, msg });
+        out.push(Hit { chat, msg, readonly });
     }
     Ok((out, false))
 }
@@ -73,6 +75,7 @@ pub(super) fn demo(query: &str, from: usize) -> (Vec<Hit>, bool) {
         .skip(from)
         .take(PAGE)
         .map(|(id, i, text)| Hit {
+            readonly: false,
             chat: crate::model::Chat { name: names[(id - 1) as usize].into(), ..super::live::saved_chat(id) },
             msg: crate::model::Msg { chat_id: id, text, outgoing: i % 3 == 0, date: 1_790_000_000 - 60 * i64::from(31 - i), ..crate::model::Msg::blank(i) },
         })

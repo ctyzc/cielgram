@@ -33,6 +33,7 @@ mod migrated;
 mod polls;
 mod qr;
 mod search_all;
+mod rights;
 mod schedule;
 mod shared;
 mod shared_demo;
@@ -911,6 +912,10 @@ async fn run(
                                 stale.notify_one();
                             }
                         }
+                        if m.mentioned() && !m.outgoing() {
+                            let shown = migrated::shown(&m);
+                            let _ = tx.send(Event::Mention { chat: shown.chat, id: shown.id }).await;
+                        }
                         let _ = tx.send(Event::New(to_msg(&m))).await;
                     }
                     Ok(Update::MessageEdited(m)) => {
@@ -1212,6 +1217,8 @@ async fn send_dialogs(
     let mut chats = Vec::new();
     // Список из прошлого запуска уже на экране: неполным его не заменяем.
     let mut early = !DATA.get().is_some_and(|d| d.join("chats.json").exists());
+    let mut readonly = Vec::new();
+    let mut mentioned = Vec::new();
     while let Some(d) = it.next().await? {
         let id = d.peer_id().bot_api_dialog_id_unchecked();
         if let Ok(mut r) = refs.lock() {
@@ -1222,6 +1229,9 @@ async fn send_dialogs(
             grammers_client::tl::enums::Dialog::Dialog(x) => (x.unread_count, x.read_outbox_max_id),
             _ => (0, 0),
         };
+        if matches!(&d.raw, grammers_client::tl::enums::Dialog::Dialog(x) if x.unread_mentions_count > 0) {
+            mentioned.push(id);
+        }
         let kind = match d.peer() {
             grammers_client::peer::Peer::User(u) if u.is_bot() => ChatKind::Bot,
             grammers_client::peer::Peer::User(u) if u.contact() => ChatKind::Contact,
@@ -1242,6 +1252,14 @@ async fn send_dialogs(
         };
         if let Ok(mut n) = NAMES.lock() {
             n.insert(id, name_of(d.peer()));
+        }
+        let room = match d.peer() {
+            grammers_client::peer::Peer::Channel(c) => Some(grammers_client::tl::enums::Chat::Channel(c.raw.clone())),
+            grammers_client::peer::Peer::Group(g) => Some(g.raw.clone()),
+            _ => None,
+        };
+        if room.is_some_and(|room| !rights::can_write(&room)) {
+            readonly.push(id);
         }
         let pinned = matches!(&d.raw, grammers_client::tl::enums::Dialog::Dialog(x) if x.pinned);
         let top = match &d.raw {
@@ -1276,7 +1294,7 @@ async fn send_dialogs(
         }
     }
     // Архив Telegram отдаёт отдельным запросом.
-    match archived_dialogs(client, refs, &chats).await {
+    match archived_dialogs(client, refs, &chats, &mut readonly, &mut mentioned).await {
         Ok(more) => chats.extend(more),
         Err(e) => {
             let _ = tx.send(Event::Error(tf!("Не удалось загрузить архив: {e}", "Could not load the archive: {e}"))).await;
@@ -1285,6 +1303,8 @@ async fn send_dialogs(
     if let Some(d) = DATA.get() {
         save_json(&d.join("chats.json"), &chats);
     }
+    let _ = tx.send(Event::ReadOnly(readonly)).await;
+    let _ = tx.send(Event::Mentioned(mentioned)).await;
     let _ = tx.send(Event::Chats(chats)).await;
     log_slow("Dialogs", started.elapsed());
     Ok(())
@@ -1317,7 +1337,7 @@ fn is_muted(s: &grammers_client::tl::enums::PeerNotifySettings) -> bool {
 }
 
 /// Чаты из архива (папка 1), до ста самых свежих.
-async fn archived_dialogs(client: &Client, refs: &Refs, have: &[Chat]) -> anyhow::Result<Vec<Chat>> {
+async fn archived_dialogs(client: &Client, refs: &Refs, have: &[Chat], readonly: &mut Vec<i64>, mentioned: &mut Vec<i64>) -> anyhow::Result<Vec<Chat>> {
     use grammers_client::tl;
     use grammers_session::types::{PeerAuth, PeerId};
     let mut request = tl::functions::messages::GetDialogs {
@@ -1354,6 +1374,14 @@ async fn archived_dialogs(client: &Client, refs: &Refs, have: &[Chat]) -> anyhow
         }
         let mut forums = HashSet::new();
         for g in groups {
+            if !rights::can_write(&g) {
+                let id = match &g {
+                    tl::enums::Chat::Chat(c) => Some(PeerId::chat_unchecked(c.id)),
+                    tl::enums::Chat::Channel(c) => Some(PeerId::channel_unchecked(c.id)),
+                    _ => None,
+                };
+                readonly.extend(id.map(|id| id.bot_api_dialog_id_unchecked()));
+            }
             match g {
                 tl::enums::Chat::Chat(c) if c.migrated_to.is_none() => {
                     let pid = PeerId::chat_unchecked(c.id);
@@ -1388,6 +1416,9 @@ async fn archived_dialogs(client: &Client, refs: &Refs, have: &[Chat]) -> anyhow
                 continue;
             }
             let Some((pid, name, kind, username, hash)) = peers.get(&id).cloned() else { continue };
+            if d.unread_mentions_count > 0 {
+                mentioned.push(id);
+            }
             if let Ok(mut r) = refs.lock() {
                 r.insert(id, PeerRef { id: pid, auth: PeerAuth::from_hash(hash) });
             }
@@ -1860,7 +1891,13 @@ async fn handle_cmd(
             }
         }
         Cmd::PinChat { chat, on } => live::pin_chat(client, tx, refs, chat, on).await?,
+        Cmd::ReadMentions { chat } => {
+            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
+            client.invoke(&tl::functions::messages::ReadMentions { peer: peer.into(), top_msg_id: None }).await?;
+        }
+        Cmd::MuteFor { chat, seconds } => live::mute_for(client, tx, refs, chat, seconds).await?,
         Cmd::Mute { chat, on } => {
+            live::forget_mute(chat);
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
             client
                 .invoke(&tl::functions::account::UpdateNotifySettings {
@@ -2124,6 +2161,8 @@ pub fn demo() -> Handle {
                 Folder { id: 2, title: "Группы".into(), groups: true, ..Default::default() },
             ];
             let _ = ev_tx.send(Event::Folders(folders)).await;
+            // Во второй демо-переписке меня упомянули.
+            let _ = ev_tx.send(Event::Mentioned(vec![2])).await;
             if heavy::on() {
                 heavy::avatars(&ev_tx).await;
             }
@@ -2467,7 +2506,7 @@ pub fn demo() -> Handle {
                         }
                     }
                     Cmd::OpenSaved => {
-                        let found = crate::find::Found { chat: live::saved_chat(100), outside: false };
+                        let found = crate::find::Found { chat: live::saved_chat(100), outside: false, readonly: false };
                         let _ = ev_tx.send(Event::Open { found: Box::new(found), msg: None }).await;
                     }
                     Cmd::SearchAll { query, more } => {
@@ -2491,7 +2530,12 @@ pub fn demo() -> Handle {
                     Cmd::PinChat { chat, on } => {
                         let _ = ev_tx.send(Event::PinnedChat { chat, on }).await;
                     }
+                    Cmd::MuteFor { chat, seconds } => {
+                        let _ = ev_tx.send(Event::ChatFlags { chat, muted: Some(true), archived: None, unread_mark: None }).await;
+                        live::unmute_later(ev_tx.clone(), chat, seconds, seconds);
+                    }
                     Cmd::Mute { chat, on } => {
+                        live::forget_mute(chat);
                         let _ = ev_tx.send(Event::ChatFlags { chat, muted: Some(on), archived: None, unread_mark: None }).await;
                     }
                     Cmd::Archive { chat, on } => {

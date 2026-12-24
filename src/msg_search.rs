@@ -19,6 +19,8 @@ pub fn query(typed: &str) -> Option<String> {
 pub struct Hit {
     pub chat: Chat,
     pub msg: Msg,
+    /// Писать туда нельзя (чужой канал).
+    pub readonly: bool,
 }
 
 /// Результаты текущего запроса.
@@ -80,7 +82,7 @@ mod tests {
     use super::*;
 
     fn hit(chat: i64, id: i32) -> Hit {
-        Hit { chat: Chat { id: chat, name: String::new(), last_text: String::new(), last_date: 0, unread: 0, kind: crate::model::ChatKind::Contact, read_outbox: 0, username: String::new(), pinned: false, muted: false, archived: false, unread_mark: false, forum: false, top: 0 }, msg: Msg { chat_id: chat, ..Msg::blank(id) } }
+        Hit { chat: Chat { id: chat, name: String::new(), last_text: String::new(), last_date: 0, unread: 0, kind: crate::model::ChatKind::Contact, read_outbox: 0, username: String::new(), pinned: false, muted: false, archived: false, unread_mark: false, forum: false, top: 0 }, msg: Msg { chat_id: chat, ..Msg::blank(id) }, readonly: false }
     }
 
     #[test]

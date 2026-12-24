@@ -39,7 +39,7 @@ impl Cielgram {
     /// Открывает чат на найденном сообщении.
     fn open_hit(&mut self, hit: &Hit, window: &mut Window, cx: &mut Context<Self>) {
         let (chat, id, topic) = (hit.chat.id, hit.msg.id, hit.msg.topic);
-        self.add_found(crate::find::Found { chat: hit.chat.clone(), outside: false });
+        self.add_found(crate::find::Found { chat: hit.chat.clone(), outside: false, readonly: hit.readonly });
         self.contacts_open = false;
         self.info_open = false;
         if self.is_forum(chat) {
