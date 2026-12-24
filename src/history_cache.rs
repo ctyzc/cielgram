@@ -213,6 +213,8 @@ mod tests {
             group: None,
             topic: 0,
             markup: None,
+            thread: 0,
+            replies: None,
         }
     }
 

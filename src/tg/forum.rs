@@ -201,6 +201,8 @@ pub(super) async fn demo(cmd: &Cmd, tx: &Tx, sent: &mut i32) -> bool {
         group: None,
         topic,
         markup: None,
+        thread: 0,
+        replies: None,
     };
     match cmd {
         Cmd::Topics { chat } => {

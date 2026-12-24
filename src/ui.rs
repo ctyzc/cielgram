@@ -6,6 +6,7 @@ mod bench;
 pub use bench::launched;
 mod bots;
 mod call;
+mod comments;
 mod miniapp;
 mod cleanup;
 mod compose;
@@ -258,6 +259,8 @@ pub struct Cielgram {
     /// Поверх переписки открыто окно: Enter не должен отправлять набранное за ним.
     covered: bool,
     forum: forum::Forum,
+    /// Открытые комментарии к посту, см. `ui/comments.rs`.
+    comments: comments::State,
     /// Недописанный текст других чатов.
     drafts: Drafts,
     search: Entity<InputState>,
@@ -421,7 +424,7 @@ impl Cielgram {
                     cx.notify();
                 } else if this.voice.is_some() {
                     this.cancel_voice(cx);
-                } else if !this.schedule_escape(cx) && !this.manage_escape(window, cx) && !this.cleanup_escape(cx) && !this.close_top_layer(cx) && !this.edit_escape(window, cx) {
+                } else if !this.schedule_escape(cx) && !this.manage_escape(window, cx) && !this.cleanup_escape(cx) && !this.close_top_layer(cx) && !this.edit_escape(window, cx) && !this.comments_escape(window, cx) {
                     if this.info_open {
                         this.close_profile_on_esc(cx);
                     } else {
@@ -553,6 +556,7 @@ impl Cielgram {
             confirm_cleanup: None,
             covered: false,
             forum: Default::default(),
+            comments: Default::default(),
             drafts: Drafts::default(),
             search,
             screen_gen: 0,
@@ -683,6 +687,7 @@ impl Cielgram {
             Event::Poll(reply) => self.poll_event(reply, cx),
             Event::Scheduled(reply) => self.schedule_event(reply, window, cx),
             Event::Bot(reply) => self.bot_reply(reply, window, cx),
+            Event::Comments(reply) => self.comments_event(reply, window, cx),
             Event::Call(view) => self.call_event(view, cx),
             Event::Translated { chat, id, result } => self.translated(chat, id, result, cx),
             Event::TextTranslated { ticket, result } => self.draft_translated(ticket, result, cx),
@@ -786,6 +791,10 @@ impl Cielgram {
                 }
             }
             Event::Around { chat, mut msgs, target } => {
+                // Куски всей переписки группы в окне комментариев не показываются.
+                if self.comments.on(chat) {
+                    return;
+                }
                 if self.is_forum(chat) {
                     msgs.retain(|m| self.topic_shows(m));
                     if !msgs.iter().any(|m| m.id == target) {
@@ -914,6 +923,10 @@ impl Cielgram {
                 }
             }
             Event::History { chat, msgs, older } => {
+                // Это переписка всей группы, а открыта одна ветка комментариев.
+                if self.comments.on(chat) {
+                    return;
+                }
                 if older {
                     let n = msgs.len();
                     self.older_pending = None;
@@ -1086,7 +1099,8 @@ impl Cielgram {
                     ch.unread = unread;
                 }
             }
-            Event::New(m) => {
+            Event::New(mut m) => {
+                self.tidy_comment(&mut m);
                 let chat = m.chat_id;
                 self.live.insert((chat, m.id));
                 // Спрашиваем до `bump_chat`: он сам отмечает сообщение учтённым.
@@ -1094,7 +1108,7 @@ impl Cielgram {
                 // Один и тот же ответ может прийти дважды: счётчик растёт только на новом.
                 if !self.msgs.get(&chat).is_some_and(|l| l.iter().any(|x| x.id == m.id)) {
                     let text = crate::tg::preview_text(&m);
-                    let seen = self.selected == Some(chat) && window_focused() && self.topic_shows(&m);
+                    let seen = self.selected == Some(chat) && window_focused() && self.topic_shows(&m) && !self.comments.on(chat);
                     crate::model::bump_chat(&mut self.chats, chat, m.id, &text, m.date, m.outgoing, seen);
                 }
                 let muted = self.chats.iter().any(|c| c.id == chat && c.muted);
@@ -1114,7 +1128,7 @@ impl Cielgram {
                             let (name, body) = privacy::notification(privacy::on(), name, body);
                             crate::tray::notify(chat, &name, &body);
                         }
-                    } else if self.selected == Some(chat) && !self.is_forum(chat) {
+                    } else if self.selected == Some(chat) && !self.threaded(chat) {
                         let _ = self.tg.cmds.send(Cmd::MarkRead { chat });
                     }
                 }
@@ -1129,10 +1143,10 @@ impl Cielgram {
                     return;
                 }
                 // Открытая тема, но окна не видно: счётчик темы нужен, чтобы потом снять его и у чата.
-                if self.is_forum(chat) && !window_focused() {
+                if self.threaded(chat) && !window_focused() {
                     self.count_new(&m);
                 }
-                let read_now = !m.outgoing && self.is_forum(chat) && self.selected == Some(chat) && window_focused();
+                let read_now = !m.outgoing && self.threaded(chat) && self.selected == Some(chat) && window_focused();
                 if self.selected == Some(chat) {
                     self.bot_force_reply(&m);
                 }
@@ -1155,7 +1169,8 @@ impl Cielgram {
                     self.scroller.update(cx, |s, cx| s.scroll_to_end(cx));
                 }
             }
-            Event::Edited(m) => {
+            Event::Edited(mut m) => {
+                self.tidy_comment(&mut m);
                 let chat = m.chat_id;
                 crate::model::edit_preview(&mut self.chats, chat, m.id, &crate::tg::preview_text(&m));
                 if let Some(slot) =
@@ -1220,7 +1235,7 @@ impl Cielgram {
                 }
                 // Список чатов: сразу берём предыдущее из открытой переписки, а верное спрашиваем у сервера.
                 for c in crate::model::lost_previews(&self.chats, chat, &ids) {
-                    let complete = self.synced.contains(&c) && !self.detached.contains(&c) && !self.is_forum(c);
+                    let complete = self.synced.contains(&c) && !self.detached.contains(&c) && !self.threaded(c);
                     let last = self.msgs.get(&c).filter(|_| complete).and_then(|l| l.iter().rev().find(|m| !m.deleted));
                     if let Some((top, text, date)) = last.map(|m| (m.id, crate::tg::preview_text(m), m.date)) {
                         crate::model::set_preview(&mut self.chats, c, top, &text, date);
@@ -1329,7 +1344,7 @@ impl Cielgram {
     fn back_to_latest(&mut self, chat: i64, cx: &mut Context<Self>) {
         self.detached.remove(&chat);
         self.ready.remove(&chat);
-        if !self.is_forum(chat) {
+        if !self.threaded(chat) {
             self.show_cached(chat, true);
             self.refresh_list(true, true, cx);
         }
@@ -1353,7 +1368,7 @@ impl Cielgram {
         self.loaded.insert(chat);
         self.ready.insert(chat);
         self.older_pending = None;
-        if !self.is_forum(chat) {
+        if !self.threaded(chat) {
             crate::history_cache::save(chat, fresh);
         }
         self.apply_read(chat);
@@ -1365,7 +1380,7 @@ impl Cielgram {
     /// Пока мы не слушали, что-то могли удалить или изменить: при включённом сохранении
     /// это остаётся у нас, как и при изменениях на глазах.
     fn note_missed(&mut self, chat: i64, before: &[Msg], fresh: &[Msg]) {
-        if !crate::settings::keep_deleted() || self.is_forum(chat) {
+        if !crate::settings::keep_deleted() || self.threaded(chat) {
             return;
         }
         let skip = before
@@ -1380,7 +1395,7 @@ impl Cielgram {
 
     /// Кладёт хвост открытого чата в кэш.
     fn remember(&self, chat: i64) {
-        if self.synced.contains(&chat) && !self.detached.contains(&chat) && !self.is_forum(chat) {
+        if self.synced.contains(&chat) && !self.detached.contains(&chat) && !self.threaded(chat) {
             if let Some(list) = self.msgs.get(&chat) {
                 crate::history_cache::save(chat, list);
             }
@@ -1477,7 +1492,7 @@ impl Cielgram {
     /// Открытый чат увидели: снимаем счётчик. В режиме призрака отметка на сервер не уйдёт.
     fn mark_seen(&mut self, cx: &mut Context<Self>) {
         let Some(chat) = self.selected else { return };
-        if self.is_forum(chat) {
+        if self.threaded(chat) {
             self.read_topic(chat);
             cx.notify();
             return;
@@ -1490,7 +1505,7 @@ impl Cielgram {
 
     fn open_chat(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = false;
-        if self.selected == Some(id) && !self.is_forum(id) {
+        if self.selected == Some(id) && !self.threaded(id) {
             self.info_open = false;
             cx.notify();
             self.mark_seen(cx);
@@ -1550,6 +1565,9 @@ impl Cielgram {
                 self.scroller.update(cx, |s, cx| {
                     s.scroll_to_item(ix, cx);
                 });
+            }
+            None if self.comments.on(chat) => {
+                self.error = Some(tr("Это сообщение раньше: прокрутите обсуждение выше", "That message is earlier: scroll the discussion up").into());
             }
             None => {
                 let _ = self.tg.cmds.send(Cmd::Jump { chat, id });
@@ -1826,7 +1844,11 @@ impl Cielgram {
             crate::model::merge_kept(list, self.kept.chat(chat), tail);
         }
         // Сохранённые удалённые лежат по чатам: из чужих тем их убираем.
-        if let Some(topic) = self.open_topic(chat).filter(|_| self.is_forum(chat)) {
+        if let Some(thread) = self.comments.in_chat(chat) {
+            if let Some(list) = self.msgs.get_mut(&chat) {
+                list.retain(|m| thread.shows(m));
+            }
+        } else if let Some(topic) = self.open_topic(chat).filter(|_| self.is_forum(chat)) {
             if let Some(list) = self.msgs.get_mut(&chat) {
                 list.retain(|m| crate::model::in_topic(m.topic, topic));
             }
@@ -1932,6 +1954,10 @@ impl Cielgram {
     }
 
     fn load_older(&mut self, chat: i64) {
+        if self.comments.on(chat) {
+            self.older_comments(chat);
+            return;
+        }
         if !self.ready.contains(&chat) || self.exhausted.contains(&chat) {
             return;
         }
@@ -2210,7 +2236,7 @@ impl Cielgram {
         }
         let paths = std::mem::take(&mut self.staged);
         let reply_to = self.take_reply();
-        let _ = self.tg.cmds.send(Cmd::SendFiles { chat, paths, caption, reply_to });
+        let _ = self.tg.cmds.send(Cmd::SendFiles { chat, paths, caption, reply_to, root: self.topic_root() });
         cx.notify();
     }
 
@@ -2524,7 +2550,8 @@ impl Cielgram {
 
     fn chat_row(&self, chat: &Chat, cx: &mut Context<Self>) -> impl IntoElement {
         let id = chat.id;
-        let active = self.selected == Some(id);
+        // Пока открыты комментарии, в списке подсвечен их канал.
+        let active = self.selected == Some(id) || self.comments.thread.as_ref().is_some_and(|t| t.channel == id && self.selected == Some(t.chat));
         let avatar = self.avatars.get(&id).filter(|_| !privacy::on()).cloned();
         let preview = if self.is_typing(id) { tr("печатает…", "typing…").to_string() } else { chat.last_text.replace('\n', " ") };
         div()
@@ -2882,7 +2909,7 @@ impl Cielgram {
         let row_motion = self.rows.clone();
         let selection = self.selection.clone();
         let chat_open = self.selected.unwrap_or_default();
-        let in_group = self.chats.iter().any(|ch| ch.id == chat_open && ch.kind == ChatKind::Group);
+        let in_group = self.comments.on(chat_open) || self.chats.iter().any(|ch| ch.id == chat_open && ch.kind == ChatKind::Group);
         let list = MessageScroller::new("history", self.scroller.clone(), move |ix, window, cx| {
             // Список сообщает только о смене «прокручено / внизу», но не о том, что дошли до начала.
             // Поэтому спрашиваем о старых, когда рисуются первые строки.
@@ -2928,6 +2955,8 @@ impl Cielgram {
                 }
             }
             privacy::message(privacy::on(), &mut m);
+            // Комментарии альбома числятся за одним из его сообщений.
+            let discussed = members.iter().chain([&m]).find_map(|x| Some((x.chat_id, x.id, x.replies?)));
             let quote = m.reply_to.map(|rid| {
                 let text = all.iter().find(|x| x.id == rid).map(|x| {
                     if filter_list.borrow().hides(x.chat_id, x.id, x.outgoing, &x.text) {
@@ -2966,6 +2995,13 @@ impl Cielgram {
             let m_selectable = m.service.is_none();
             let pop = row_motion.borrow().pop(key);
             let under = bots::inline(&m, &media_state.borrow().pressed, &weak);
+            let under = match discussed {
+                Some((channel, post, replies)) => {
+                    let bar = comments::bar(channel, post, replies, &weak);
+                    Some(div().flex().flex_col().children(under).child(bar).into_any_element())
+                }
+                None => under,
+            };
             let author = author.filter(|_| !privacy::on());
             let row = bubble(&m, author, quote, picked.get() == Some(id), visual, extra, card, &weak, text, under, pop)
                 .id(("msg", id as usize))
@@ -3070,7 +3106,7 @@ impl Cielgram {
                             .py_1()
                             .child(Input::new(&self.msg_search).appearance(false).bordered(false))
                     }))
-                    .children(self.pinned.get(&id).map(|p| {
+                    .children(self.pinned.get(&id).filter(|_| !self.comments.on(id)).map(|p| {
                         let pin = p.id;
                         div()
                             .id("pinned-banner")
@@ -3226,6 +3262,15 @@ impl Cielgram {
         let picture = self.avatars.get(&id).filter(|_| !privacy::on()).cloned();
         let typing = self.is_typing(id);
         let back = self.topic_back(id, cx);
+        // Обсуждение поста: в шапке канал, а профиль, звонок и поиск по группе не нужны.
+        let comments = self.comments_title(id);
+        let in_comments = comments.is_some();
+        let (face, title, under_title) = match comments {
+            Some((channel, title, name)) => (channel, title, Some(name)),
+            None => (id, self.topic_title(id, title), None),
+        };
+        let picture = if in_comments { self.avatars.get(&face).filter(|_| !privacy::on()).cloned() } else { picture };
+        let avatar_name = under_title.clone().unwrap_or_else(|| title.clone());
         let seen = self.seen_line(id).filter(|_| !typing);
         div()
             .flex_none()
@@ -3249,18 +3294,22 @@ impl Cielgram {
                     .cursor_pointer()
                     .occlude()
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.comments.on(id) {
+                            return;
+                        }
                         this.info_open = !this.info_open;
                         if this.info_open && !this.info.contains_key(&id) {
                             let _ = this.tg.cmds.send(Cmd::Info { chat: id });
                         }
                         cx.notify();
                     }))
-                    .child(mac::avatar(id, title, picture, 38.))
+                    .child(mac::avatar(face, &avatar_name, picture, 38.))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(div().truncate().font_weight(FontWeight::SEMIBOLD).line_height(rems(1.2)).child(self.topic_title(id, title)))
+                            .child(div().truncate().font_weight(FontWeight::SEMIBOLD).line_height(rems(1.2)).child(title))
+                            .children(under_title.map(|s| div().truncate().text_xs().line_height(rems(1.0)).text_color(c(theme::SUB)).child(s)))
                             .children(typing.then(|| div().text_xs().line_height(rems(1.0)).text_color(c(theme::SUB)).child(tr("печатает…", "typing…"))))
                             .children(seen.map(|s| div().text_xs().line_height(rems(1.0)).text_color(c(theme::SUB)).child(s))),
                     ),
@@ -3272,7 +3321,7 @@ impl Cielgram {
                     cx.notify();
                 }))
             }))
-            .child(
+            .children((!in_comments).then(|| {
                 mac::capsule()
                     .flex_none()
                     .h(px(48.))
@@ -3293,8 +3342,8 @@ impl Cielgram {
                     .child(mac::icon_button("chat-more", IconName::Ellipsis).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         this.chat_menu = Some((id, ev.position()));
                         cx.notify();
-                    }))),
-            )
+                    })))
+            }))
     }
 
     /// Скрепка, поле ввода со смайлом и кнопка отправки.
@@ -3355,6 +3404,8 @@ impl Cielgram {
 fn friendly_error(error: &str) -> String {
     if error.contains("request error") && !error.contains("rpc error") {
         tr("Нет связи с Telegram. Проверьте интернет или прокси.", "No connection to Telegram. Check your internet or proxy.").to_string()
+    } else if error.contains("CHAT_GUEST_SEND_FORBIDDEN") {
+        tr("Чтобы писать здесь, нужно вступить в группу обсуждения", "Join the discussion group to write here").to_string()
     } else {
         error.to_string()
     }

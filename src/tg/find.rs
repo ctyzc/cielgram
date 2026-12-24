@@ -62,6 +62,11 @@ fn remember(refs: &Refs, (found, peer): (Found, PeerRef)) -> Found {
     found
 }
 
+/// Группа обсуждения из ответа Telegram: запись для окна и ключ доступа в общих адресах.
+pub(super) fn discussion(refs: &Refs, peer: &tl::enums::Peer, chats: &[tl::enums::Chat]) -> Option<Found> {
+    matches!(peer, tl::enums::Peer::Channel(_)).then(|| describe(peer, &[], chats)).flatten().map(|f| remember(refs, f))
+}
+
 async fn search(client: &Client, refs: &Refs, query: &str) -> anyhow::Result<Vec<Found>> {
     let request = tl::functions::contacts::Search { broadcasts: false, bots: false, q: query.to_string(), limit: 20 };
     let tl::enums::contacts::Found::Found(all) = client.invoke(&request).await?;

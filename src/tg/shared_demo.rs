@@ -63,6 +63,8 @@ fn msg(chat: i64, tab: Tab, n: i32) -> Msg {
         group: None,
         topic: 0,
         markup: Default::default(),
+        thread: 0,
+        replies: None,
     }
 }
 

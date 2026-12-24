@@ -12,7 +12,7 @@ use crate::model::{Event, Msg};
 const BIG: i64 = 999;
 
 fn msg(chat: i64, id: i32) -> Msg {
-    Msg { id, chat_id: chat, outgoing: false, sender: "Участник".into(), text: format!("Входящее сообщение номер {id}, обычной длины"), date: 1_790_000_100, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, markup: None }
+    Msg { id, chat_id: chat, outgoing: false, sender: "Участник".into(), text: format!("Входящее сообщение номер {id}, обычной длины"), date: 1_790_000_100, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, markup: None, thread: 0, replies: None }
 }
 
 pub(super) fn start(window: &mut Window, cx: &mut Context<Cielgram>) {

@@ -214,7 +214,7 @@ const STEPS: usize = 34;
 
 fn sample(this: &Cielgram, id: i32, outgoing: bool, text: &str) -> Msg {
     let date = this.shown.borrow().last().map_or(0, |m| m.date);
-    Msg { id, chat_id: this.selected.unwrap_or(1), outgoing, sender: String::new(), text: text.into(), date, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, markup: None }
+    Msg { id, chat_id: this.selected.unwrap_or(1), outgoing, sender: String::new(), text: text.into(), date, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, markup: None, thread: 0, replies: None }
 }
 
 pub(super) fn start(window: &mut Window, cx: &mut Context<Cielgram>) {
