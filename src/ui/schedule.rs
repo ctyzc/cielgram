@@ -543,7 +543,14 @@ impl Cielgram {
         let card = card.children(e.media.clone().map(|m| {
             let m = privacy::preview(privacy::on(), m);
             let count = e.ids.len();
-            div().text_sm().text_color(c(theme::DIALOG_TEXT)).child(if count > 1 { format!("📎 {m} (×{count})") } else { format!("📎 {m}") })
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_sm()
+                .text_color(c(theme::DIALOG_TEXT))
+                .child(super::mac::icon(gpui_kit::assets::IconName::Paperclip, 14., theme::DIALOG_TEXT))
+                .child(if count > 1 { format!("{m} (×{count})") } else { m })
         }));
         if let Some(editing) = self.schedule.editing.as_ref().filter(|x| x.chat == chat && x.id == e.text_id) {
             return card.child(mac::field(&editing.input)).child(

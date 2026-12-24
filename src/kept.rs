@@ -37,12 +37,33 @@ impl Kept {
 
     pub fn put(&mut self, msg: &Msg) {
         self.load(msg.chat_id).insert(msg.id, msg.clone());
+        self.write(msg.chat_id);
+    }
+
+    /// Убирает одно сохранённое сообщение насовсем.
+    pub fn remove(&mut self, chat: i64, id: i32) {
+        if self.load(chat).remove(&id).is_some() {
+            self.write(chat);
+        }
+    }
+
+    /// Убирает все удалённые сообщения чата; прежние тексты остальных остаются.
+    pub fn clear_deleted(&mut self, chat: i64) {
+        let list = self.load(chat);
+        let before = list.len();
+        list.retain(|_, m| !m.deleted);
+        if list.len() != before {
+            self.write(chat);
+        }
+    }
+
+    fn write(&self, chat: i64) {
         let Some(dir) = &self.dir else { return };
-        let Some(list) = self.chats.get(&msg.chat_id) else { return };
+        let Some(list) = self.chats.get(&chat) else { return };
         let list: Vec<&Msg> = list.values().collect();
         if let Ok(bytes) = serde_json::to_vec(&list) {
             let _ = std::fs::create_dir_all(dir);
-            store(&dir.join(format!("{}.json", msg.chat_id)), &bytes);
+            store(&dir.join(format!("{chat}.json")), &bytes);
         }
     }
 
@@ -158,7 +179,7 @@ mod tests {
             media: None,
             forwarded: None,
             deleted: true,
-            history: Vec::new(),
+            history: Vec::new(), history_at: Vec::new(),
             link: None,
             group: None,
             topic: 0,
@@ -228,6 +249,38 @@ mod tests {
         assert_eq!(std::fs::read(data.join("kept/7.bad1")).unwrap(), b"[{\"id\":");
         Kept::new(Some(data.clone())).forget(7);
         assert_eq!(std::fs::read_dir(data.join("kept")).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn removing_deleted_ones_leaves_edited_ones() {
+        let data = data("clear");
+        let mut kept = Kept::new(Some(data.clone()));
+        let mut edited = msg(1, "тайна");
+        edited.deleted = false;
+        kept.put(&edited);
+        kept.put(&msg(2, "тайна два"));
+        kept.put(&msg(3, "тайна три"));
+        kept.remove(7, 3);
+        assert_eq!(texts(&data).iter().map(|t| t.0).collect::<Vec<_>>(), [1, 2]);
+        kept.clear_deleted(7);
+        assert_eq!(texts(&data).iter().map(|t| t.0).collect::<Vec<_>>(), [1]);
+        assert!(hidden(&data.join("kept/7.json")));
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// Файл прошлой сборки, где о времени правок ещё не знали, читается целиком.
+    #[test]
+    fn records_without_edit_times_are_read() {
+        let mut old = serde_json::to_value([msg(1, "тайна")]).unwrap();
+        old[0].as_object_mut().unwrap().remove("history_at");
+        let data = data("undated");
+        std::fs::write(data.join("kept/7.json"), serde_json::to_vec(&old).unwrap()).unwrap();
+        let mut kept = Kept::new(Some(data.clone()));
+        let mut m = kept.chat(7)[&1].clone();
+        assert_eq!(m.versions(), [("прежний тайна", 0), ("тайна", 0)]);
+        m.remember_text("второй".into(), 50);
+        assert_eq!(m.history_at, [0, 50]);
         let _ = std::fs::remove_dir_all(data);
     }
 

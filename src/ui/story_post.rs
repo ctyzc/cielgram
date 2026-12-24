@@ -180,7 +180,7 @@ impl Cielgram {
         }
         let name = draft.path.file_name().map(|n| n.to_string_lossy().chars().take(34).collect::<String>());
         let pick_text = match &name {
-            Some(name) if Draft::video(&draft.path) == Some(true) => format!("▶ {name}"),
+            Some(name) if Draft::video(&draft.path) == Some(true) => name.clone(),
             Some(_) => tr("Выбрать другой файл", "Choose another file").into(),
             None => tr("Выбрать фото или видео", "Choose a photo or a video").into(),
         };

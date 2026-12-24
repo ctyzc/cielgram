@@ -145,7 +145,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let mut nid = base_data(hwnd);
                 nid.uFlags = NIF_ICON | NIF_TIP;
                 let painted = painted_icon(wp);
-                nid.hIcon = painted.unwrap_or_else(|| LoadIconW(std::ptr::null_mut(), IDI_APPLICATION));
+                nid.hIcon = painted.unwrap_or_else(|| small_icon());
                 fill(&mut nid.szTip, &if wp == 0 { "ciel".to_string() } else { format!("ciel · {wp}") });
                 Shell_NotifyIconW(NIM_MODIFY, &nid);
                 // Оболочка держит свою копию значка.
@@ -212,7 +212,7 @@ pub fn start() {
             let mut nid = base_data(hwnd);
             nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
             nid.uCallbackMessage = WM_TRAY;
-            nid.hIcon = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);
+            nid.hIcon = small_icon();
             fill(&mut nid.szTip, "ciel");
             Shell_NotifyIconW(NIM_ADD, &nid);
             HIDDEN.store(hwnd as isize, Ordering::SeqCst);
@@ -223,6 +223,19 @@ pub fn start() {
             }
         })
         .ok();
+}
+
+/// Значок из ресурсов программы нужного размера; без него (в тестах) — системный.
+unsafe fn app_icon(side: i32) -> HICON {
+    unsafe {
+        let own = LoadImageW(GetModuleHandleW(std::ptr::null()), 1 as *const u16, IMAGE_ICON, side, side, LR_SHARED);
+        if own.is_null() { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) } else { own as HICON }
+    }
+}
+
+/// Значок в размере трея: чтобы оболочка не уменьшала крупный и не мылила его.
+unsafe fn small_icon() -> HICON {
+    unsafe { app_icon(GetSystemMetrics(SM_CXSMICON)) }
 }
 
 /// Значок программы с числом на нём. `None` — без числа или значок не нарисовался.
@@ -245,7 +258,7 @@ unsafe fn painted_icon(count: usize) -> Option<HICON> {
             return None;
         }
         let old = SelectObject(dc, color);
-        DrawIconEx(dc, 0, 0, LoadIconW(std::ptr::null_mut(), IDI_APPLICATION), SIDE, SIDE, 0, std::ptr::null_mut(), DI_NORMAL);
+        DrawIconEx(dc, 0, 0, app_icon(SIDE), SIDE, SIDE, 0, std::ptr::null_mut(), DI_NORMAL);
         GdiFlush();
         crate::badges::paint(std::slice::from_raw_parts_mut(bits as *mut u8, (SIDE * SIDE * 4) as usize), SIDE as usize, count);
         SelectObject(dc, old);

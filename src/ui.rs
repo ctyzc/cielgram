@@ -2,7 +2,9 @@
 
 mod account;
 mod album;
+mod archive;
 mod bench;
+mod kept_view;
 pub use bench::launched;
 mod bots;
 mod call;
@@ -145,6 +147,8 @@ pub struct Cielgram {
     kept: crate::kept::Kept,
     /// Что удалили сами из этого окна: такое не сохраняется.
     own_deleted: std::collections::HashSet<(i64, i32)>,
+    /// Окно с историей изменений или удалёнными сообщениями.
+    kept_sheet: Option<kept_view::Sheet>,
     /// Пришедшие за этот запуск: их можно досыпать к ответу истории, старые из кэша — нет.
     live: std::collections::HashSet<(i64, i32)>,
     /// Чаты, у которых в памяти настоящая переписка (из кэша или от Telegram), а не только новое.
@@ -323,17 +327,22 @@ fn listed_chats<'a>(chats: &'a [Chat], folders: &[Folder], folder: usize, q: &st
             if folder == ARCHIVE {
                 return ch.archived;
             }
-            !ch.archived
-                && match folder.checked_sub(1).and_then(|i| folders.get(i)) {
-                    Some(f) => f.contains(ch),
-                    None => true,
-                }
+            match folder.checked_sub(1).and_then(|i| folders.get(i)) {
+                // Лежит ли архив в папке, решает сама папка.
+                Some(f) => f.contains(ch),
+                // Поиск по всем чатам находит и убранные в архив.
+                None => !ch.archived || !q.is_empty(),
+            }
         })
         .filter(|ch| {
             let name = q.trim_start_matches('@');
             q.is_empty() || ch.name.to_lowercase().contains(q) || (!name.is_empty() && ch.username.to_lowercase().contains(name))
         })
         .collect()
+}
+
+fn menu_panel() -> Div {
+    div().w(px(240.)).py_1().rounded(px(theme::R_BOX)).bg(c(theme::PANEL)).border_1().border_color(c(0x2a2c33)).overflow_hidden()
 }
 
 /// Номер вкладки «Архив» (обычные папки нумеруются с нуля).
@@ -461,7 +470,7 @@ impl Cielgram {
                     cx.notify();
                 } else if this.voice.is_some() {
                     this.cancel_voice(cx);
-                } else if !this.schedule_escape(cx) && !this.manage_escape(window, cx) && !this.cleanup_escape(cx) && !this.close_top_layer(cx) && !this.edit_escape(window, cx) && !this.comments_escape(window, cx) {
+                } else if !this.schedule_escape(cx) && !this.manage_escape(window, cx) && !this.cleanup_escape(cx) && !this.close_top_layer(cx) && !this.edit_escape(window, cx) && !this.comments_escape(window, cx) && !this.archive_escape(cx) {
                     if this.info_open {
                         this.close_profile_on_esc(cx);
                     } else {
@@ -582,6 +591,7 @@ impl Cielgram {
             sticker_tab: Default::default(),
             kept: crate::kept::Kept::new(crate::settings::dir().filter(|_| std::env::var_os("CIEL_DEMO").is_none())),
             own_deleted: Default::default(),
+            kept_sheet: None,
             live: Default::default(),
             loaded: Default::default(),
             synced: Default::default(),
@@ -956,7 +966,7 @@ impl Cielgram {
                 cx.notify();
             }
             Event::PinnedChat { chat, on } => crate::model::set_pinned(&mut self.chats, chat, on),
-            Event::PinOrder(order) => crate::model::pin_order(&mut self.chats, &order),
+            Event::PinOrder { order, archived } => crate::model::pin_order(&mut self.chats, &order, archived),
             Event::Open { found, msg } => {
                 let id = found.chat.id;
                 self.add_found(*found);
@@ -1144,11 +1154,17 @@ impl Cielgram {
                         }
                         if std::env::var_os("CIEL_DEMO_KEPT").is_some() {
                             crate::settings::set_keep_deleted(true);
+                            crate::settings::set_keep_edits(true);
                             if let Some(l) = self.msgs.get_mut(&chat) {
                                 for m in l.iter_mut() {
                                     m.deleted = m.id == 28;
                                     if m.id == 29 {
                                         m.history = vec!["Первый вариант этого сообщения".into()];
+                                        m.history_at = vec![m.date + 60];
+                                        m.edited = true;
+                                    }
+                                    if m.deleted || !m.history.is_empty() {
+                                        self.kept.put(m);
                                     }
                                 }
                             }
@@ -1236,12 +1252,18 @@ impl Cielgram {
             Event::ChatFlags { chat, muted, archived, unread_mark } => {
                 if let Some(ch) = self.chats.iter_mut().find(|c| c.id == chat) {
                     ch.muted = muted.unwrap_or(ch.muted);
-                    ch.archived = archived.unwrap_or(ch.archived);
                     ch.unread_mark = unread_mark.unwrap_or(ch.unread_mark);
                 }
-                if self.folder == ARCHIVE && !self.chats.iter().any(|c| c.archived) && !self.stories.any_hidden() {
-                    self.folder = 0;
+                if let Some(on) = archived {
+                    crate::model::set_archived(&mut self.chats, chat, on);
                 }
+                self.leave_empty_archive();
+            }
+            Event::Archived(list) => {
+                for (chat, on) in list {
+                    crate::model::set_archived(&mut self.chats, chat, on);
+                }
+                self.leave_empty_archive();
             }
             Event::Preview { chat, top, text, date } => {
                 // Пока спрашивали, могло прийти новое сообщение: его не затираем.
@@ -1354,8 +1376,9 @@ impl Cielgram {
                         new.inherit(old);
                     }
                     m.history = std::mem::take(&mut slot.history);
-                    if crate::settings::keep_deleted() && slot.text != m.text {
-                        m.history.push(slot.text.clone());
+                    m.history_at = std::mem::take(&mut slot.history_at);
+                    if crate::settings::keep_edits() && slot.text != m.text {
+                        m.remember_text(slot.text.clone(), crate::days::now());
                         self.kept.put(&m);
                     }
                     if (slot.text != m.text || slot.media != m.media || slot.markup != m.markup) && !cx.reduce_motion() {
@@ -1369,6 +1392,7 @@ impl Cielgram {
                     self.refresh_list(false, false, cx);
                 }
             }
+            Event::ContentsRead { chat, ids } => self.contents_read(chat, &ids, cx),
             Event::Deleted { chat, ids } => {
                 self.shared.remove(chat, &ids);
                 if let Some(hits) = &mut self.hits {
@@ -1564,7 +1588,8 @@ impl Cielgram {
     /// Пока мы не слушали, что-то могли удалить или изменить: при включённом сохранении
     /// это остаётся у нас, как и при изменениях на глазах.
     fn note_missed(&mut self, chat: i64, before: &[Msg], fresh: &[Msg]) {
-        if !crate::settings::keep_deleted() || self.threaded(chat) {
+        let (deleted, edits) = (crate::settings::keep_deleted(), crate::settings::keep_edits());
+        if !(deleted || edits) || self.threaded(chat) {
             return;
         }
         let skip = before
@@ -1572,7 +1597,7 @@ impl Cielgram {
             .map(|m| m.id)
             .filter(|id| self.own_deleted.contains(&(chat, *id)) || self.live.contains(&(chat, *id)))
             .collect();
-        for m in crate::history_cache::missed(before, fresh, &skip) {
+        for m in crate::history_cache::missed(before, fresh, &skip).into_iter().filter(|m| if m.deleted { deleted } else { edits }) {
             self.kept.put(&m);
         }
     }
@@ -1993,6 +2018,7 @@ impl Cielgram {
         if self.forwarding.take().is_some() || std::mem::take(&mut self.filters.open) || self.chat_menu.take().is_some() {
         } else if self.menu.is_some() {
             self.close_menu(cx);
+        } else if self.kept_sheet.take().is_some() {
         } else if self.export.covering() {
             self.close_export(cx);
         } else if !self.polls.close_top() {
@@ -2006,6 +2032,7 @@ impl Cielgram {
     fn covered_by_window(&self) -> bool {
         self.settings_open
             || self.chat_menu.is_some()
+            || self.kept_sheet.is_some()
             || self.forwarding.is_some()
             || self.video.is_some()
             || self.filters.open
@@ -2030,11 +2057,12 @@ impl Cielgram {
     }
 
     fn restore(&mut self, chat: i64, tail: bool) {
-        if !crate::settings::keep_deleted() {
+        let deleted = crate::settings::keep_deleted();
+        if !(deleted || crate::settings::keep_edits()) {
             return;
         }
         if let Some(list) = self.msgs.get_mut(&chat) {
-            crate::model::merge_kept(list, self.kept.chat(chat), tail);
+            crate::model::merge_kept(list, self.kept.chat(chat), tail, deleted);
         }
         // Сохранённые удалённые лежат по чатам: из чужих тем их убираем.
         if let Some(thread) = self.comments.in_chat(chat) {
@@ -2049,9 +2077,14 @@ impl Cielgram {
     }
 
     fn chat_menu_view(&self, chat: i64, pos: Point<Pixels>, shown: f32, cx: &mut Context<Self>) -> AnyElement {
+        if chat == archive::ROW_MENU {
+            let rows = self.archive_menu_items(cx);
+            return self.menu_shell(menu_panel().children(rows), pos, shown, cx);
+        }
         let Some(ch) = self.chats.iter().find(|c| c.id == chat) else { return div().into_any_element() };
         let unread = ch.unread > 0 || ch.unread_mark;
-        let pin = (!ch.archived).then(|| (if ch.pinned { tr("Открепить", "Unpin") } else { tr("Закрепить", "Pin") }, Cmd::PinChat { chat, on: !ch.pinned }));
+        let pin = Some((if ch.pinned { tr("Открепить", "Unpin") } else { tr("Закрепить", "Pin") }, Cmd::PinChat { chat, on: !ch.pinned }));
+        let can_archive = archive::can_archive(ch);
         let items = [
             (if ch.muted { tr("Включить звук", "Unmute") } else { tr("Выключить звук", "Mute") }, Cmd::Mute { chat, on: !ch.muted }),
             (if ch.archived { tr("Вернуть из архива", "Unarchive") } else { tr("В архив", "Archive") }, Cmd::Archive { chat, on: !ch.archived }),
@@ -2071,6 +2104,7 @@ impl Cielgram {
             .chain((!ch.muted).then(|| (tr("Без звука на день", "Mute for a day"), Cmd::MuteFor { chat, seconds: 86_400 })))
             .chain(rest)
             .filter(|(_, cmd)| !(useless && matches!(cmd, Cmd::MarkUnread { .. })))
+            .filter(|(_, cmd)| can_archive || !matches!(cmd, Cmd::Archive { .. }))
             .enumerate()
             .map(|(i, (label, cmd))| {
                 // Команда без `Clone`: кладём в ячейку и забираем по клику.
@@ -2091,6 +2125,14 @@ impl Cielgram {
                                     ch.unread = 0;
                                 }
                             }
+                            if let Cmd::Archive { on, .. } = cmd {
+                                let text = if on {
+                                    tr("Чат убран в архив. Чаты без звука остаются там и после новых сообщений.", "Chat archived. Muted chats stay archived when new messages arrive.")
+                                } else {
+                                    tr("Чат возвращён из архива", "Chat restored from your archive")
+                                };
+                                this.toast(text.into(), cx);
+                            }
                             let _ = this.tg.cmds.send(cmd);
                         }
                         this.chat_menu = None;
@@ -2099,17 +2141,16 @@ impl Cielgram {
                     .child(label)
             })
             .collect();
-        let panel = div()
-            .w(px(240.))
-            .py_1()
-            .rounded(px(theme::R_BOX))
-            .bg(c(theme::PANEL))
-            .border_1()
-            .border_color(c(0x2a2c33))
-            .overflow_hidden()
+        let panel = menu_panel()
             .children(rows)
+            .children(self.deleted_menu_item(chat, cx))
             .child(self.export_menu_item(chat, cx))
             .children(self.cleanup_menu_items(chat, cx));
+        self.menu_shell(panel, pos, shown, cx)
+    }
+
+    /// Меню по правой кнопке в списке чатов: гаснет по нажатию мимо него.
+    fn menu_shell(&self, panel: Div, pos: Point<Pixels>, shown: f32, cx: &mut Context<Self>) -> AnyElement {
         let close = cx.listener(|this: &mut Self, _: &MouseDownEvent, _, cx| {
             this.chat_menu = None;
             cx.notify();
@@ -2356,8 +2397,39 @@ impl Cielgram {
     }
 
     /// Клик по голосовому: пауза или продолжение, иначе скачать (если нужно) и включить.
+    /// Включили чужое непрослушанное голосовое: точка гаснет, отправитель узнаёт (не в режиме призрака).
+    fn listened(&mut self, (chat, id): audio::Key, cx: &mut Context<Self>) {
+        let Some(m) = self.msgs.get_mut(&chat).and_then(|l| l.iter_mut().find(|m| m.id == id)) else { return };
+        if m.outgoing {
+            return;
+        }
+        let Some(mi) = m.media.as_mut().filter(|i| i.unplayed) else { return };
+        mi.unplayed = false;
+        let _ = self.tg.cmds.send(Cmd::ReadContents { chat, id });
+        self.refresh_list(false, false, cx);
+    }
+
+    /// Голосовые прослушали: собеседник наши или мы сами с другого устройства.
+    fn contents_read(&mut self, chat: Option<i64>, ids: &[i32], cx: &mut Context<Self>) {
+        let mut changed = false;
+        for (c, list) in self.msgs.iter_mut() {
+            // Без номера чата — личные чаты и обычные группы, у каналов свои номера сообщений.
+            let applies = chat.map_or(*c > -1_000_000_000_000, |x| x == *c);
+            for m in list.iter_mut().filter(|m| applies && ids.contains(&m.id)) {
+                if let Some(mi) = m.media.as_mut().filter(|i| i.unplayed) {
+                    mi.unplayed = false;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.refresh_list(false, false, cx);
+        }
+    }
+
     fn audio_click(&mut self, key: audio::Key, cx: &mut Context<Self>) {
         if !self.audio.toggle(key) {
+            self.listened(key, cx);
             self.audio.request(key);
             let (busy, path) = {
                 let st = self.media.borrow();
@@ -2516,11 +2588,13 @@ impl Cielgram {
                 } else {
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     let icon = match kind {
-                        outgoing::Kind::Video => "🎬",
-                        outgoing::Kind::Audio => "🎵",
-                        _ => "📄",
+                        outgoing::Kind::Video => IconName::Film,
+                        outgoing::Kind::Audio => IconName::Music,
+                        _ => IconName::File,
                     };
-                    div().max_w(px(220.)).py_2().text_sm().text_color(c(theme::FG)).truncate().child(format!("{icon} {name}"))
+                    div().max_w(px(220.)).py_2().flex().items_center().gap_2().text_sm().text_color(c(theme::FG))
+                        .child(mac::icon(icon, 15., theme::FG).flex_none())
+                        .child(div().min_w_0().truncate().child(name))
                 };
                 div()
                     .flex()
@@ -2637,7 +2711,9 @@ impl Cielgram {
                 .border_color(c(0x2a2c33))
                 .child(item("m-copy", tr("Копировать текст", "Copy text"), false, cx, Box::new(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                })));
+                })))
+                .children((!m.history.is_empty()).then(|| item("m-history", tr("История изменений", "Edit history"), false, cx, Box::new(move |this, _, _| this.open_edit_history(id)))))
+                .child(item("m-drop", tr("Убрать из переписки", "Remove from chat"), true, cx, Box::new(move |this, _, cx| this.drop_deleted(id, cx))));
             return deferred(anchored().position(pos).snap_to_window_with_margin(px(8.)).child(div().occlude().opacity(shown).child(only)))
                 .with_priority(10)
                 .into_any_element();
@@ -2660,6 +2736,9 @@ impl Cielgram {
                     let _ = this.tg.cmds.send(Cmd::Pin { chat, id, pin: !is_pinned });
                 }
             })));
+        if !m.history.is_empty() {
+            list = list.child(item("m-history", tr("История изменений", "Edit history"), false, cx, Box::new(move |this, _, _| this.open_edit_history(id))));
+        }
         list = list.child(item("m-select", tr("Выбрать", "Select"), false, cx, Box::new(move |this, window, cx| {
             this.end_edit(window, cx);
             this.start_selection(id, cx);
@@ -3065,7 +3144,8 @@ impl Cielgram {
         // Строим только строки, попавшие в окно: при тысяче чатов иначе каждый кадр строилась бы вся тысяча.
         let count = listed.len();
         let row_height = f32::from(window.rem_size()) * 4.75;
-        let above = if self.stories.row_shown { stories::ROW } else { 0. };
+        let archive_row = self.archive_row_shown(&q);
+        let above = if self.stories.row_shown { stories::ROW } else { 0. } + if archive_row { Self::archive_row_height(row_height) } else { 0. };
         let view = f32::from(self.stories.scroll.bounds().size.height);
         let view = if view > 0. { view } else { f32::from(window.viewport_size().height) };
         let near = motion::visible(-f32::from(self.stories.scroll.offset().y) - above, view, row_height, count);
@@ -3087,7 +3167,6 @@ impl Cielgram {
             seen.iter().map(|(i, offset, ch)| (*i, *offset, self.chat_row(ch, cx).into_any_element())).collect();
 
         let hits = self.hit_rows(cx);
-        let archived = self.chats.iter().any(|c| c.archived);
         let in_settings = self.settings_open;
         // Ряд историй только над всеми чатами: не в папке и не в поиске.
         let plain_list = !in_settings && !self.contacts_open && (self.folder == 0 || self.folder == ARCHIVE) && q.is_empty();
@@ -3112,14 +3191,16 @@ impl Cielgram {
                     } else if self.contacts_open {
                         tr("Контакты", "Contacts")
                     } else if self.folder == ARCHIVE {
-                        tr("Архив", "Archive")
+                        tr("Архив чатов", "Archived Chats")
                     } else {
                         tr("Чаты", "Chats")
                     },
                 ),
             )
-            .child(mac::traffic_lights())
-            .children((!in_settings && !self.contacts_open).then(|| {
+            .child(div().flex().items_center().gap_2().child(mac::traffic_lights()).children((!in_settings && !self.contacts_open && self.folder == ARCHIVE).then(|| {
+                mac::icon_button("archive-back", IconName::ChevronLeft).on_click(cx.listener(|this, _, _, cx| this.open_archive(false, cx)))
+            })))
+            .children((!in_settings && !self.contacts_open && self.folder != ARCHIVE).then(|| {
                 let story = (crate::settings::stories() && !privacy::on()).then(|| {
                     mac::icon_button("open-new-story", IconName::Plus)
                         .on_click(cx.listener(|this, _, window, cx| this.open_story_post(window, cx)))
@@ -3143,7 +3224,7 @@ impl Cielgram {
             .child(mac::icon(IconName::Search, 15., theme::SUB))
             .child(div().flex_1().child(Input::new(&self.search).appearance(false).bordered(false)));
         // Папки: подписи с чертой под выбранной.
-        let tabs = (!self.folders.is_empty()).then(|| {
+        let tabs = (!self.folders.is_empty() && self.folder != ARCHIVE).then(|| {
             let mut tabs = div().id("folders").flex_none().px_3().flex().gap_4().overflow_x_scroll().border_b_1().border_color(c(theme::BORDER));
             let mut names = vec![tr("Все чаты", "All Chats").to_string()];
             names.extend(self.folders.iter().map(|f| f.title.clone()));
@@ -3174,34 +3255,8 @@ impl Cielgram {
             }
             tabs
         });
-        // Архив — отдельная строка над списком; внутри архива она ведёт назад.
-        let inside = self.folder == ARCHIVE;
-        let archive = (inside || ((archived || self.stories.any_hidden()) && self.folder == 0)).then(|| {
-            div()
-                .id("archive-row")
-                .flex_none()
-                .mx_2()
-                .mt_1()
-                .py_2()
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap_2()
-                .rounded(px(theme::R_BOX))
-                .border_1()
-                .border_color(c(theme::BORDER))
-                .text_sm()
-                .text_color(c(theme::DIALOG_TEXT))
-                .cursor_pointer()
-                .hover(|s| s.bg(c(theme::DIALOG_OVER)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.folder = if inside { 0 } else { ARCHIVE };
-                    cx.notify();
-                }))
-                .child(mac::icon(if inside { IconName::ChevronLeft } else { IconName::Archive }, 16., theme::DIALOG_TEXT))
-                .child(if inside { tr("Все чаты", "All Chats") } else { tr("Архив чатов", "Archived Chats") })
-                .children((!inside).then(|| mac::icon(IconName::ChevronRight, 14., theme::DIALOG_TEXT)))
-        });
+        // Архив — первая строка списка, прокручивается вместе с ним.
+        let archive = archive_row.then(|| self.archive_row(cx));
         let sidebar = div()
             .w(px(340.))
             .h_full()
@@ -3233,9 +3288,8 @@ impl Cielgram {
                 } else {
                     d.child(search)
                         .children(tabs)
-                        .children(archive)
                         // Отступ внизу, чтобы последний чат не прятался под панелью.
-                        .child(div().id("chats").flex_1().min_h_0().pt_1().pb(px(70.)).overflow_y_scroll().track_scroll(&self.stories.scroll).children(story_row).child(motion::moving_list(rows, count, 4.75, theme::PANEL)).children(hits))
+                        .child(div().id("chats").flex_1().min_h_0().pt_1().pb(px(70.)).overflow_y_scroll().track_scroll(&self.stories.scroll).children(story_row).children(archive).child(motion::moving_list(rows, count, 4.75, theme::PANEL)).children(hits))
                 }
             });
         let sidebar = sidebar
@@ -3335,7 +3389,7 @@ impl Cielgram {
                     if filter_list.borrow().hides(x.chat_id, x.id, x.outgoing, &x.text) {
                         tr("Скрыто фильтром", "Hidden by a filter").to_string()
                     } else {
-                        let line = privacy::preview(privacy::on(), short(&x.line(), 60));
+                        let line = privacy::preview(privacy::on(), short(&x.quote_line(), 60));
                         let who = if x.outgoing { tr("Вы", "You") } else { x.sender.as_str() };
                         if !in_group || privacy::on() || who.is_empty() { line } else { format!("{who}: {line}") }
                     }
@@ -3356,7 +3410,7 @@ impl Cielgram {
                 visual = Some(Visual { width: album::WIDTH, draw: Box::new(draw) });
             } else if let Some(mi) = m.media.as_ref().filter(|i| i.kind == MediaKind::Photo) {
                 // С подписью или шапкой пузырь не бывает уже строки текста.
-                let framed = author.is_some() || text.is_some() || card.is_some() || quote.is_some() || m.forwarded.is_some() || !m.reactions.is_empty() || !m.history.is_empty();
+                let framed = author.is_some() || text.is_some() || card.is_some() || quote.is_some() || m.forwarded.is_some() || !m.reactions.is_empty();
                 let size = crate::photo::frame(mi.w, mi.h, framed);
                 let (state, weak, m) = (media_state.clone(), weak.clone(), m.clone());
                 let draw = move |corners| album::tile(&m, size, &state.borrow(), &weak, corners);
@@ -3514,8 +3568,11 @@ impl Cielgram {
                             .border_color(c(theme::BORDER))
                             .text_sm()
                             .text_color(c(theme::DIALOG_TEXT))
-                            .truncate()
-                            .child(format!("📌 {}", if self.filters.list.borrow().hides(id, p.id, p.outgoing, &p.text) {
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(mac::icon(IconName::Pin, 14., theme::DIALOG_TEXT).flex_none())
+                            .child(div().min_w_0().truncate().child(if self.filters.list.borrow().hides(id, p.id, p.outgoing, &p.text) {
                                 tr("Скрыто фильтром", "Hidden by a filter").to_string()
                             } else {
                                 privacy::preview(privacy::on(), short(&p.line(), 100))
@@ -3631,6 +3688,7 @@ impl Cielgram {
         let proxy_confirm = self.proxy_confirm(window, cx);
         let cleanup = self.cleanup_dialog(window, cx);
         let story_menu = self.story_menu(cx);
+        let kept_sheet = self.kept_sheet_view(cx);
         let forward = self.motion.forward.sample("forward", self.forwarding, theme::BOX, window, cx).map(|((from, id), shown, open)| {
             let view = self.forward_view(from, id, shown, cx);
             motion::layer(view, open)
@@ -3644,6 +3702,7 @@ impl Cielgram {
             || account_confirm.is_some()
             || me_confirm.is_some()
             || filters.is_some()
+            || kept_sheet.is_some()
             || bot_dialog.is_some()
             || invite.is_some()
             || link.is_some()
@@ -3654,7 +3713,7 @@ impl Cielgram {
             || self.export.sheet_open();
         let taken = self.covered || self.photo_viewer.is_some() || self.stories.open() || self.video.is_some();
         self.window_keys.step(taken, window, cx);
-        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(new_story).children(confirm).children(manage_confirm).children(account_confirm).children(me_confirm).children(filters).children(export).children(polls).children(scheduled).children(bot_dialog).children(invite).children(story_menu).children(link).children(cleanup).children(proxy_confirm)
+        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(kept_sheet).children(new_chat).children(new_story).children(confirm).children(manage_confirm).children(account_confirm).children(me_confirm).children(filters).children(export).children(polls).children(scheduled).children(bot_dialog).children(invite).children(story_menu).children(link).children(cleanup).children(proxy_confirm)
     }
 
     /// Шапка открытого чата: капсула с собеседником и капсула с кнопками.
@@ -3778,7 +3837,7 @@ impl Cielgram {
                     .children(self.scheduled_button(cx))
                     .children(self.command_button(cx))
                     .children(self.keyboard_button(cx))
-                    .child(mac::icon_button("emoji-toggle", IconName::Sticker).on_click(cx.listener(|this, _, _, cx| {
+                    .child(mac::icon_button("emoji-toggle", IconName::FaceSlightlySmiling).on_click(cx.listener(|this, _, _, cx| {
                         this.emoji_open = !this.emoji_open;
                         cx.notify();
                     }))),
@@ -4085,32 +4144,39 @@ fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<
             Some(p) => poll::card(m, p, st, weak),
             None => div().mb_1().child(mi.label.clone()).into_any_element(),
         },
+        // Звонок рисует пузырь сам.
+        MediaKind::Call => return None,
         MediaKind::Voice | MediaKind::Audio => {
-            let title = match (mi.kind, mi.label.is_empty()) {
-                (MediaKind::Voice, _) => tr("Голосовое сообщение", "Voice message").to_string(),
-                (_, true) => tr("Аудио", "Audio").to_string(),
-                _ => mi.label.clone(),
-            };
+            let voice = mi.kind == MediaKind::Voice;
+            let title = (!voice).then(|| if mi.label.is_empty() { tr("Аудио", "Audio").to_string() } else { mi.label.clone() });
             let state = st.playback.filter(|p| p.key == key);
+            // У голосового время пишется как в Telegram: 00:02.
+            let time = |sec: i32| if voice { format!("{:02}:{:02}", sec / 60, sec % 60) } else { fmt_duration(sec) };
             let note = if let Some(l) = &loading {
                 l.clone()
             } else if st.busy.contains(&key) {
                 tr("загрузка…", "loading…").to_string()
             } else if let Some(p) = state {
-                format!("{} / {}", fmt_duration(p.pos.as_secs() as i32), fmt_duration(p.total.as_secs_f32().round() as i32))
+                format!("{} / {}", time(p.pos.as_secs() as i32), time(p.total.as_secs_f32().round() as i32))
             } else {
                 let mut sub = Vec::new();
                 if mi.duration > 0 {
-                    sub.push(fmt_duration(mi.duration));
+                    sub.push(time(mi.duration));
                 }
                 if mi.size > 0 {
                     sub.push(fmt_size(mi.size));
                 }
-                sub.join(" · ")
+                sub.join(", ")
             };
+            let colors = if m.outgoing {
+                audio::Colors { ink: theme::out_fg(), paper: theme::out_bg() }
+            } else {
+                audio::Colors { ink: theme::FG, paper: theme::IN_BG }
+            };
+            let what = audio::Card { id, title, note, wave: voice.then(|| mi.waveform.clone()), unplayed: mi.unplayed, colors };
             let seek = weak.clone();
-            let speed = (mi.kind == MediaKind::Voice).then(|| speed_button(weak.clone()));
-            audio::card(id, title, note, state, click, move |part, _, cx| {
+            let speed = voice.then(|| speed_button(weak.clone()));
+            audio::card(what, state, click, move |part, _, cx| {
                 seek.update(cx, |this, cx| {
                     this.audio.seek(key, part);
                     this.sync_audio(cx);
@@ -4139,7 +4205,8 @@ fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<
             video::thumb(id, fit_box(mi.w, mi.h), st.previews.get(&key).cloned(), note, click)
         }
         MediaKind::File => {
-            let (icon, title) = ("📄", if mi.label.is_empty() { tr("Файл", "File").into() } else { mi.label.clone() });
+            let icon = mac::icon(IconName::File, 20., if m.outgoing { theme::out_fg() } else { theme::FG });
+            let title: String = if mi.label.is_empty() { tr("Файл", "File").into() } else { mi.label.clone() };
             let mut sub = Vec::new();
             if mi.duration > 0 {
                 sub.push(fmt_duration(mi.duration));
@@ -4210,6 +4277,9 @@ fn bubble(
     pop: Option<(f32, Vec<String>)>,
     emoji: &dyn Fn(i64) -> Option<ImageSource>,
 ) -> Div {
+    if let Some(mi) = m.media.as_ref().filter(|mi| mi.kind == MediaKind::Call) {
+        return call_bubble(m, mi, picked, weak);
+    }
     if let Some(text) = &m.service {
         return div().w_full().py_2().flex().justify_center().child(
             div()
@@ -4229,24 +4299,25 @@ fn bubble(
     };
     let row = div().w_full().px_3().py(px(2.)).flex();
     let row = if m.outgoing { row.justify_end() } else { row.justify_start() };
-    let mut stamp = if m.edited {
-        tf!("изменено  {}", "edited  {}", fmt_time(m.date))
-    } else {
-        fmt_time(m.date)
+    let time = if m.edited { tf!("изменено  {}", "edited  {}", fmt_time(m.date)) } else { fmt_time(m.date) };
+    // Подпись под сообщением: пометки со значками и время.
+    let marks = |ink: u32| {
+        let mark = |name: IconName, text: String| {
+            div().flex().items_center().gap(px(3.)).mr(px(4.)).child(mac::icon(name, 12., ink)).child(text)
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(3.))
+            .children(m.deleted.then(|| mark(IconName::Trash, tr("удалено", "deleted").into())))
+            .children((!m.signature.is_empty() && !privacy::on()).then(|| div().mr(px(4.)).child(m.signature.clone())))
+            .children((m.views > 0).then(|| mark(IconName::Eye, crate::days::short_count(m.views))))
+            .child(time.clone())
     };
-    if m.views > 0 {
-        stamp = format!("👁 {}  {stamp}", crate::days::short_count(m.views));
-    }
-    if !m.signature.is_empty() && !privacy::on() {
-        stamp = format!("{}  {stamp}", m.signature);
-    }
-    if m.deleted {
-        stamp = tf!("🗑 удалено  {stamp}", "🗑 deleted  {stamp}");
-    }
     // Простое сообщение: время в той же строке, что и текст.
-    let inline = extra.is_none() && card.is_none() && m.reactions.is_empty() && m.history.is_empty();
-    // Фото без подписи, реакций и правок: время лежит прямо на нём.
-    let footless = text.is_none() && card.is_none() && m.reactions.is_empty() && m.history.is_empty();
+    let inline = extra.is_none() && card.is_none() && m.reactions.is_empty();
+    // Фото без подписи и реакций: время лежит прямо на нём.
+    let footless = text.is_none() && card.is_none() && m.reactions.is_empty();
     let on_photo = visual.is_some() && footless;
     let pill = on_photo.then(|| {
         div()
@@ -4261,7 +4332,7 @@ fn bubble(
             .bg(hsla(0., 0., 0.0, 0.5))
             .text_xs()
             .text_color(hsla(0., 0., 1.0, 0.95))
-            .child(stamp.clone())
+            .child(marks(0xffffff))
             // Поверх снимка обе галочки белые: различаются числом.
             .children(m.outgoing.then(|| ticks::ticks(m.read, 0xffffff, 0xffffff)))
     });
@@ -4273,7 +4344,7 @@ fn bubble(
         .gap(px(3.))
         .text_xs()
         .text_color(c(date))
-        .child(stamp)
+        .child(marks(date))
         .children(m.outgoing.then(|| ticks::ticks(m.read, date, theme::read_tick())));
     let (text, stamp) = match text {
         Some(text) if inline => (
@@ -4307,7 +4378,6 @@ fn bubble(
         let color = mac::colors(seed).0;
         div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(c(color)).truncate().child(name)
     });
-    let history: Vec<Div> = m.history.iter().map(|old| div().text_sm().text_color(c(date)).line_through().child(old.clone())).collect();
     let reactions = (!m.reactions.is_empty()).then(|| {
         div().mt_1().flex().flex_wrap().gap_1().children(m.reactions.iter().enumerate().map(|(i, r)| {
             // Новая реакция проявляется и чуть расходится в стороны.
@@ -4346,14 +4416,17 @@ fn bubble(
                 })
         }))
     });
-    let stamp = stamp.map(|s| div().flex().child(s));
+    let bare_voice = text.is_none() && card.is_none() && m.reactions.is_empty()
+        && m.media.as_ref().is_some_and(|mi| mi.kind == MediaKind::Voice);
+    let stamp = stamp.map(|s| div().flex().when(bare_voice, |d| d.mt(px(-18.))).child(s));
 
     let shell = div()
         .rounded(px(crate::extras::bubble_radius()))
         // «Хвостик»: угол со стороны отправителя чуть острее.
         .map(|d| if m.outgoing { d.rounded_br(px(TAIL)) } else { d.rounded_bl(px(TAIL)) })
         .text_color(c(fg))
-        .when(picked, |d| d.border_2().border_color(c(0x8e8f92)));
+        .when(picked, |d| d.border_2().border_color(c(0x8e8f92)))
+        .when(m.deleted && crate::settings::fade_deleted(), |d| d.opacity(0.55));
     // Кнопки бота лежат под пузырём и тянутся по его ширине.
     let stack = |bubble: Div, under: Option<AnyElement>| match under {
         Some(under) => div().flex().flex_col().max_w(px(520.)).min_w(px(340.)).child(bubble).child(under),
@@ -4372,7 +4445,6 @@ fn bubble(
                 .children(quote)
                 .children(forwarded)
                 .children(extra)
-                .children(history)
                 .children(text)
                 .children(card)
                 .children(reactions)
@@ -4398,9 +4470,102 @@ fn bubble(
             .when(head || !footless, |d| d.bg(c(bg)))
             .children(head.then(|| div().px_3().pt(px(6.)).pb(px(4.)).children(author).children(quote).children(forwarded)))
             .child(div().relative().child((visual.draw)(corners)).children(pill))
-            .children((!footless).then(|| div().px_3().py(px(6.)).children(history).children(text).children(card).children(reactions).children(stamp))),
+            .children((!footless).then(|| div().px_3().py(px(6.)).children(text).children(card).children(reactions).children(stamp))),
         under,
     ))
+}
+
+/// «3 секунды», «2 минуты».
+fn call_length(sec: i32) -> String {
+    let (n, forms, en) = if sec < 60 {
+        (sec, ["секунда", "секунды", "секунд"], "second")
+    } else {
+        (sec / 60, ["минута", "минуты", "минут"], "minute")
+    };
+    if crate::settings::english() {
+        return format!("{n} {en}{}", if n == 1 { "" } else { "s" });
+    }
+    let form = match (n % 10, n % 100) {
+        (1, h) if h != 11 => 0,
+        (2..=4, h) if !(12..=14).contains(&h) => 1,
+        _ => 2,
+    };
+    format!("{n} {}", forms[form])
+}
+
+/// Чем назвать звонок и красить ли стрелку красным.
+fn call_title(outgoing: bool, video: bool, reason: &str, length: i32) -> (String, bool) {
+    let (title, failed) = match (outgoing, reason) {
+        (true, _) if length == 0 => (tr("Отменённый звонок", "Cancelled call"), true),
+        (true, _) => (tr("Исходящий звонок", "Outgoing call"), false),
+        (false, "missed") => (tr("Пропущенный звонок", "Missed call"), true),
+        (false, "busy") => (tr("Отклонённый звонок", "Declined call"), true),
+        (false, _) => (tr("Входящий звонок", "Incoming call"), false),
+    };
+    let title = if video { format!("{title} ({})", tr("видео", "video")) } else { title.to_string() };
+    (title, failed)
+}
+
+/// Звонок в переписке: направление, время, длительность и трубка. Щелчок перезванивает.
+fn call_bubble(m: &Msg, mi: &crate::model::MediaInfo, picked: bool, weak: &WeakEntity<Cielgram>) -> Div {
+    let (bg, fg, date) = if m.outgoing {
+        (theme::out_bg(), theme::out_fg(), theme::out_date())
+    } else {
+        (theme::IN_BG, theme::FG, theme::IN_DATE)
+    };
+    let (title, failed) = call_title(m.outgoing, mi.animated, &mi.label, mi.duration);
+    let mut note = fmt_time(m.date);
+    if mi.duration > 0 {
+        note = format!("{note}, {}", call_length(mi.duration));
+    }
+    if m.deleted {
+        note = tf!("{note} · удалено", "{note} · deleted");
+    }
+    let arrow = if m.outgoing { IconName::ArrowUpRight } else { IconName::ArrowDownLeft };
+    let (weak, chat) = (weak.clone(), m.chat_id);
+    let row = div().w_full().px_3().py(px(2.)).flex();
+    let row = if m.outgoing { row.justify_end() } else { row.justify_start() };
+    row.child(
+        div()
+            .id(("call", m.id as usize))
+            .min_w(px(230.))
+            .px_3()
+            .py(px(7.))
+            .flex()
+            .items_center()
+            .gap_4()
+            .rounded(px(crate::extras::bubble_radius()))
+            .map(|d| if m.outgoing { d.rounded_br(px(TAIL)) } else { d.rounded_bl(px(TAIL)) })
+            .bg(c(bg))
+            .text_color(c(fg))
+            .when(picked, |d| d.border_2().border_color(c(0x8e8f92)))
+            .cursor_pointer()
+            .on_click(move |_, _, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    if !this.selecting() {
+                        this.start_call(chat, cx);
+                    }
+                });
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .text_sm()
+                            .text_color(c(date))
+                            .child(mac::icon(arrow, 14., if failed { theme::RED } else { fg }))
+                            .child(note),
+                    ),
+            )
+            .child(mac::icon(IconName::Phone, 22., fg)),
+    )
 }
 
 /// Высота строки в окне пересылки.

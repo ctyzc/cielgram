@@ -165,7 +165,7 @@ impl Cielgram {
         let actions = [
             (DoubleClick::Nothing, tr("Ничего", "Nothing")),
             (DoubleClick::Reply, tr("Ответить", "Reply")),
-            (DoubleClick::Like, "👍"),
+            (DoubleClick::Like, tr("Лайк", "Like")),
             (DoubleClick::Translate, tr("Перевести", "Translate")),
             (DoubleClick::Copy, tr("Копировать", "Copy")),
             (DoubleClick::Edit, tr("Изменить своё", "Edit mine")),

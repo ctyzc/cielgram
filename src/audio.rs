@@ -210,65 +210,124 @@ fn progress(pos: Duration, total: Duration) -> f32 {
     if total.is_zero() { 0.0 } else { (pos.as_secs_f32() / total.as_secs_f32()).clamp(0.0, 1.0) }
 }
 
-/// Карточка голосового или аудио: кнопка, название, полоса и время.
+/// Цвета карточки: чем рисуем (кнопка, волна, текст) и на чём она лежит.
+#[derive(Clone, Copy)]
+pub struct Colors {
+    pub ink: u32,
+    pub paper: u32,
+}
+
+/// Что показывает карточка, кроме состояния плеера.
+pub struct Card {
+    pub id: i32,
+    /// Название над полосой; у голосового в переписке его нет.
+    pub title: Option<String>,
+    pub note: String,
+    /// Волна голосового (по 5 бит на отсчёт); без неё — ровная полоса.
+    pub wave: Option<Vec<u8>>,
+    /// Точка «ещё не прослушано».
+    pub unplayed: bool,
+    pub colors: Colors,
+}
+
+/// Столбиков в волне.
+const BARS: usize = 80;
+
+/// Высоты столбиков от 0 до 1: отсчёты Telegram сведены к нужному числу по самому громкому.
+fn bars(packed: &[u8]) -> Vec<f32> {
+    let count = packed.len() * 8 / 5;
+    let level = |i: usize| {
+        let (byte, shift) = (i * 5 / 8, i * 5 % 8);
+        let two = u16::from(packed[byte]) | (u16::from(packed.get(byte + 1).copied().unwrap_or(0)) << 8);
+        ((two >> shift) & 31) as f32 / 31.0
+    };
+    (0..BARS)
+        .map(|i| {
+            if count == 0 {
+                return 0.0;
+            }
+            let from = i * count / BARS;
+            let to = ((i + 1) * count / BARS).max(from + 1).min(count);
+            (from..to).map(level).fold(0.0, f32::max)
+        })
+        .collect()
+}
+
+/// Треугольник «играть»: рисуем сами, значок из набора только контурный, а эмодзи тут чужие.
+fn play_mark(color: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let at = |x: f32, y: f32| bounds.origin + point(px(x), px(y));
+            let mut path = PathBuilder::fill();
+            path.move_to(at(3.0, 1.0));
+            path.line_to(at(15.0, 8.0));
+            path.line_to(at(3.0, 15.0));
+            path.close();
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .w(px(16.))
+    .h(px(16.))
+}
+
+/// Карточка голосового или аудио: круглая кнопка, волна или полоса, время.
 pub fn card(
-    id: i32,
-    title: String,
-    note: String,
+    what: Card,
     state: Option<Playback>,
     click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     seek: impl Fn(f32, &mut Window, &mut App) + 'static,
     speed: Option<SpeedButton>,
 ) -> AnyElement {
-    let tint = hsla(0., 0., 0.5, 0.15);
+    let Card { id, title, note, wave, unplayed, colors } = what;
+    let ink = crate::theme::c(colors.ink);
+    let paper = crate::theme::c(colors.paper);
+    let dim = ink.opacity(0.3);
     let playing = state.is_some_and(|s| s.playing);
     let part = state.map_or(0.0, |s| progress(s.pos, s.total));
-    // Значок паузы рисуем сами: эмодзи «⏸» в Windows выглядит чужеродно.
     let icon = if playing {
-        let bar = || div().w(px(4.)).h(px(14.)).rounded(px(1.)).bg(hsla(0., 0., 0.6, 1.0));
-        div().flex().gap(px(4.)).child(bar()).child(bar())
+        let bar = || div().w(px(4.)).h(px(14.)).rounded(px(1.)).bg(paper);
+        div().flex().gap(px(4.)).child(bar()).child(bar()).into_any_element()
     } else {
-        div().child("▶")
+        play_mark(paper).into_any_element()
+    };
+    let line = match wave {
+        Some(wave) => div().flex().items_center().gap(px(1.)).h_full().children(bars(&wave).into_iter().enumerate().map(|(i, level)| {
+            let played = state.is_some() && (i as f32) < part * BARS as f32;
+            div().w(px(2.)).h(px(2. + 18. * level)).flex_none().rounded(px(1.)).bg(if played { ink } else { dim })
+        })),
+        None => div().flex().items_center().h_full().child(
+            div().w_full().h(px(4.)).rounded_full().bg(dim).child(div().h_full().rounded_full().bg(ink).w(relative(part))),
+        ),
     };
     div()
         .id(("media", id as usize))
-        .mb_1()
         .flex()
         .items_center()
         .gap_3()
-        .px_3()
-        .py_2()
-        .rounded(px(12.))
-        .bg(tint)
+        .py_1()
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, click)
-        .child(div().size(px(40.)).flex_none().flex().items_center().justify_center().rounded_full().bg(tint).child(icon))
+        .child(div().size(px(44.)).flex_none().flex().items_center().justify_center().rounded_full().bg(ink).child(icon))
         .child(
             div()
                 .flex()
                 .flex_col()
-                .gap_1()
-                .w(px(220.))
-                .child(div().truncate().child(title))
+                .gap(px(2.))
+                .w(px(240.))
+                .children(title.map(|t| div().truncate().font_weight(FontWeight::SEMIBOLD).child(t)))
+                .child(div().relative().w_full().h(px(22.)).child(line).children(state.map(|_| seek_strip(seek))))
                 .child(
                     div()
-                        .relative()
-                        .w_full()
-                        .h(px(12.))
-                        .child(
-                            div()
-                                .absolute()
-                                .top(px(4.))
-                                .left_0()
-                                .w_full()
-                                .h(px(4.))
-                                .rounded_full()
-                                .bg(hsla(0., 0., 0.5, 0.35))
-                                .child(div().h_full().rounded_full().bg(hsla(0., 0., 0.6, 1.0)).w(relative(part))),
-                        )
-                        .children(state.map(|_| seek_strip(seek))),
-                )
-                .child(div().text_xs().opacity(0.7).child(note)),
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_xs()
+                        .child(div().opacity(0.7).child(note))
+                        .children(unplayed.then(|| div().size(px(8.)).rounded_full().bg(ink))),
+                ),
         )
         // Только у того, что сейчас играет или на паузе.
         .children(speed.filter(|_| state.is_some()).map(|(tenths, press)| {
@@ -280,7 +339,7 @@ pub fn card(
                 .flex()
                 .justify_center()
                 .rounded_full()
-                .bg(tint)
+                .bg(hsla(0., 0., 0.5, 0.2))
                 .text_xs()
                 .child(speed_label(tenths))
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -309,7 +368,7 @@ fn seek_strip(seek: impl Fn(f32, &mut Window, &mut App) + 'static) -> Div {
 #[cfg(test)]
 mod tests {
     // Не `*`: вместе с ним пришёл бы макрос `test` из gpui.
-    use super::{Duration, MediaKind, Msg, Source, demo_tone, next_speed, next_voice, open, progress};
+    use super::{BARS, Duration, MediaKind, Msg, Source, bars, demo_tone, next_speed, next_voice, open, progress};
 
     /// Голосовые и музыка из кэша зашифрованы: играются без открытой копии.
     #[test]
@@ -340,6 +399,15 @@ mod tests {
         assert_eq!(next_voice(&list, 1), Some(3));
         assert_eq!(next_voice(&list, 3), Some(4));
         assert_eq!(next_voice(&list, 4), None);
+    }
+
+    #[test]
+    fn the_wave_is_read_as_telegram_packs_it() {
+        // Два отсчёта по 5 бит: 31 и 0.
+        let wave = bars(&[31, 0]);
+        assert_eq!(wave.len(), BARS);
+        assert_eq!((wave[0], wave[BARS - 1]), (1.0, 0.0));
+        assert!(bars(&[]).iter().all(|&v| v == 0.0));
     }
 
     #[test]

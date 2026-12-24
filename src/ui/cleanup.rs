@@ -135,6 +135,10 @@ impl Cielgram {
             What::Messages(ids) => ids.clone(),
             _ => self.msgs.get(&chat).into_iter().flatten().map(|m| m.id).collect(),
         };
+        // Удалил сам — прежние тексты этих сообщений тоже не храним.
+        for id in &own {
+            self.kept.remove(chat, *id);
+        }
         self.own_deleted.extend(own.into_iter().map(|id| (chat, id)));
         let cmd = match what {
             What::Messages(ids) => {

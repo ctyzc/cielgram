@@ -91,7 +91,7 @@ pub(super) fn tile(m: &Msg, (w, h): (f32, f32), st: &MediaState, weak: &WeakEnti
         note = Some(tr("загрузка…", "loading…").into());
     }
     if m.deleted {
-        note = Some(format!("🗑 {}", note.unwrap_or_default()));
+        note = Some(format!("{} {}", tr("удалено", "deleted"), note.unwrap_or_default()).trim_end().to_string());
     }
     let menu = weak.clone();
     let holder = div()
@@ -116,7 +116,7 @@ pub(super) fn tile(m: &Msg, (w, h): (f32, f32), st: &MediaState, weak: &WeakEnti
             let picture = img(crate::photo::source(p.clone(), w, h)).absolute().top_0().left_0().w(px(w)).h(px(h)).object_fit(ObjectFit::Cover);
             holder.child(round(picture, corners))
         }
-        None => holder.child(if video.is_some() { "🎬" } else { "🖼" }),
+        None => holder.child(super::mac::icon(if video.is_some() { gpui_kit::assets::IconName::Film } else { gpui_kit::assets::IconName::Image }, 24., crate::theme::SUB)),
     };
     // Запоминаем, где плитка оказалась на экране: просмотр открывает фото оттуда.
     let places = st.places.clone();

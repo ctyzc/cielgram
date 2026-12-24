@@ -399,13 +399,7 @@ pub(super) fn segment(id: &'static str, text: &str, on: bool) -> Stateful<Div> {
 
 /// Значок программы на экранах входа.
 pub(super) fn logo() -> Div {
-    div()
-        .size(px(88.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .bg(linear_gradient(180., linear_color_stop(c(0x72d5fd), 0.), linear_color_stop(c(0x2a9ef1), 1.)))
-        .child(icon(IconName::Send, 40., 0xffffff))
+    static PICTURE: std::sync::LazyLock<std::sync::Arc<Image>> =
+        std::sync::LazyLock::new(|| std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../../assets/icon.png").to_vec())));
+    div().size(px(88.)).flex_none().child(img(PICTURE.clone()).size_full())
 }

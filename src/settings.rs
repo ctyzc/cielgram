@@ -10,6 +10,8 @@ static FLASH: AtomicBool = AtomicBool::new(true);
 static CLOSE_TO_TRAY: AtomicBool = AtomicBool::new(false);
 static GHOST: AtomicBool = AtomicBool::new(false);
 static KEEP_DELETED: AtomicBool = AtomicBool::new(false);
+static KEEP_EDITS: AtomicBool = AtomicBool::new(false);
+static FADE_DELETED: AtomicBool = AtomicBool::new(false);
 static PROXY: Mutex<String> = Mutex::new(String::new());
 static CHECK_UPDATES: AtomicBool = AtomicBool::new(true);
 static STREAMER: AtomicBool = AtomicBool::new(false);
@@ -18,6 +20,7 @@ static ENGLISH: AtomicBool = AtomicBool::new(false);
 static FONT: AtomicU8 = AtomicU8::new(16);
 static ACCENT: AtomicU8 = AtomicU8::new(0);
 static STORIES: AtomicBool = AtomicBool::new(true);
+static ARCHIVE_COLLAPSED: AtomicBool = AtomicBool::new(false);
 /// Скорость голосовых в десятых долях.
 static VOICE_SPEED: AtomicU8 = AtomicU8::new(10);
 /// Микрофон и динамики для звонков; пусто — какие по умолчанию.
@@ -36,6 +39,11 @@ struct Stored {
     ghost: bool,
     #[serde(default)]
     keep_deleted: bool,
+    /// Раньше одна настройка отвечала и за удалённые, и за правки: без этого поля берётся она.
+    #[serde(default)]
+    keep_edits: Option<bool>,
+    #[serde(default)]
+    fade_deleted: bool,
     #[serde(default)]
     proxy: String,
     #[serde(default = "yes")]
@@ -58,6 +66,8 @@ struct Stored {
     call_speaker: String,
     #[serde(default)]
     voice_speed: u8,
+    #[serde(default)]
+    archive_collapsed: bool,
 }
 
 fn normal_font() -> u8 {
@@ -76,6 +86,8 @@ pub fn load(dir: &Path) {
         CLOSE_TO_TRAY.store(s.close_to_tray, Ordering::Relaxed);
         GHOST.store(s.ghost, Ordering::Relaxed);
         KEEP_DELETED.store(s.keep_deleted, Ordering::Relaxed);
+        KEEP_EDITS.store(s.keep_edits.unwrap_or(s.keep_deleted), Ordering::Relaxed);
+        FADE_DELETED.store(s.fade_deleted, Ordering::Relaxed);
         set_proxy(s.proxy);
         CHECK_UPDATES.store(s.check_updates, Ordering::Relaxed);
         STREAMER.store(s.streamer, Ordering::Relaxed);
@@ -87,13 +99,14 @@ pub fn load(dir: &Path) {
         set_call_mic(s.call_mic);
         set_call_speaker(s.call_speaker);
         set_voice_speed(s.voice_speed);
+        set_archive_collapsed(s.archive_collapsed);
     }
     let _ = FILE.set(file);
 }
 
 pub fn save() {
     let Some(file) = FILE.get() else { return };
-    let s = Stored { notify: notify(), flash: flash(), close_to_tray: close_to_tray(), ghost: ghost(), keep_deleted: keep_deleted(), proxy: proxy(), check_updates: check_updates(), streamer: streamer(), language: language().into(), english: english(), font_size: FONT.load(Ordering::Relaxed), accent: accent(), stories: stories(), call_mic: call_mic(), call_speaker: call_speaker(), voice_speed: voice_speed() };
+    let s = Stored { notify: notify(), flash: flash(), close_to_tray: close_to_tray(), ghost: ghost(), keep_deleted: keep_deleted(), keep_edits: Some(keep_edits()), fade_deleted: fade_deleted(), proxy: proxy(), check_updates: check_updates(), streamer: streamer(), language: language().into(), english: english(), font_size: FONT.load(Ordering::Relaxed), accent: accent(), stories: stories(), call_mic: call_mic(), call_speaker: call_speaker(), voice_speed: voice_speed(), archive_collapsed: archive_collapsed() };
     if let Ok(bytes) = serde_json::to_vec_pretty(&s) {
         if let Some(parent) = file.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -187,6 +200,14 @@ pub fn set_accent(v: u8) {
     ACCENT.store(v, Ordering::Relaxed);
 }
 
+/// Строка архива в списке свёрнута в узкую.
+pub fn archive_collapsed() -> bool {
+    ARCHIVE_COLLAPSED.load(Ordering::Relaxed)
+}
+pub fn set_archive_collapsed(v: bool) {
+    ARCHIVE_COLLAPSED.store(v, Ordering::Relaxed);
+}
+
 pub fn voice_speed() -> u8 {
     VOICE_SPEED.load(Ordering::Relaxed)
 }
@@ -210,6 +231,20 @@ pub fn keep_deleted() -> bool {
 }
 pub fn set_keep_deleted(v: bool) {
     KEEP_DELETED.store(v, Ordering::Relaxed);
+}
+/// Помнить прежние тексты изменённых сообщений.
+pub fn keep_edits() -> bool {
+    KEEP_EDITS.load(Ordering::Relaxed)
+}
+pub fn set_keep_edits(v: bool) {
+    KEEP_EDITS.store(v, Ordering::Relaxed);
+}
+/// Показывать удалённые сообщения полупрозрачными.
+pub fn fade_deleted() -> bool {
+    FADE_DELETED.load(Ordering::Relaxed)
+}
+pub fn set_fade_deleted(v: bool) {
+    FADE_DELETED.store(v, Ordering::Relaxed);
 }
 pub fn check_updates() -> bool {
     CHECK_UPDATES.load(Ordering::Relaxed)

@@ -187,7 +187,7 @@ impl Cielgram {
                     }))
                     .map(|d| match picture {
                         Some(picture) => d.child(picture),
-                        None => d.child(if video.is_some() { "🎬" } else { "🖼" }),
+                        None => d.child(mac::icon(if video.is_some() { IconName::Film } else { IconName::Image }, 24., theme::SUB)),
                     })
                     // Отсюда просмотр фото разворачивает снимок.
                     .child(canvas(move |bounds, _, _| {
@@ -252,7 +252,10 @@ impl Cielgram {
                         weak.update(cx, |this, cx| this.shared_click(chat, id, window, cx)).ok();
                     }
                 };
-                let card = audio::card(id, title, note, playback, click, move |part, _, cx| {
+                let voice = matches!(tab, Tab::Voice);
+                let colors = audio::Colors { ink: theme::FG, paper: theme::PANEL };
+                let what = audio::Card { id, title: Some(title), note, wave: voice.then(|| info.waveform.clone()), unplayed: false, colors };
+                let card = audio::card(what, playback, click, move |part, _, cx| {
                     weak.update(cx, |this, cx| {
                         this.audio.seek(key, part);
                         this.sync_audio(cx);

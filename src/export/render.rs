@@ -119,6 +119,7 @@ fn kind_text(kind: MediaKind) -> &'static str {
         MediaKind::Audio => tr("Аудио", "Audio"),
         MediaKind::Sticker => tr("Стикер", "Sticker"),
         MediaKind::File => tr("Файл", "File"),
+        MediaKind::Call => tr("Звонок", "Call"),
         MediaKind::Other => tr("Вложение", "Attachment"),
     }
 }

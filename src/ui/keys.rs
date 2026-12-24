@@ -8,6 +8,7 @@ pub(super) enum Shortcut {
     NextChat,
     PrevChat,
     Saved,
+    Archive,
     /// 0 — «Все чаты».
     Folder(usize),
     EditLast,
@@ -25,8 +26,9 @@ pub(super) fn shortcut(key: &str, ctrl: bool, alt: bool, shift: bool) -> Option<
         ("up", false, false, false) => EditLast,
         ("up", true, false, false) => ReplyUp,
         ("down", true, false, false) => ReplyDown,
+        ("9", true, false, false) => Archive,
         (digit, true, false, false) => match digit.parse::<usize>() {
-            Ok(n @ 1..=9) => Folder(n - 1),
+            Ok(n @ 1..=8) => Folder(n - 1),
             _ => return None,
         },
         _ => return None,
@@ -71,6 +73,11 @@ impl Cielgram {
                 self.contacts_open = false;
             }
             Shortcut::Folder(_) => return,
+            Shortcut::Archive if self.chats.iter().any(|ch| ch.archived) => {
+                self.contacts_open = false;
+                self.open_archive(true, cx);
+            }
+            Shortcut::Archive => return,
             Shortcut::NextChat | Shortcut::PrevChat => {
                 let q = self.search.read(cx).value().to_lowercase();
                 // Пока открыты комментарии, в списке стоим на их канале, а не на группе обсуждения.

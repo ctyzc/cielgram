@@ -21,7 +21,7 @@ fn counts(chat: i64) -> [i32; 5] {
 fn msg(chat: i64, tab: Tab, n: i32) -> Msg {
     // Больший номер — более новое сообщение.
     let id = BASE + tab.index() as i32 * 1000 + counts(chat)[tab.index()] - n;
-    let mk = |kind, label: &str, size, duration, w, h| Some(MediaInfo { kind, label: label.into(), size, w, h, duration, animated: false, poll: None });
+    let mk = |kind, label: &str, size, duration, w, h| Some(MediaInfo { kind, label: label.into(), size, w, h, duration, animated: false, poll: None, waveform: Vec::new(), unplayed: false });
     let media = match tab {
         Tab::Media if n % 7 == 2 => mk(MediaKind::Video, "", 48_000, 4, 320, 240),
         Tab::Media => mk(MediaKind::Photo, "", 240_000, 0, 1280, 960),
@@ -58,7 +58,7 @@ fn msg(chat: i64, tab: Tab, n: i32) -> Msg {
         media,
         forwarded: None,
         deleted: false,
-        history: Vec::new(),
+        history: Vec::new(), history_at: Vec::new(),
         link,
         group: None,
         topic: 0,

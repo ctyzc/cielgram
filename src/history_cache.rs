@@ -106,6 +106,7 @@ fn tail(msgs: &[Msg]) -> Vec<Msg> {
     out.reverse();
     for m in &mut out {
         m.history.clear();
+        m.history_at.clear();
     }
     out
 }
@@ -177,7 +178,8 @@ pub fn missed(before: &[Msg], fresh: &[Msg], skip: &HashSet<i32>) -> Vec<Msg> {
             Some(new) if new.text != old.text => {
                 let mut m = (*new).clone();
                 m.history = old.history.clone();
-                m.history.push(old.text.clone());
+                m.history_at = old.history_at.clone();
+                m.remember_text(old.text.clone(), crate::days::now());
                 out.push(m);
             }
             None if !old.outgoing && !skip.contains(&old.id) => out.push(Msg { deleted: true, ..old.clone() }),
@@ -208,7 +210,7 @@ mod tests {
             media: None,
             forwarded: None,
             deleted: false,
-            history: Vec::new(),
+            history: Vec::new(), history_at: Vec::new(),
             link: None,
             group: None,
             topic: 0,
