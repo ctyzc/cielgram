@@ -299,6 +299,8 @@ pub enum Cmd {
     CancelDownload { chat: i64, id: i32 },
     Forward { from: i64, to: i64, id: i32 },
     Info { chat: i64 },
+    /// Спросить последнее сообщение чата для списка.
+    Preview { chat: i64 },
     /// Скачать вложение сообщения и открыть его.
     Download { chat: i64, id: i32 },
     /// Несколько файлов уходят альбомами; подпись и ответ достаются первому.
@@ -431,6 +433,8 @@ pub enum Event {
     Mentions { chat: i64, list: Vec<Mention> },
     /// Переписка стёрта.
     Cleared { chat: i64 },
+    /// Последнее сообщение чата, каким его видит сервер после удаления.
+    Preview { chat: i64, top: i32, text: String, date: i64 },
     /// Чат удалён или покинут.
     ChatGone { chat: i64 },
     Manage { chat: i64, reply: crate::manage::Reply },
@@ -562,6 +566,34 @@ pub fn bump_chat(chats: &mut Vec<Chat>, chat: i64, id: i32, text: &str, date: i6
     true
 }
 
+/// Изменили последнее сообщение чата: в списке виден новый текст.
+pub fn edit_preview(chats: &mut [Chat], chat: i64, id: i32, text: &str) {
+    if let Some(c) = chats.iter_mut().find(|c| c.id == chat && c.top == id) {
+        c.last_text = text.to_string();
+    }
+}
+
+/// Чаты, у которых удалили последнее сообщение. Без номера чата удаление относится
+/// к обычным чатам, не к каналам.
+pub fn lost_previews(chats: &[Chat], chat: Option<i64>, ids: &[i32]) -> Vec<i64> {
+    chats
+        .iter()
+        .filter(|c| chat.map_or(c.id > -1_000_000_000_000, |x| c.id == x) && ids.contains(&c.top))
+        .map(|c| c.id)
+        .collect()
+}
+
+/// Новое последнее сообщение после удаления (`top` 0 — переписка пуста). Место в списке
+/// не меняется: его поправит следующее перечитывание.
+pub fn set_preview(chats: &mut [Chat], chat: i64, top: i32, text: &str, date: i64) {
+    let Some(c) = chats.iter_mut().find(|c| c.id == chat) else { return };
+    c.top = top;
+    c.last_text = text.to_string();
+    if top != 0 {
+        c.last_date = date;
+    }
+}
+
 /// Какие строки ленты заменить, чтобы из списка номеров `old` получился `new`.
 pub fn splices(old: &[i32], new: &[i32]) -> Vec<(std::ops::Range<usize>, usize)> {
     let (mut i, mut j) = (0, 0);
@@ -645,6 +677,22 @@ impl Drafts {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_chat_list_follows_edits_and_deletions_of_the_last_message() {
+        let chat = |id, top| super::Chat { id, name: String::new(), last_text: "было".into(), last_date: 50, unread: 0, kind: super::ChatKind::Contact, read_outbox: 0, username: String::new(), pinned: false, muted: false, archived: false, unread_mark: false, forum: false, top };
+        let mut chats = vec![chat(1, 10), chat(-1_000_000_000_005, 10), chat(2, 11)];
+        super::edit_preview(&mut chats, 1, 9, "не то");
+        super::edit_preview(&mut chats, 2, 11, "стало");
+        assert_eq!((chats[0].last_text.as_str(), chats[2].last_text.as_str()), ("было", "стало"));
+        assert_eq!(super::lost_previews(&chats, None, &[10]), [1]);
+        assert_eq!(super::lost_previews(&chats, Some(-1_000_000_000_005), &[10]), [-1_000_000_000_005]);
+        assert!(super::lost_previews(&chats, Some(2), &[10]).is_empty());
+        super::set_preview(&mut chats, 1, 9, "раньше", 40);
+        assert_eq!((chats[0].top, chats[0].last_text.as_str(), chats[0].last_date), (9, "раньше", 40));
+        super::set_preview(&mut chats, 1, 0, "", 0);
+        assert_eq!((chats[0].last_text.as_str(), chats[0].last_date), ("", 40));
+    }
+
     use super::*;
 
     #[test]

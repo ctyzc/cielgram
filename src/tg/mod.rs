@@ -1267,6 +1267,12 @@ async fn send_dialogs(
     Ok(())
 }
 
+/// Строка сообщения для списка чатов.
+pub fn preview_text(m: &Msg) -> String {
+    let line = m.line();
+    if line.is_empty() { tr("Вложение", "Attachment").to_string() } else { line }
+}
+
 fn is_muted(s: &grammers_client::tl::enums::PeerNotifySettings) -> bool {
     let grammers_client::tl::enums::PeerNotifySettings::Settings(s) = s;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
@@ -1712,6 +1718,13 @@ async fn handle_cmd(
             }
             msgs.reverse();
             let _ = tx.send(Event::Around { chat, msgs, target: id }).await;
+        }
+        Cmd::Preview { chat } => {
+            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
+            let last = client.iter_messages(peer).limit(1).next().await?.map(|m| to_msg(&m));
+            let (top, date) = last.as_ref().map_or((0, 0), |m| (m.id, m.date));
+            let text = last.map(|m| preview_text(&m)).unwrap_or_default();
+            let _ = tx.send(Event::Preview { chat, top, text, date }).await;
         }
         Cmd::Info { chat } => {
             use grammers_client::tl;

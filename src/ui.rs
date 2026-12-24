@@ -1018,6 +1018,13 @@ impl Cielgram {
                     self.folder = 0;
                 }
             }
+            Event::Preview { chat, top, text, date } => {
+                // Пока спрашивали, могло прийти новое сообщение: его не затираем.
+                let newer = self.msgs.get(&chat).is_some_and(|l| l.iter().any(|m| m.id > top && !m.deleted && self.live.contains(&(chat, m.id))));
+                if !newer {
+                    crate::model::set_preview(&mut self.chats, chat, top, &text, date);
+                }
+            }
             Event::ReadInbox { chat, unread } => {
                 if let Some(ch) = self.chats.iter_mut().find(|c| c.id == chat) {
                     ch.unread = unread;
@@ -1030,10 +1037,9 @@ impl Cielgram {
                 let listed = crate::model::already_listed(&self.chats, chat, m.id);
                 // Один и тот же ответ может прийти дважды: счётчик растёт только на новом.
                 if !self.msgs.get(&chat).is_some_and(|l| l.iter().any(|x| x.id == m.id)) {
-                    let line = m.line();
-                    let text = if line.is_empty() { tr("Вложение", "Attachment") } else { line.as_str() };
+                    let text = crate::tg::preview_text(&m);
                     let seen = self.selected == Some(chat) && window_focused() && self.topic_shows(&m);
-                    crate::model::bump_chat(&mut self.chats, chat, m.id, text, m.date, m.outgoing, seen);
+                    crate::model::bump_chat(&mut self.chats, chat, m.id, &text, m.date, m.outgoing, seen);
                 }
                 let muted = self.chats.iter().any(|c| c.id == chat && c.muted);
                 // Скрытое фильтром не должно напоминать о себе.
@@ -1095,6 +1101,7 @@ impl Cielgram {
             }
             Event::Edited(m) => {
                 let chat = m.chat_id;
+                crate::model::edit_preview(&mut self.chats, chat, m.id, &crate::tg::preview_text(&m));
                 if let Some(slot) =
                     self.msgs.get_mut(&chat).and_then(|l| l.iter_mut().find(|x| x.id == m.id))
                 {
@@ -1154,6 +1161,15 @@ impl Cielgram {
                             true
                         });
                     }
+                }
+                // Список чатов: сразу берём предыдущее из открытой переписки, а верное спрашиваем у сервера.
+                for c in crate::model::lost_previews(&self.chats, chat, &ids) {
+                    let complete = self.synced.contains(&c) && !self.detached.contains(&c) && !self.is_forum(c);
+                    let last = self.msgs.get(&c).filter(|_| complete).and_then(|l| l.iter().rev().find(|m| !m.deleted));
+                    if let Some((top, text, date)) = last.map(|m| (m.id, crate::tg::preview_text(m), m.date)) {
+                        crate::model::set_preview(&mut self.chats, c, top, &text, date);
+                    }
+                    let _ = self.tg.cmds.send(Cmd::Preview { chat: c });
                 }
                 let touched: Vec<i64> = self.synced.iter().copied().filter(|c| chat.is_none_or(|x| x == *c)).collect();
                 for c in touched {
