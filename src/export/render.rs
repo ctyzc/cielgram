@@ -187,7 +187,11 @@ fn message_html(r: &Record, firsts: &[i32], page: usize, offset: i64, out: &mut 
         let title = if link.title.is_empty() { &link.url } else { &link.title };
         let _ = write!(out, "<blockquote><b>{}</b><br>{}</blockquote>\n", escape(title), escape(&link.description));
     }
-    let reactions: Vec<String> = m.reactions.iter().map(|x| format!("{} {}", escape(&x.emoji), x.count)).collect();
+    let reactions: Vec<String> = m.reactions.iter().map(|x| {
+        // Кастомную картинкой в выгрузку не положить.
+        let emoji = if crate::reactions::custom_id(&x.emoji).is_some() { "✨" } else { &x.emoji };
+        format!("{} {}", escape(emoji), x.count)
+    }).collect();
     if !reactions.is_empty() {
         let _ = write!(out, "<div class=meta>{}</div>\n", reactions.join("  "));
     }

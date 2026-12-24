@@ -28,9 +28,15 @@ fn ids(entities: &[tl::enums::MessageEntity]) -> Vec<i64> {
 }
 
 pub(super) fn want(previews: &Previews, client: &Client, tx: &Tx, m: &Message) {
-    let Some(entities) = m.fmt_entities() else { return };
+    let mut found = m.fmt_entities().map(|e| ids(e)).unwrap_or_default();
+    // Кастомные реакции под сообщением.
+    found.extend(super::reactions(m).iter().filter_map(|r| crate::reactions::custom_id(&r.emoji)));
+    want_ids(previews, client, tx, found);
+}
+
+pub(super) fn want_ids(previews: &Previews, client: &Client, tx: &Tx, found: Vec<i64>) {
     let mut missing = Vec::new();
-    for id in ids(entities) {
+    for id in found {
         let cached = ["webp", "tgs", "webm"]
             .into_iter()
             .map(|ext| previews.dir.join(format!("emoji_{id}.{ext}")))
