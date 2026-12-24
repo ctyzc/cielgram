@@ -116,6 +116,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             2 => {
                                 let nid = base_data(hwnd);
                                 Shell_NotifyIconW(NIM_DELETE, &nid);
+                                crate::vault::clear_opened();
                                 std::process::exit(0);
                             }
                             _ => {}

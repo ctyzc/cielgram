@@ -144,9 +144,13 @@ fn a_call_is_answered_heard_and_hung_up() {
     let two = b.wait("callee active", |v| v.stage == Stage::Active);
     assert!(!one.emojis.is_empty());
     assert_eq!(one.emojis, two.emojis, "both sides show the same key");
-    std::thread::sleep(Duration::from_millis(1500));
-    assert!(a.heard.loud.load(Ordering::Relaxed) > 10_000, "caller hears: {}", a.heard.loud.load(Ordering::Relaxed));
-    assert!(b.heard.loud.load(Ordering::Relaxed) > 10_000, "callee hears: {}", b.heard.loud.load(Ordering::Relaxed));
+    // Ждём сам звук, а не срок: под нагрузкой всего набора тестов он копится медленнее.
+    let started = std::time::Instant::now();
+    while a.heard.loud.load(Ordering::Relaxed) <= 10_000 || b.heard.loud.load(Ordering::Relaxed) <= 10_000 {
+        let (one, two) = (a.heard.loud.load(Ordering::Relaxed), b.heard.loud.load(Ordering::Relaxed));
+        assert!(started.elapsed() < Duration::from_secs(20), "caller hears {one}, callee hears {two}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 
     // Выключенный микрофон: другая сторона перестаёт слышать тон.
     a.ask(Request::Mute(true));

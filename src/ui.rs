@@ -3378,11 +3378,13 @@ fn save_pasted(item: &ClipboardItem) -> Option<PathBuf> {
     // Снимки экрана часто лежат в буфере как BMP, а Telegram такое фото не принимает.
     if image.format == ImageFormat::Bmp {
         let path = dir.join(format!("paste-{stamp}.png"));
-        image::load_from_memory_with_format(&image.bytes, image::ImageFormat::Bmp).ok()?.save(&path).ok()?;
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::load_from_memory_with_format(&image.bytes, image::ImageFormat::Bmp).ok()?.write_to(&mut png, image::ImageFormat::Png).ok()?;
+        crate::vault::write(&path, png.get_ref()).ok()?;
         return Some(path);
     }
     let path = dir.join(format!("paste-{stamp}.{}", image.format.extension()));
-    std::fs::write(&path, &image.bytes).ok()?;
+    crate::vault::write(&path, &image.bytes).ok()?;
     Some(path)
 }
 

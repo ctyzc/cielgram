@@ -1002,8 +1002,20 @@ struct Upload {
     video: Option<(grammers_client::media::Attribute, grammers_client::media::Uploaded)>,
 }
 
+/// Загружает файл пользователя как есть, а свой зашифрованный (голосовое, вставленную картинку) —
+/// расшифровывая в памяти: открытой копии на диске не появляется.
+async fn upload_path(client: &Client, path: &std::path::Path) -> std::io::Result<grammers_client::media::Uploaded> {
+    if !crate::vault::is_sealed(path) {
+        return client.upload_file(path).await;
+    }
+    let data = crate::vault::read(path)?;
+    let size = data.len();
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    client.upload_stream(&mut std::io::Cursor::new(data), size, name).await
+}
+
 async fn upload(client: &Client, path: PathBuf, kind: outgoing::Kind) -> anyhow::Result<Upload> {
-    let file = client.upload_file(&path).await?;
+    let file = upload_path(client, &path).await?;
     let mut video = None;
     if kind == outgoing::Kind::Video {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -1483,7 +1495,7 @@ async fn handle_cmd(
         }
         Cmd::SendVoice { chat, voice, reply_to } => {
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
-            let file = client.upload_file(&voice.path).await?;
+            let file = upload_path(client, &voice.path).await?;
             let info = grammers_client::media::Attribute::Voice {
                 duration: std::time::Duration::from_secs(voice.seconds.into()),
                 waveform: Some(voice.waveform),

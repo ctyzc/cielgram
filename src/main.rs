@@ -155,6 +155,8 @@ fn main() {
         .detach_and_log_err(cx);
     });
     tray::stop();
+    // Открытые копии для других программ не переживают выход.
+    vault::clear_opened();
     if RESTART.load(std::sync::atomic::Ordering::Relaxed) {
         if let Ok(exe) = std::env::current_exe() {
             let _ = std::process::Command::new(exe).spawn();

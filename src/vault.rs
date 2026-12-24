@@ -108,6 +108,11 @@ impl Write for Writer {
     }
 }
 
+/// Целиком зашифрованный файл: для того, что программа создаёт сама (голосовое, вставленная картинка).
+pub fn write(path: &Path, data: &[u8]) -> io::Result<()> {
+    Writer::create(path)?.write_all(data)
+}
+
 /// Читает и зашифрованный файл кэша, и обычный файл пользователя.
 pub struct Reader {
     file: File,

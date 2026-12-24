@@ -250,7 +250,7 @@ pub fn save(samples: Vec<f32>, rate: u32) -> anyhow::Result<Voice> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(&path, ogg_opus(&samples)?)?;
+    crate::vault::write(&path, &ogg_opus(&samples)?)?;
     Ok(Voice { path, seconds: seconds.round().max(1.0) as u32, waveform: waveform(&samples) })
 }
 
@@ -280,7 +280,9 @@ mod tests {
         let samples: Vec<f32> = (0..44_100 * 2).map(|i| (i as f32 * 0.0627).sin() * 0.2).collect();
         let voice = save(samples, 44_100).unwrap();
         assert_eq!(voice.seconds, 2);
-        let mut reader = opus_pure::OggOpusReader::new(std::io::BufReader::new(std::fs::File::open(&voice.path).unwrap())).unwrap();
+        // На диске запись зашифрована.
+        assert!(crate::vault::is_sealed(&voice.path));
+        let mut reader = opus_pure::OggOpusReader::new(std::io::BufReader::new(crate::vault::open(&voice.path).unwrap())).unwrap();
         let packets = reader.packets().map(Result::unwrap).count();
         let _ = std::fs::remove_file(&voice.path);
         assert!((100..=102).contains(&packets), "{packets}");
