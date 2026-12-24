@@ -209,12 +209,21 @@ pub struct Msg {
     /// Комментарии под постом канала; `None` — их тут нет.
     #[serde(default)]
     pub replies: Option<crate::comments::Replies>,
+    /// Номер автора: по нему находится его фото в группе. 0 — неизвестен.
+    #[serde(default)]
+    pub sender_id: i64,
+    /// Сколько раз посмотрели пост канала; 0 — не считают.
+    #[serde(default)]
+    pub views: i32,
+    /// Подпись автора поста в канале.
+    #[serde(default)]
+    pub signature: String,
 }
 
 impl Msg {
     /// Пустое сообщение: основа для демо и проверок.
     pub fn blank(id: i32) -> Msg {
-        Msg { id, chat_id: 1, outgoing: false, sender: String::new(), text: String::new(), date: 0, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, markup: None, thread: 0, replies: None }
+        Msg { id, chat_id: 1, outgoing: false, sender: String::new(), text: String::new(), date: 0, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, sender_id: 0, views: 0, signature: String::new(), markup: None, thread: 0, replies: None }
     }
 }
 
@@ -297,9 +306,13 @@ pub enum Cmd {
     Edit { chat: i64, id: i32, text: String },
     React { chat: i64, id: i32, emoji: String, remove: bool },
     MarkRead { chat: i64 },
+    /// Упоминания в чате увидены.
+    ReadMentions { chat: i64 },
     /// Свои `api_id` и `api_hash` с my.telegram.org.
     Keys { id: String, hash: String },
     Mute { chat: i64, on: bool },
+    /// Выключить звук на время.
+    MuteFor { chat: i64, seconds: i32 },
     /// Закрепить чат вверху списка или открепить.
     PinChat { chat: i64, on: bool },
     /// Открыть «Избранное».
@@ -429,6 +442,12 @@ pub enum Event {
     Joined { chat: i64 },
     /// Номер переписки с собой: позвонить туда нельзя.
     Myself(i64),
+    /// Группы и каналы, куда писать нельзя: весь список.
+    ReadOnly(Vec<i64>),
+    /// Чаты, где есть непрочитанные упоминания: весь список.
+    Mentioned(Vec<i64>),
+    /// В этом сообщении меня упомянули; приходит перед ним самим.
+    Mention { chat: i64, id: i32 },
     /// Порядок закреплённых чатов сверху вниз.
     PinOrder(Vec<i64>),
     Info { chat: i64, info: ChatInfo },
@@ -768,7 +787,7 @@ mod tests {
 
     #[test]
     fn kept_messages_come_back() {
-        let msg = |id: i32| Msg { id, chat_id: 1, outgoing: false, sender: String::new(), text: format!("{id}"), date: 0, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, markup: None, thread: 0, replies: None };
+        let msg = |id: i32| Msg { id, chat_id: 1, outgoing: false, sender: String::new(), text: format!("{id}"), date: 0, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, sender_id: 0, views: 0, signature: String::new(), markup: None, thread: 0, replies: None };
         let mut kept = std::collections::BTreeMap::new();
         kept.insert(2, Msg { deleted: true, ..msg(2) });
         kept.insert(3, Msg { history: vec!["было".into()], ..msg(3) });
@@ -867,7 +886,7 @@ mod tests {
             reply_to: Some(3), edited: true,
             spans: vec![Span { range: 0..4, kind: SpanKind::Link("https://x.y".into()) }],
             reactions: vec![Reaction { emoji: "👍".into(), count: 2, mine: true }],
-            service: None, read: true, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, markup: None, thread: 0, replies: None };
+            service: None, read: true, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, sender_id: 0, views: 0, signature: String::new(), markup: None, thread: 0, replies: None };
         let json = serde_json::to_string(&vec![m.clone()]).unwrap();
         let back: Vec<Msg> = serde_json::from_str(&json).unwrap();
         assert_eq!(back, vec![m]);

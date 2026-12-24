@@ -228,6 +228,12 @@ pub struct Cielgram {
     jump_after: Option<(i64, i32)>,
     /// Номер переписки с собой.
     myself: Option<i64>,
+    /// Где писать нельзя: вместо поля ввода кнопка звука.
+    readonly: std::collections::HashSet<i64>,
+    /// Где есть непрочитанные упоминания.
+    mentions: std::collections::HashSet<i64>,
+    /// Последнее сообщение с упоминанием: о нём сообщаем и в чате без звука.
+    pinged: Option<(i64, i32)>,
     avatars: HashMap<i64, PathBuf>,
     /// Открытое контекстное меню: сообщение и точка клика в окне.
     menu: Option<(i32, Point<Pixels>)>,
@@ -443,7 +449,12 @@ impl Cielgram {
         let rx = tg.events.clone();
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(ev) = rx.recv().await {
-                if this.update_in(cx, |this, window, cx| this.on_event(ev, window, cx)).is_err() {
+                let handled = this.update_in(cx, |this, window, cx| {
+                    this.on_event(ev, window, cx);
+                    // Окно в трее не рисуется, а счётчик на значке должен быть верным.
+                    crate::tray::badge(crate::badges::total(&this.chats, &this.mentions));
+                });
+                if handled.is_err() {
                     break;
                 }
             }
@@ -533,6 +544,9 @@ impl Cielgram {
             outside: Default::default(),
             jump_after: None,
             myself: None,
+            readonly: Default::default(),
+            mentions: Default::default(),
+            pinged: None,
             avatars: HashMap::new(),
             menu: None,
             folders: Vec::new(),
@@ -862,6 +876,19 @@ impl Cielgram {
                 }
             }
             Event::Myself(id) => self.myself = Some(id),
+            Event::Mentioned(list) => {
+                // В режиме призрака отметки не уходят, и сервер вернёт уже увиденное: так и должно быть.
+                self.mentions = list.into_iter().collect();
+            }
+            Event::Mention { chat, id } => {
+                self.pinged = Some((chat, id));
+                if self.selected == Some(chat) && window_focused() {
+                    self.see_mentions(chat, true);
+                } else {
+                    self.mentions.insert(chat);
+                }
+            }
+            Event::ReadOnly(list) => self.readonly = list.into_iter().collect(),
             Event::Joined { chat } => {
                 self.outside.remove(&chat);
             }
@@ -1111,7 +1138,7 @@ impl Cielgram {
                     let seen = self.selected == Some(chat) && window_focused() && self.topic_shows(&m) && !self.comments.on(chat);
                     crate::model::bump_chat(&mut self.chats, chat, m.id, &text, m.date, m.outgoing, seen);
                 }
-                let muted = self.chats.iter().any(|c| c.id == chat && c.muted);
+                let muted = self.chats.iter().any(|c| c.id == chat && c.muted) && self.pinged != Some((chat, m.id));
                 // Скрытое фильтром не должно напоминать о себе.
                 let filtered = !m.outgoing && self.filters.list.borrow().matches(chat, &m.text);
                 if !m.outgoing {
@@ -1305,6 +1332,13 @@ impl Cielgram {
     }
 
     /// Щелчок по уведомлению открывает его чат, если поверх переписки нет окна с несохранённым.
+    /// Упоминания увидены. `fresh` — пришло в открытый чат и в списке ещё не отмечено.
+    fn see_mentions(&mut self, chat: i64, fresh: bool) {
+        if (self.mentions.remove(&chat) || fresh) && !crate::settings::ghost() {
+            let _ = self.tg.cmds.send(Cmd::ReadMentions { chat });
+        }
+    }
+
     fn open_notified(&mut self, chat: i64, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_open {
             self.settings_open = false;
@@ -1492,6 +1526,7 @@ impl Cielgram {
     /// Открытый чат увидели: снимаем счётчик. В режиме призрака отметка на сервер не уйдёт.
     fn mark_seen(&mut self, cx: &mut Context<Self>) {
         let Some(chat) = self.selected else { return };
+        self.see_mentions(chat, false);
         if self.threaded(chat) {
             self.read_topic(chat);
             cx.notify();
@@ -1521,6 +1556,7 @@ impl Cielgram {
         let draft = self.drafts.get(id).to_string();
         self.compose.update(cx, |s, cx| s.set_value(draft, window, cx));
         self.selected = Some(id);
+        self.see_mentions(id, false);
         self.ready.remove(&id);
         let was_detached = self.detached.remove(&id);
         if !self.is_forum(id) && (was_detached || !self.loaded.contains(&id)) {
@@ -1604,7 +1640,7 @@ impl Cielgram {
     /// Ставит файлы в очередь: уйдут только после подтверждения.
     fn stage(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         // В списке тем отправлять некуда.
-        if self.selected.is_none_or(|chat| self.shows_topics(chat)) {
+        if self.selected.is_none_or(|chat| self.shows_topics(chat) || self.readonly.contains(&chat) || self.outside.contains(&chat)) {
             return;
         }
         for p in paths {
@@ -1869,9 +1905,14 @@ impl Cielgram {
         ];
         // В режиме призрака отметка о прочтении не уходит: не предлагаем действие, которое не сработает.
         let useless = crate::settings::ghost() && ch.unread > 0;
+        let mut rest = items.into_iter();
+        let sound = rest.next();
         let rows: Vec<_> = pin
             .into_iter()
-            .chain(items)
+            .chain(sound)
+            .chain((!ch.muted).then(|| (tr("Без звука на час", "Mute for an hour"), Cmd::MuteFor { chat, seconds: 3600 })))
+            .chain((!ch.muted).then(|| (tr("Без звука на день", "Mute for a day"), Cmd::MuteFor { chat, seconds: 86_400 })))
+            .chain(rest)
             .filter(|(_, cmd)| !(useless && matches!(cmd, Cmd::MarkUnread { .. })))
             .enumerate()
             .map(|(i, (label, cmd))| {
@@ -2610,6 +2651,9 @@ impl Cielgram {
                                     .text_color(c(theme::DIALOG_TEXT))
                                     .child(preview),
                             )
+                            .children(self.mentions.contains(&chat.id).then(|| {
+                                div().flex_none().min_w(px(20.)).flex().justify_center().rounded_full().bg(c(theme::FG)).text_color(c(theme::OUT_FG)).text_xs().child("@")
+                            }))
                             .children((chat.unread > 0 || chat.unread_mark).then(|| {
                                 div()
                                     .flex_none()
@@ -2806,6 +2850,7 @@ impl Cielgram {
             names.extend(self.folders.iter().map(|f| f.title.clone()));
             for (i, name) in names.into_iter().enumerate() {
                 let active = self.folder == i;
+                let badge = crate::badges::folder(&self.chats, i.checked_sub(1).and_then(|i| self.folders.get(i)), &self.mentions);
                 tabs = tabs.child(
                     div()
                         .id(("folder", i))
@@ -2822,7 +2867,9 @@ impl Cielgram {
                             this.folder = i;
                             cx.notify();
                         }))
-                        .child(name)
+                        .child(div().flex().items_center().gap_1().child(name).children(badge.map(|(n, quiet)| {
+                            div().px(px(5.)).rounded_full().bg(c(if quiet { theme::BADGE_MUTED } else { theme::FG })).text_color(c(theme::OUT_FG)).text_xs().child(n.to_string())
+                        })))
                         .child(div().relative().h(px(3.)).child(motion::Highlight { on: active, color: theme::FG })),
                 );
             }
@@ -2942,6 +2989,11 @@ impl Cielgram {
             let day = crate::days::starts_day(before, head, offset)
                 .then(|| crate::days::separator(head.date, crate::days::now(), offset, crate::settings::english()));
             let author = (in_group && crate::days::shows_author(before, head, offset)).then(|| head.sender.clone());
+            // Слева от чужих сообщений в группе — место под фото; само фото у последнего из подряд.
+            let face = (in_group && !m.outgoing && m.service.is_none()).then(|| {
+                let shown = !privacy::on() && crate::days::ends_run(&m, all.get(ix + 1), offset);
+                shown.then(|| (m.sender_id, m.sender.clone()))
+            });
             let spaced = move |el: AnyElement| match day {
                 Some(day) => div().w_full().flex().flex_col().child(day_line(day)).child(spaced(el)).into_any_element(),
                 None => spaced(el),
@@ -3003,6 +3055,7 @@ impl Cielgram {
                 None => under,
             };
             let author = author.filter(|_| !privacy::on());
+            let picture = face.as_ref().and_then(|f| f.as_ref()).and_then(|(id, _)| this.upgrade()?.read(cx).avatars.get(id).cloned());
             let row = bubble(&m, author, quote, picked.get() == Some(id), visual, extra, card, &weak, text, under, pop)
                 .id(("msg", id as usize))
                 .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
@@ -3021,6 +3074,13 @@ impl Cielgram {
                     w_open.update(cx, |this, cx| this.open_menu(id, pos, cx)).ok();
                 })
                 .into_any_element();
+            let row = match face {
+                Some(face) => {
+                    let face = face.map(|(id, name)| mac::avatar(id, &name, picture, 32.));
+                    div().w_full().flex().items_end().child(div().flex_none().w(px(44.)).pl(px(12.)).pb(px(2.)).children(face)).child(div().flex_1().min_w_0().child(row)).into_any_element()
+                }
+                None => row,
+            };
             let sel = selection.borrow();
             let row = if sel.active_in(chat_open) && m_selectable {
                 select::selectable(row, id, sel.has(id), &this)
@@ -3162,6 +3222,7 @@ impl Cielgram {
                     .child(match (&self.voice, self.start_bar(id, cx)) {
                         _ if self.selecting() => self.selection_bar(cx),
                         _ if self.outside.contains(&id) => self.join_bar(id, cx).unwrap_or_else(div),
+                        _ if self.readonly.contains(&id) => self.readonly_bar(id, cx),
                         (Some(rec), _) => self.recording_bar(rec, cx),
                         (None, Some(start)) => start,
                         (None, None) => self.compose_bar(cx),
@@ -3831,6 +3892,12 @@ fn bubble(
     } else {
         fmt_time(m.date)
     };
+    if m.views > 0 {
+        stamp = format!("👁 {}  {stamp}", crate::days::short_count(m.views));
+    }
+    if !m.signature.is_empty() && !privacy::on() {
+        stamp = format!("{}  {stamp}", m.signature);
+    }
     if m.deleted {
         stamp = tf!("🗑 удалено  {stamp}", "🗑 deleted  {stamp}");
     }
@@ -3894,7 +3961,8 @@ fn bubble(
         div().text_sm().text_color(c(date)).child(label)
     });
     let author = author.map(|name| {
-        let color = mac::colors(crate::days::name_seed(&name)).0;
+        let seed = if m.sender_id != 0 { m.sender_id } else { crate::days::name_seed(&name) };
+        let color = mac::colors(seed).0;
         div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(c(color)).truncate().child(name)
     });
     let history: Vec<Div> = m.history.iter().map(|old| div().text_sm().text_color(c(date)).line_through().child(old.clone())).collect();

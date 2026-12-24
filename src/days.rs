@@ -78,6 +78,27 @@ pub fn shows_author(before: Option<&Msg>, m: &Msg, offset: i64) -> bool {
     before.is_none_or(|p| p.outgoing || p.service.is_some() || p.sender != m.sender || starts_day(Some(p), m, offset))
 }
 
+/// Последнее из идущих подряд сообщений автора: у него стоит фото.
+pub fn ends_run(m: &Msg, after: Option<&Msg>, offset: i64) -> bool {
+    after.is_none_or(|next| next.outgoing || next.service.is_some() || shows_author(Some(m), next, offset))
+}
+
+/// «950», «1,2K», «15K», «3,4M» — просмотры поста.
+pub fn short_count(n: i32) -> String {
+    let n = n.max(0);
+    let (value, unit) = match n {
+        0..1000 => return n.to_string(),
+        1000..1_000_000 => (f64::from(n) / 1000., "K"),
+        _ => (f64::from(n) / 1_000_000., "M"),
+    };
+    // Десятые отбрасываем, а не округляем: «999,9K» не станет «1000K».
+    if value < 10. && (value * 10.).floor() % 10. != 0. {
+        format!("{:.1}{unit}", (value * 10.).floor() / 10.).replace('.', ",")
+    } else {
+        format!("{}{unit}", value.floor())
+    }
+}
+
 /// Число для цвета имени: у одного человека он всегда один.
 pub fn name_seed(name: &str) -> i64 {
     name.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b))).into()
@@ -132,5 +153,11 @@ mod tests {
         assert!(!shows_author(None, &mine, 0));
         assert!(shows_author(Some(&mine), &a, 0));
         assert!(!shows_author(None, &msg("", T), 0));
+        assert!(!super::ends_run(&a, Some(&msg("Анна", T + 60)), 0));
+        assert!(super::ends_run(&a, Some(&msg("Саша", T + 60)), 0));
+        assert!(super::ends_run(&a, Some(&mine), 0));
+        assert!(super::ends_run(&a, None, 0));
+        let counts = [950, 1000, 1250, 15_900, 999_999, 3_400_000].map(super::short_count);
+        assert_eq!(counts, ["950", "1K", "1,2K", "15K", "999K", "3,4M"]);
     }
 }

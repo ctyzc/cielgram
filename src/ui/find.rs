@@ -49,6 +49,9 @@ impl Cielgram {
         if self.chats.iter().any(|c| c.id == id) {
             return;
         }
+        if found.readonly {
+            self.readonly.insert(id);
+        }
         if found.outside {
             self.outside.insert(id);
         }
@@ -90,6 +93,20 @@ impl Cielgram {
             }
         }
         true
+    }
+
+    /// Вместо поля ввода там, где писать нельзя.
+    pub(super) fn readonly_bar(&self, chat: i64, cx: &mut Context<Self>) -> Div {
+        // У группы обсуждения, где меня может и не быть, звук тут не настраивается.
+        if self.comments.on(chat) {
+            return div().flex_none().px_3().pt_2().pb_3().flex().justify_center().text_sm().text_color(c(theme::SUB)).child(tr("Писать в это обсуждение нельзя", "You cannot write in this discussion"));
+        }
+        let muted = self.chats.iter().any(|c| c.id == chat && c.muted);
+        let label = if muted { tr("Включить звук", "Unmute") } else { tr("Выключить звук", "Mute") };
+        div().flex_none().px_3().pt_1().pb_2().flex().justify_center().child(self.pill("readonly-mute", label, cx, move |this, _, cx| {
+            let _ = this.tg.cmds.send(Cmd::Mute { chat, on: !muted });
+            cx.notify();
+        }))
     }
 
     /// Вместо поля ввода там, где меня нет.

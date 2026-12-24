@@ -136,6 +136,7 @@ async fn open(client: &Client, tx: &Tx, refs: &Refs, channel: i64, post: i32) ->
         .ok_or_else(closed)?;
     let found = find::discussion(refs, &peer, &answer.chats).ok_or_else(closed)?;
     let chat = found.chat.id;
+    let readonly = found.readonly;
     anyhow::ensure!(chat != channel, closed());
     let join_to_send = answer.chats.iter().any(|c| {
         matches!(c, tl::enums::Chat::Channel(c) if c.join_to_send && c.left && grammers_session::types::PeerId::channel_unchecked(c.id).bot_api_dialog_id_unchecked() == chat)
@@ -146,7 +147,7 @@ async fn open(client: &Client, tx: &Tx, refs: &Refs, channel: i64, post: i32) ->
     let root = *roots.first().ok_or_else(closed)?;
     let mut msgs = load(client, tx, group, chat, &roots).await?;
     msgs.extend(replies(client, tx, group, chat, root, 0).await?);
-    Ok(Opened { channel, post, group: found.chat, roots, msgs, read_outbox: answer.read_outbox_max_id.unwrap_or(0), must_join: join_to_send })
+    Ok(Opened { channel, post, group: found.chat, roots, msgs, read_outbox: answer.read_outbox_max_id.unwrap_or(0), must_join: join_to_send, readonly })
 }
 
 /// Демо: канал с постами и его обсуждение (`CIEL_DEMO_COMMENTS=1`).
@@ -201,7 +202,7 @@ pub(super) mod demo {
                 let mut msgs = vec![Msg { forwarded: Some("Новости с обсуждением".into()), ..msg(GROUP, root, "Новости с обсуждением", text) }];
                 msgs.extend(page(*post, 0));
                 let group = Chat { name: "Обсуждение новостей".into(), kind: ChatKind::Group, ..crate::tg::live::saved_chat(GROUP) };
-                Event::Comments(Reply::Opened(Box::new(Opened { channel: *channel, post: *post, group, roots: vec![root], msgs, read_outbox: 0, must_join: false })))
+                Event::Comments(Reply::Opened(Box::new(Opened { channel: *channel, post: *post, group, roots: vec![root], msgs, read_outbox: 0, must_join: false, readonly: false })))
             }
             Cmd::Comments(Request::Older { chat, root, before_id }) => Event::Comments(Reply::Older { chat: *chat, root: *root, msgs: page(root / 1000, *before_id) }),
             Cmd::Send { chat: GROUP, text, reply_to } => {

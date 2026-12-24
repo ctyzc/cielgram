@@ -54,6 +54,8 @@ pub struct Opened {
     pub read_outbox: i32,
     /// Писать можно только после вступления в группу.
     pub must_join: bool,
+    /// Писать в группу мне нельзя.
+    pub readonly: bool,
 }
 
 /// Открытое обсуждение.

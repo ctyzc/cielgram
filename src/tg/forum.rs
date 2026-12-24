@@ -200,7 +200,7 @@ pub(super) async fn demo(cmd: &Cmd, tx: &Tx, sent: &mut i32) -> bool {
         link: None,
         group: None,
         topic,
-        markup: None,
+        sender_id: 0, views: 0, signature: String::new(), markup: None,
         thread: 0,
         replies: None,
     };

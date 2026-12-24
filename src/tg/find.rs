@@ -23,6 +23,7 @@ fn describe(peer: &tl::enums::Peer, users: &[tl::enums::User], chats: &[tl::enum
     let pid = peer_id(peer);
     let id = pid.bot_api_dialog_id_unchecked();
     let mut chat = super::live::saved_chat(id);
+    let mut readonly = false;
     let (hash, outside) = match peer {
         tl::enums::Peer::User(x) => {
             let u = users.iter().find_map(|u| match u {
@@ -36,7 +37,14 @@ fn describe(peer: &tl::enums::Peer, users: &[tl::enums::User], chats: &[tl::enum
             chat.username = u.username.clone().unwrap_or_default();
             (u.access_hash.unwrap_or(0), false)
         }
-        _ => chats.iter().find_map(|c| match c {
+        _ => chats.iter().inspect(|c| {
+            let same = match c {
+                tl::enums::Chat::Channel(c) => pid == PeerId::channel_unchecked(c.id),
+                tl::enums::Chat::Chat(c) => pid == PeerId::chat_unchecked(c.id),
+                _ => false,
+            };
+            readonly |= same && !super::rights::can_write(c);
+        }).find_map(|c| match c {
             tl::enums::Chat::Channel(c) if pid == PeerId::channel_unchecked(c.id) => {
                 chat.name = c.title.clone();
                 chat.kind = if c.broadcast { ChatKind::Channel } else { ChatKind::Group };
@@ -52,7 +60,7 @@ fn describe(peer: &tl::enums::Peer, users: &[tl::enums::User], chats: &[tl::enum
             _ => None,
         })?,
     };
-    Some((Found { chat, outside }, PeerRef { id: pid, auth: PeerAuth::from_hash(hash) }))
+    Some((Found { chat, outside, readonly }, PeerRef { id: pid, auth: PeerAuth::from_hash(hash) }))
 }
 
 fn remember(refs: &Refs, (found, peer): (Found, PeerRef)) -> Found {
@@ -132,8 +140,8 @@ pub(super) async fn run(client: Client, tx: Tx, refs: Refs, cmd: Cmd) -> bool {
 pub(super) fn demo(query: &str) -> Vec<Found> {
     let chat = |id, name: &str, kind, username: &str| Chat { id, name: name.into(), username: username.into(), kind, ..super::live::saved_chat(id) };
     let all = [
-        Found { chat: chat(-1_000_000_000_200, "Канал о ciel", ChatKind::Channel, "ciel_news"), outside: true },
-        Found { chat: chat(201, "Ciel Иванов", ChatKind::NonContact, "ciel_ivanov"), outside: false },
+        Found { chat: chat(-1_000_000_000_200, "Канал о ciel", ChatKind::Channel, "ciel_news"), outside: true, readonly: true },
+        Found { chat: chat(201, "Ciel Иванов", ChatKind::NonContact, "ciel_ivanov"), outside: false, readonly: false },
     ];
     all.into_iter().filter(|f| f.chat.username.contains(query) || f.chat.name.to_lowercase().contains(query)).collect()
 }

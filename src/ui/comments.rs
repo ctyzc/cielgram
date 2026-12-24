@@ -102,7 +102,7 @@ impl Cielgram {
     }
 
     fn comments_opened(&mut self, opened: Opened, window: &mut Window, cx: &mut Context<Self>) {
-        let Opened { channel, post, group, roots, msgs, read_outbox, must_join } = opened;
+        let Opened { channel, post, group, roots, msgs, read_outbox, must_join, readonly } = opened;
         if !self.comments.accepts(self.selected, channel, post) {
             return;
         }
@@ -122,6 +122,9 @@ impl Cielgram {
             self.outside.insert(chat);
         } else {
             self.outside.remove(&chat);
+        }
+        if readonly {
+            self.readonly.insert(chat);
         }
         // Повторный ответ для уже открытого обсуждения только освежает его.
         if self.comments.thread.as_ref() == Some(&thread) && self.selected == Some(chat) {
