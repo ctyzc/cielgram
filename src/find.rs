@@ -45,9 +45,52 @@ pub fn public_link(url: &str) -> Option<(String, Option<i32>)> {
     parts.next().is_none().then(|| (name.to_string(), msg))
 }
 
+/// Ссылка, по которой сначала спрашивают согласия.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Invite {
+    /// Приглашение в группу или канал: хеш из `t.me/+…` и `t.me/joinchat/…`.
+    Chat(String),
+    /// Набор стикеров или эмодзи из `t.me/addstickers/…`.
+    Stickers(String),
+}
+
+pub fn invite_link(url: &str) -> Option<Invite> {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).unwrap_or(url);
+    let rest = rest.strip_prefix("t.me/").or_else(|| rest.strip_prefix("telegram.me/"))?;
+    let rest = rest.trim_end_matches('/');
+    let token = |s: &str| !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if let Some(name) = rest.strip_prefix("addstickers/").or_else(|| rest.strip_prefix("addemoji/")) {
+        return token(name).then(|| Invite::Stickers(name.to_string()));
+    }
+    let hash = rest.strip_prefix('+').or_else(|| rest.strip_prefix("joinchat/"))?;
+    // `t.me/+381…` из одних цифр — это номер телефона, а не приглашение.
+    (token(hash) && !hash.chars().all(|c| c.is_ascii_digit())).then(|| Invite::Chat(hash.to_string()))
+}
+
+/// Что спросить по такой ссылке.
+#[derive(Clone, Debug)]
+pub struct Preview {
+    pub link: Invite,
+    pub title: String,
+    /// Участников или стикеров.
+    pub count: i32,
+    /// Для приглашения: это канал.
+    pub channel: bool,
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{public_link, query};
+    use super::{Invite, invite_link, public_link, query};
+
+    #[test]
+    fn invites() {
+        assert_eq!(invite_link("https://t.me/+AbC_d-1"), Some(Invite::Chat("AbC_d-1".into())));
+        assert_eq!(invite_link("t.me/joinchat/XyZ/"), Some(Invite::Chat("XyZ".into())));
+        assert_eq!(invite_link("https://t.me/addstickers/cats_by_bot"), Some(Invite::Stickers("cats_by_bot".into())));
+        for other in ["https://t.me/+381601234567", "https://t.me/durov", "https://t.me/+", "https://t.me/addstickers/a/b", "https://x.example/+abc"] {
+            assert_eq!(invite_link(other), None, "{other}");
+        }
+    }
 
     #[test]
     fn links() {

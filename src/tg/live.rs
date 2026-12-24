@@ -39,7 +39,18 @@ pub(super) fn event(u: &tl::enums::Update) -> Option<Event> {
                 _ => None,
             }).collect()))
         }
+        // Черновики тем форума и переписок внутри каналов пока не переносим.
+        U::DraftMessage(x) if x.top_msg_id.is_none() && x.saved_peer_id.is_none() => {
+            Some(Event::Drafts(vec![(peer_id(&x.peer), draft_text(&x.draft))]))
+        }
         _ => None,
+    }
+}
+
+pub(super) fn draft_text(d: &tl::enums::DraftMessage) -> String {
+    match d {
+        tl::enums::DraftMessage::Message(d) => d.message.clone(),
+        tl::enums::DraftMessage::Empty(_) => String::new(),
     }
 }
 

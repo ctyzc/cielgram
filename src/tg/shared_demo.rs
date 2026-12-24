@@ -62,6 +62,9 @@ fn msg(chat: i64, tab: Tab, n: i32) -> Msg {
         link,
         group: None,
         topic: 0,
+        sender_id: 0,
+        views: 0,
+        signature: String::new(),
         markup: Default::default(),
     }
 }

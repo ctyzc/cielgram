@@ -78,6 +78,10 @@ impl Cielgram {
 
     /// Ссылка на человека, группу, канал или их сообщение открывается здесь, а не в браузере.
     pub(super) fn open_public_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(link) = crate::find::invite_link(url) {
+            let _ = self.tg.cmds.send(Cmd::CheckInvite(link));
+            return true;
+        }
         let Some((username, msg)) = crate::find::public_link(url) else { return false };
         match self.chats.iter().find(|c| c.username.eq_ignore_ascii_case(&username)).map(|c| c.id) {
             Some(id) => {
@@ -93,6 +97,31 @@ impl Cielgram {
             }
         }
         true
+    }
+
+    /// Вопрос перед вступлением по приглашению или добавлением набора.
+    pub(super) fn invite_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::find::Invite;
+        let preview = self.invite.clone()?;
+        let (n, link) = (preview.count, preview.link.clone());
+        let (text, button) = match link {
+            Invite::Chat(_) if preview.channel => (tf!("Канал, подписчиков: {n}", "Channel, subscribers: {n}"), tr("Подписаться", "Subscribe")),
+            Invite::Chat(_) => (tf!("Группа, участников: {n}", "Group, members: {n}"), tr("Вступить", "Join")),
+            Invite::Stickers(_) => (tf!("Набор стикеров: {n}", "Sticker set: {n}"), tr("Добавить", "Add")),
+        };
+        let card = mac::sheet(340.)
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(preview.title))
+            .child(div().text_sm().text_color(c(theme::SUB)).child(text))
+            .child(mac::primary("invite-yes", button).on_click(cx.listener(move |this, _, _, cx| {
+                this.invite = None;
+                let _ = this.tg.cmds.send(Cmd::AcceptInvite(link.clone()));
+                cx.notify();
+            })))
+            .child(mac::link("invite-no", tr("Отмена", "Cancel")).on_click(cx.listener(|this, _, _, cx| {
+                this.invite = None;
+                cx.notify();
+            })));
+        Some(mac::overlay_at(card, 1.).into_any_element())
     }
 
     /// Вместо поля ввода там, где писать нельзя.
