@@ -231,8 +231,8 @@ fn tgs(file: &[u8], side: u32, mut send: impl FnMut(Frame) -> bool) -> anyhow::R
         let mut at = from;
         while at < to {
             let started = Instant::now();
-            let mut data = lottie.render(at, SLOW)?;
-            anyhow::ensure!(started.elapsed() < SLOW, "кадр рисуется слишком долго");
+            let mut data = lottie.render(at, slow())?;
+            anyhow::ensure!(started.elapsed() < slow(), "кадр рисуется слишком долго");
             for px in data.chunks_exact_mut(4) {
                 let alpha = px[3] as u32;
                 if alpha != 0 && alpha != 255 {
@@ -307,7 +307,7 @@ fn webm(file: &[u8], side: u32, mut send: impl FnMut(Frame) -> bool) -> anyhow::
                 let frame = compose(&picture, mask.as_ref(), side, len(at as usize))?;
                 // Ожидание соседних стикеров в очереди к декодеру в счёт не идёт.
                 let own = started.elapsed().saturating_sub(crate::vp9::waited() - waited);
-                anyhow::ensure!(own < SLOW, "кадр декодируется слишком долго");
+                anyhow::ensure!(own < slow(), "кадр декодируется слишком долго");
                 shown = true;
                 if !send(frame) {
                     return Ok(());
@@ -458,10 +458,27 @@ pub fn demo() -> Vec<(i32, PathBuf)> {
         .collect()
 }
 
+/// Сколько может готовиться один кадр. Тесты, которые проверяют не это, просят не торопить:
+/// на занятой машине исправный стикер не укладывается в срок.
+fn slow() -> Duration {
+    #[cfg(test)]
+    if let Some(limit) = TEST_SLOW.get() {
+        return limit;
+    }
+    SLOW
+}
+
+#[cfg(test)]
+thread_local!(static TEST_SLOW: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) });
+
 #[cfg(test)]
 mod tests {
     // Не `*`: вместе с ним пришёл бы макрос `test` из gpui.
-    use super::{Frame, Stickers, demux, tgs, webm};
+    use super::{Frame, Stickers, TEST_SLOW, demux, tgs, webm};
+
+    fn patient() {
+        TEST_SLOW.set(Some(std::time::Duration::from_secs(120)));
+    }
 
     fn take(run: impl FnOnce(&mut dyn FnMut(Frame) -> bool) -> anyhow::Result<()>, n: usize) -> Vec<Frame> {
         let mut got = Vec::new();
@@ -479,6 +496,7 @@ mod tests {
 
     #[test]
     fn tgs_moves_and_is_transparent() {
+        patient();
         let file = include_bytes!("../assets/demo-sticker.tgs");
         let got = take(|send| tgs(file, 320, send), 20);
         assert_eq!((got[0].w, got[0].h), (320, 320));
@@ -508,6 +526,7 @@ mod tests {
 
     #[test]
     fn rounded_corners_are_drawn() {
+        patient();
         let corner = |f: &Frame| (alpha(f, 38, 38), alpha(f, 160, 38), alpha(f, 160, 160));
         assert_eq!(corner(&drawn(&format!("{SQUARE},{WHITE}"), "").unwrap()), (255, 255, 255));
         for radius in [
@@ -526,6 +545,7 @@ mod tests {
 
     #[test]
     fn inner_contour_is_a_hole() {
+        patient();
         let inner = r#"{"ty":"sh","ks":{"a":0,"k":{"c":true,"v":[[156,156],[156,356],[356,356],[356,156]],"i":[[0,0],[0,0],[0,0],[0,0]],"o":[[0,0],[0,0],[0,0],[0,0]]}}}"#;
         let f = drawn(&format!("{SQUARE},{inner},{WHITE}"), "").unwrap();
         assert_eq!((alpha(&f, 160, 160), alpha(&f, 60, 160)), (0, 255));
@@ -555,6 +575,7 @@ mod tests {
 
     #[test]
     fn webm_keeps_alpha_and_loops() {
+        patient();
         if !crate::vp9::has_vp9() {
             eprintln!("пропущено: в Windows нет декодера VP9");
             return;
@@ -633,11 +654,13 @@ mod tests {
             });
             got
         };
+        patient();
         let first = frames(good);
         assert_eq!(first.len(), 30);
         let stop = AtomicBool::new(false);
         std::thread::scope(|scope| {
             scope.spawn(|| {
+                patient();
                 let mut at = 0;
                 while !stop.load(Ordering::Relaxed) {
                     at = (at + 977) % good.len();
@@ -655,21 +678,31 @@ mod tests {
     /// Битый файл: эмодзи вместо стикера, и повторно он не разбирается.
     #[test]
     fn bad_file_falls_back_once() {
-        let path = std::env::temp_dir().join("ciel-test-bad-sticker.tgs");
+        let path = std::env::temp_dir().join(format!("ciel-test-bad-sticker-{}.tgs", std::process::id()));
         std::fs::write(&path, b"junk").unwrap();
         let stickers = Stickers::default();
         assert!(stickers.show(&path).is_none());
-        for _ in 0..200 {
+        let started = std::time::Instant::now();
+        while !stickers.0.borrow().bad.contains(&path) && started.elapsed() < std::time::Duration::from_secs(60) {
             std::thread::sleep(std::time::Duration::from_millis(10));
             stickers.tick();
-            if stickers.0.borrow().bad.contains(&path) {
-                break;
-            }
+            // Как окно: пока стикер на экране, он заявляет о себе, иначе его забудут.
+            stickers.show(&path);
         }
         assert!(stickers.0.borrow().bad.contains(&path));
         assert!(stickers.show(&path).is_none() && stickers.0.borrow().all.is_empty());
         assert!(!stickers.still(&path));
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// Срок на кадр действует: то, что в него не укладывается, отбрасывается.
+    #[test]
+    fn a_frame_over_the_time_limit_is_refused() {
+        TEST_SLOW.set(Some(std::time::Duration::ZERO));
+        assert!(tgs(include_bytes!("../assets/demo-sticker.tgs"), 320, |_| false).is_err());
+        if crate::vp9::has_vp9() {
+            assert!(webm(include_bytes!("../assets/demo-sticker.webm"), 320, |_| false).is_err());
+        }
     }
 
     #[test]

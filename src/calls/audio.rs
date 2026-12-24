@@ -572,7 +572,13 @@ mod tests {
                 super::keep_open(open, &queues, &AtomicBool::new(false), &stop, |_| {}, |s| told.lock().unwrap().push(s));
             })
         };
-        std::thread::sleep(std::time::Duration::from_millis(600));
+        // Не по часам: на занятой машине поток добирается до третьего открытия позже.
+        let started = std::time::Instant::now();
+        while (opens.load(Ordering::Relaxed) < 3 || held.load(Ordering::Relaxed) != 2 || told.lock().unwrap().len() < 2)
+            && started.elapsed() < std::time::Duration::from_secs(60)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert_eq!(opens.load(Ordering::Relaxed), 3);
         assert_eq!(held.load(Ordering::Relaxed), 2, "one pair is open");
         stop.store(true, Ordering::Relaxed);

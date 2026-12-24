@@ -218,7 +218,9 @@ pub fn before_exit() {
     let Some(engine) = slot.take() else { return };
     let (done, wait) = std::sync::mpsc::channel();
     if engine.send(Input::Shutdown(done)).is_ok() {
-        let _ = wait.recv_timeout(Duration::from_secs(3));
+        // Обычно это мгновенно. Долго бывает на первом звонке, пока библиотека проверяет
+        // кодировщики: выйти посреди этой проверки значит упасть. Окно к этому времени уже закрыто.
+        let _ = wait.recv_timeout(Duration::from_secs(15));
     }
 }
 

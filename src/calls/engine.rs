@@ -22,7 +22,7 @@ use crate::lang::tr;
 /// Сколько звонит, пока не считаем, что не ответят. В проверках короче, чтобы не ждать.
 const RING: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 90 });
 /// Сколько ждём ответа Telegram на один запрос.
-const SERVER: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 20 });
+const SERVER: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 20 });
 /// Такого перерыва между соседними секундами без сна компьютера не бывает.
 const SLEPT: Duration = Duration::from_secs(20);
 /// Сколько ждём ключей и соединения после ответа.

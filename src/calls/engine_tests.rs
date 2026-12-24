@@ -22,7 +22,8 @@ struct Exchange {
     discards: Vec<(u32, Why)>,
     /// Неполадки: сколько сервер тянет с requestCall, сколько раз подряд не принимает
     /// discardCall и чей discardCall до другой стороны не доходит вовсе.
-    slow_request: Duration,
+    /// Сервер не отвечает на `request`, пока это не снимут.
+    hold_request: bool,
     failing_discards: u32,
     lost_discards_of: Option<i64>,
 }
@@ -55,8 +56,9 @@ impl Server for Fake {
     async fn request(&self, user: i64, g_a_hash: Vec<u8>, versions: Vec<String>) -> anyhow::Result<Peer> {
         assert_eq!(user, self.other_id);
         assert!(!versions.is_empty());
-        let slow = self.shared.lock().unwrap().slow_request;
-        tokio::time::sleep(slow).await;
+        while self.shared.lock().unwrap().hold_request {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         self.shared.lock().unwrap().g_a_hash = g_a_hash.clone();
         // Для другой стороны мы — собеседник с другим номером.
         self.tell(Update::Requested { peer: CALL, user: 3 - self.other_id, g_a_hash, video: false, date: now() });
@@ -109,7 +111,7 @@ impl Drop for Side {
     fn drop(&mut self) {
         let (done, wait) = std::sync::mpsc::channel();
         if self.input.send(Input::Shutdown(done)).is_ok() {
-            let _ = wait.recv_timeout(Duration::from_secs(10));
+            let _ = wait.recv_timeout(Duration::from_secs(PATIENCE));
         }
     }
 }
@@ -124,7 +126,7 @@ impl Side {
     }
 
     fn wait(&self, what: &str, ok: impl Fn(&View) -> bool) -> View {
-        self.wait_for(20, what, ok)
+        self.wait_for(PATIENCE, what, ok)
     }
 
     fn ended(&self) -> String {
@@ -137,7 +139,7 @@ impl Side {
     fn close(&self) {
         let (done, wait) = std::sync::mpsc::channel();
         let _ = self.input.send(Input::Shutdown(done));
-        wait.recv_timeout(Duration::from_secs(10)).expect("shutdown");
+        wait.recv_timeout(Duration::from_secs(PATIENCE)).expect("shutdown");
     }
 
     fn wait_for(&self, seconds: u64, what: &str, ok: impl Fn(&View) -> bool) -> View {
@@ -152,12 +154,30 @@ impl Side {
     }
 }
 
+/// Первый звонок в процессе поднимает всю библиотеку, и на занятой машине это больше десяти
+/// секунд. Делаем это один раз до того, как тесты начнут отсчитывать свои сроки; остальные ждут.
+/// Иначе тест может кончиться посреди проверки кодировщиков, и выход из программы уронит её.
+fn warm_up() {
+    static WARM: std::sync::Once = std::sync::Once::new();
+    WARM.call_once(|| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let mut link = ntgcalls::NTgCalls::new();
+            link.create_p2p_call(1).await.expect("ntgcalls starts");
+        });
+    });
+}
+
+/// Это сроки «уже точно сломалось», а не то, что проверяется: щедрые, чтобы не зависеть от нагрузки.
+const PATIENCE: u64 = 60;
+
 /// Пользователи 1 и 2.
 fn pair() -> (Side, Side, Arc<Mutex<Exchange>>) {
     pair_with(true)
 }
 
 fn pair_with(p2p: bool) -> (Side, Side, Arc<Mutex<Exchange>>) {
+    warm_up();
     let shared: Arc<Mutex<Exchange>> = Default::default();
     let (a_tx, a_rx) = mpsc::unbounded_channel();
     let (b_tx, b_rx) = mpsc::unbounded_channel();
@@ -193,21 +213,31 @@ fn a_call_is_answered_heard_and_hung_up() {
     let started = std::time::Instant::now();
     while a.heard.loud.load(Ordering::Relaxed) <= 10_000 || b.heard.loud.load(Ordering::Relaxed) <= 10_000 {
         let (one, two) = (a.heard.loud.load(Ordering::Relaxed), b.heard.loud.load(Ordering::Relaxed));
-        assert!(started.elapsed() < Duration::from_secs(20), "caller hears {one}, callee hears {two}");
+        assert!(started.elapsed() < Duration::from_secs(PATIENCE), "caller hears {one}, callee hears {two}");
         std::thread::sleep(Duration::from_millis(50));
     }
 
     // Выключенный микрофон: другая сторона перестаёт слышать тон.
     a.ask(Request::Mute(true));
     a.wait("muted", |v| v.muted);
-    std::thread::sleep(Duration::from_millis(800));
-    let before = b.heard.loud.load(Ordering::Relaxed);
-    std::thread::sleep(Duration::from_millis(500));
-    let during = b.heard.loud.load(Ordering::Relaxed) - before;
-    assert!(during < 500, "still heard after mute: {during}");
+    // Уже отправленное доигрывает не сразу: ждём тишины, которая держится полторы секунды.
+    // Если микрофон не выключился, тон идёт без перерыва и такой тишины не будет.
+    let started = std::time::Instant::now();
+    let (mut before, mut since) = (b.heard.loud.load(Ordering::Relaxed), std::time::Instant::now());
+    while since.elapsed() < Duration::from_millis(1500) {
+        std::thread::sleep(Duration::from_millis(50));
+        let now = b.heard.loud.load(Ordering::Relaxed);
+        if now - before >= 500 {
+            (before, since) = (now, std::time::Instant::now());
+        }
+        assert!(started.elapsed() < Duration::from_secs(PATIENCE), "still heard after mute");
+    }
     a.ask(Request::Mute(false));
-    std::thread::sleep(Duration::from_millis(1000));
-    assert!(b.heard.loud.load(Ordering::Relaxed) - before > 5_000, "not heard after unmute");
+    let started = std::time::Instant::now();
+    while b.heard.loud.load(Ordering::Relaxed) - before <= 5_000 {
+        assert!(started.elapsed() < Duration::from_secs(PATIENCE), "not heard after unmute");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 
     a.ask(Request::Hangup);
     a.wait("caller ended", |v| matches!(v.stage, Stage::Ended(_)));
@@ -271,7 +301,7 @@ fn told(shared: &Mutex<Exchange>, count: usize) -> Vec<(u32, Why)> {
         if discards.len() >= count {
             return discards;
         }
-        assert!(started.elapsed() < Duration::from_secs(20), "discards: {discards:?}");
+        assert!(started.elapsed() < Duration::from_secs(PATIENCE), "discards: {discards:?}");
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -297,22 +327,22 @@ fn an_unanswered_call_ends_on_both_sides() {
 #[test]
 fn a_silent_server_gives_a_message_and_a_late_call_is_cancelled() {
     let (a, _b, shared) = pair();
-    shared.lock().unwrap().slow_request = Duration::from_secs(60);
+    shared.lock().unwrap().hold_request = true;
     a.ask(Request::Start { user: 2 });
     assert!(a.ended().contains("нет связи с Telegram"));
 
     // Трубку положили, пока запрос ещё шёл: окно закрывается сразу, а звонок,
     // который сервер всё же создал, отменяется.
-    shared.lock().unwrap().slow_request = Duration::from_millis(1500);
     let first = a.last().unwrap().call;
     a.ask(Request::Start { user: 2 });
     a.wait("calling", |v| v.call != first && v.stage == Stage::Calling);
-    std::thread::sleep(Duration::from_millis(500));
-    let asked = std::time::Instant::now();
     a.ask(Request::Hangup);
+    // Сервер всё ещё молчит. Жди окно его ответа, вышло бы «нет связи», а не «отменён».
     assert_eq!(a.ended(), "Звонок отменён");
-    assert!(asked.elapsed() < Duration::from_millis(700), "{:?}", asked.elapsed());
-    assert_eq!(told(&shared, 1), [(0, Why::Missed)]);
+    assert!(shared.lock().unwrap().discards.is_empty());
+    shared.lock().unwrap().hold_request = false;
+    // Отменяются оба запроса, дошедшие до сервера с опозданием: и первый, и этот.
+    assert_eq!(told(&shared, 2), [(0, Why::Missed), (0, Why::Missed)]);
 }
 
 #[test]
@@ -353,8 +383,8 @@ fn a_vanished_peer_ends_the_call() {
     talking(&a, &b);
     shared.lock().unwrap().lost_discards_of = Some(2);
     b.close();
-    a.wait_for(20, "reconnecting", |v| v.stage == Stage::Connecting && v.since.is_some());
-    let over = a.wait_for(45, "given up", |v| matches!(v.stage, Stage::Ended(_)));
+    a.wait_for(PATIENCE, "reconnecting", |v| v.stage == Stage::Connecting && v.since.is_some());
+    let over = a.wait_for(2 * PATIENCE, "given up", |v| matches!(v.stage, Stage::Ended(_)));
     assert_eq!(over.stage, Stage::Ended("Соединение оборвалось".into()));
     assert_eq!(told(&shared, 1).last().unwrap().1, Why::Disconnect);
 }
