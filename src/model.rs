@@ -294,6 +294,8 @@ pub enum Cmd {
     /// Свои `api_id` и `api_hash` с my.telegram.org.
     Keys { id: String, hash: String },
     Mute { chat: i64, on: bool },
+    /// Закрепить чат вверху списка или открепить.
+    PinChat { chat: i64, on: bool },
     Archive { chat: i64, on: bool },
     MarkUnread { chat: i64, on: bool },
     CancelDownload { chat: i64, id: i32 },
@@ -401,6 +403,11 @@ pub enum Event {
     Edited(Msg),
     /// Изменились только реакции (текст и пометка «изменено» не трогаем).
     Reacted(Msg),
+    /// Реакции поменялись с чужой стороны; `min` — без пометок «моя».
+    Reactions { chat: i64, id: i32, list: Vec<Reaction>, min: bool },
+    PinnedChat { chat: i64, on: bool },
+    /// Порядок закреплённых чатов сверху вниз.
+    PinOrder(Vec<i64>),
     Info { chat: i64, info: ChatInfo },
     /// Кто-то печатает (`on`) или перестал.
     Typing { chat: i64, on: bool },
@@ -566,6 +573,40 @@ pub fn bump_chat(chats: &mut Vec<Chat>, chat: i64, id: i32, text: &str, date: i6
     true
 }
 
+/// Закрепили чат — он встаёт первым; открепили — на своё место по времени среди остальных.
+pub fn set_pinned(chats: &mut Vec<Chat>, chat: i64, on: bool) {
+    let Some(at) = chats.iter().position(|c| c.id == chat && c.pinned != on) else { return };
+    let mut c = chats.remove(at);
+    c.pinned = on;
+    let to = if on {
+        0
+    } else {
+        chats.iter().position(|x| !x.pinned && x.last_date <= c.last_date).unwrap_or(chats.len())
+    };
+    chats.insert(to, c);
+}
+
+/// Новый порядок закреплённых с другого устройства. Архив свой порядок сохраняет.
+pub fn pin_order(chats: &mut Vec<Chat>, order: &[i64]) {
+    let gone: Vec<i64> = chats.iter().filter(|c| c.pinned && !c.archived && !order.contains(&c.id)).map(|c| c.id).collect();
+    for id in gone {
+        set_pinned(chats, id, false);
+    }
+    for id in order.iter().rev() {
+        let Some(at) = chats.iter().position(|c| c.id == *id && !c.archived) else { continue };
+        let mut c = chats.remove(at);
+        c.pinned = true;
+        chats.insert(0, c);
+    }
+}
+
+/// В урезанном обновлении нет пометок «моя»: берём их из того, что уже знаем.
+pub fn keep_mine(old: &[Reaction], new: &mut [Reaction]) {
+    for r in new {
+        r.mine = old.iter().any(|o| o.mine && o.emoji == r.emoji);
+    }
+}
+
 /// Изменили последнее сообщение чата: в списке виден новый текст.
 pub fn edit_preview(chats: &mut [Chat], chat: i64, id: i32, text: &str) {
     if let Some(c) = chats.iter_mut().find(|c| c.id == chat && c.top == id) {
@@ -714,6 +755,25 @@ mod tests {
         assert_eq!(list[2].history, ["было"]);
         merge_kept(&mut list, &kept, true);
         assert_eq!(list.last().map(|m| (m.id, m.deleted)), Some((9, true)));
+    }
+
+    #[test]
+    fn pinning_reorders_the_list() {
+        let chat = |id, pinned, last_date| Chat { id, name: String::new(), last_text: String::new(), last_date, unread: 0, kind: ChatKind::Group, read_outbox: 0, username: String::new(), pinned, muted: false, archived: false, unread_mark: false, forum: false, top: 0 };
+        let ids = |l: &[Chat]| l.iter().map(|c| c.id).collect::<Vec<_>>();
+        let mut list = vec![chat(1, true, 10), chat(2, false, 90), chat(3, false, 50)];
+        super::set_pinned(&mut list, 3, true);
+        assert_eq!(ids(&list), [3, 1, 2]);
+        super::set_pinned(&mut list, 3, false);
+        assert_eq!(ids(&list), [1, 2, 3]);
+        super::pin_order(&mut list, &[3, 1]);
+        assert_eq!(ids(&list), [3, 1, 2]);
+        super::pin_order(&mut list, &[1]);
+        assert_eq!(ids(&list), [1, 2, 3]);
+        let old = [super::Reaction { emoji: "👍".into(), count: 1, mine: true }];
+        let mut new = [super::Reaction { emoji: "👍".into(), count: 2, mine: false }];
+        super::keep_mine(&old, &mut new);
+        assert!(new[0].mine);
     }
 
     #[test]

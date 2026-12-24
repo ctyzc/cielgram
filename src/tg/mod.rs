@@ -20,6 +20,7 @@ pub use calls::before_exit as end_calls;
 mod miniapp;
 mod cleanup;
 mod kinds;
+mod live;
 mod download;
 mod emoji;
 mod export;
@@ -538,7 +539,12 @@ fn reactions(m: &grammers_client::message::Message) -> Vec<Reaction> {
     use grammers_client::tl::enums as e;
     let e::Message::Message(x) = &m.raw else { return Vec::new() };
     let Some(e::MessageReactions::Reactions(r)) = &x.reactions else { return Vec::new() };
-    r.results
+    reaction_list(&r.results)
+}
+
+fn reaction_list(results: &[grammers_client::tl::enums::ReactionCount]) -> Vec<Reaction> {
+    use grammers_client::tl::enums as e;
+    results
         .iter()
         .filter_map(|c| {
             let e::ReactionCount::Count(c) = c;
@@ -911,8 +917,10 @@ async fn run(
                     Ok(Update::Raw(r)) => {
                         if let Some(u) = calls::update(&r.raw) {
                             calls.update(u);
-                        } else if let Some(ev) = raw_event(&r.raw) {
+                        } else if let Some(ev) = raw_event(&r.raw).or_else(|| live::event(&r.raw)) {
                             let _ = tx.send(ev).await;
+                        } else {
+                            live::refresh(&client, &tx, &refs, &r.raw);
                         }
                     }
                     Ok(_) => {}
@@ -1827,6 +1835,7 @@ async fn handle_cmd(
                 let _ = tx.send(Event::New(msg)).await;
             }
         }
+        Cmd::PinChat { chat, on } => live::pin_chat(client, tx, refs, chat, on).await?,
         Cmd::Mute { chat, on } => {
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
             client
@@ -2431,6 +2440,9 @@ pub fn demo() -> Handle {
                                 let _ = ev_tx.send(Event::Downloaded { chat, id, path }).await;
                             }
                         }
+                    }
+                    Cmd::PinChat { chat, on } => {
+                        let _ = ev_tx.send(Event::PinnedChat { chat, on }).await;
                     }
                     Cmd::Mute { chat, on } => {
                         let _ = ev_tx.send(Event::ChatFlags { chat, muted: Some(on), archived: None, unread_mark: None }).await;

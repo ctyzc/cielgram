@@ -783,24 +783,10 @@ impl Cielgram {
                     self.refresh_list(false, false, cx);
                 }
             }
-            Event::Reacted(m) => {
-                if let Some(slot) =
-                    self.msgs.get_mut(&m.chat_id).and_then(|l| l.iter_mut().find(|x| x.id == m.id))
-                {
-                    if slot.reactions != m.reactions && !cx.reduce_motion() {
-                        let fresh = m.reactions.iter()
-                            .filter(|r| !slot.reactions.iter().any(|o| o.emoji == r.emoji && o.count >= r.count))
-                            .map(|r| r.emoji.clone())
-                            .collect();
-                        self.rows.borrow_mut().change((m.chat_id, m.id), 1., fresh);
-                    }
-                    slot.reactions = m.reactions;
-                }
-                self.remember(m.chat_id);
-                if self.selected == Some(m.chat_id) {
-                    self.refresh_list(false, false, cx);
-                }
-            }
+            Event::Reacted(m) => self.set_reactions(m.chat_id, m.id, m.reactions, false, cx),
+            Event::Reactions { chat, id, list, min } => self.set_reactions(chat, id, list, min, cx),
+            Event::PinnedChat { chat, on } => crate::model::set_pinned(&mut self.chats, chat, on),
+            Event::PinOrder(order) => crate::model::pin_order(&mut self.chats, &order),
             Event::Folders(f) => {
                 self.folders = f;
                 if self.folder != ARCHIVE {
@@ -1211,6 +1197,28 @@ impl Cielgram {
 
     /// Переписка из кэша: видна сразу, пока Telegram отвечает. `replace` — в памяти сейчас
     /// кусок из середины, его надо выбросить, даже если в кэше пусто.
+    fn set_reactions(&mut self, chat: i64, id: i32, mut list: Vec<crate::model::Reaction>, min: bool, cx: &mut Context<Self>) {
+        let Some(slot) = self.msgs.get_mut(&chat).and_then(|l| l.iter_mut().find(|x| x.id == id)) else { return };
+        if min {
+            crate::model::keep_mine(&slot.reactions, &mut list);
+        }
+        if slot.reactions == list {
+            return;
+        }
+        if !cx.reduce_motion() {
+            let fresh = list.iter()
+                .filter(|r| !slot.reactions.iter().any(|o| o.emoji == r.emoji && o.count >= r.count))
+                .map(|r| r.emoji.clone())
+                .collect();
+            self.rows.borrow_mut().change((chat, id), 1., fresh);
+        }
+        slot.reactions = list;
+        self.remember(chat);
+        if self.selected == Some(chat) {
+            self.refresh_list(false, false, cx);
+        }
+    }
+
     fn show_cached(&mut self, chat: i64, replace: bool) {
         match crate::history_cache::load(chat) {
             Some(mut list) => {
@@ -1742,6 +1750,7 @@ impl Cielgram {
     fn chat_menu_view(&self, chat: i64, pos: Point<Pixels>, shown: f32, cx: &mut Context<Self>) -> AnyElement {
         let Some(ch) = self.chats.iter().find(|c| c.id == chat) else { return div().into_any_element() };
         let unread = ch.unread > 0 || ch.unread_mark;
+        let pin = (!ch.archived).then(|| (if ch.pinned { tr("Открепить", "Unpin") } else { tr("Закрепить", "Pin") }, Cmd::PinChat { chat, on: !ch.pinned }));
         let items = [
             (if ch.muted { tr("Включить звук", "Unmute") } else { tr("Выключить звук", "Mute") }, Cmd::Mute { chat, on: !ch.muted }),
             (if ch.archived { tr("Вернуть из архива", "Unarchive") } else { tr("В архив", "Archive") }, Cmd::Archive { chat, on: !ch.archived }),
@@ -1752,8 +1761,9 @@ impl Cielgram {
         ];
         // В режиме призрака отметка о прочтении не уходит: не предлагаем действие, которое не сработает.
         let useless = crate::settings::ghost() && ch.unread > 0;
-        let rows: Vec<_> = items
+        let rows: Vec<_> = pin
             .into_iter()
+            .chain(items)
             .filter(|(_, cmd)| !(useless && matches!(cmd, Cmd::MarkUnread { .. })))
             .enumerate()
             .map(|(i, (label, cmd))| {

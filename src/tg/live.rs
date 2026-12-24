@@ -1,0 +1,98 @@
+//! Изменения, сделанные с других устройств: реакции, закрепы и папки. И закрепление чата в списке.
+
+use std::collections::HashMap;
+
+use grammers_client::{Client, tl};
+use grammers_session::types::{PeerId, PeerRef};
+
+use super::{Refs, Tx, latest_pinned, load_folders, reaction_list};
+use crate::{lang::tr, model::Event};
+
+fn peer_id(p: &tl::enums::Peer) -> i64 {
+    match p {
+        tl::enums::Peer::User(x) => PeerId::user_unchecked(x.user_id),
+        tl::enums::Peer::Chat(x) => PeerId::chat_unchecked(x.chat_id),
+        tl::enums::Peer::Channel(x) => PeerId::channel_unchecked(x.channel_id),
+    }
+    .bot_api_dialog_id_unchecked()
+}
+
+/// То, что видно из самого обновления, без запросов.
+pub(super) fn event(u: &tl::enums::Update) -> Option<Event> {
+    use tl::enums::Update as U;
+    match u {
+        U::MessageReactions(x) => {
+            let tl::enums::MessageReactions::Reactions(r) = &x.reactions;
+            Some(Event::Reactions { chat: peer_id(&x.peer), id: x.msg_id, list: reaction_list(&r.results), min: r.min })
+        }
+        U::DialogPinned(x) => match &x.peer {
+            tl::enums::DialogPeer::Peer(p) => Some(Event::PinnedChat { chat: peer_id(&p.peer), on: x.pinned }),
+            _ => None,
+        },
+        U::PinnedDialogs(x) if x.folder_id.unwrap_or(0) == 0 => {
+            let order = x.order.as_ref()?;
+            Some(Event::PinOrder(order.iter().filter_map(|p| match p {
+                tl::enums::DialogPeer::Peer(p) => Some(peer_id(&p.peer)),
+                _ => None,
+            }).collect()))
+        }
+        _ => None,
+    }
+}
+
+/// То, ради чего надо переспросить Telegram: папки и закреплённое сообщение чата.
+pub(super) fn refresh(client: &Client, tx: &Tx, refs: &Refs, u: &tl::enums::Update) {
+    use tl::enums::Update as U;
+    let chat = match u {
+        U::DialogFilter(_) | U::DialogFilterOrder(_) | U::DialogFilters => {
+            let (client, tx) = (client.clone(), tx.clone());
+            tokio::spawn(async move {
+                if let Ok(folders) = load_folders(&client).await {
+                    let _ = tx.send(Event::Folders(folders)).await;
+                }
+            });
+            return;
+        }
+        U::PinnedMessages(x) => peer_id(&x.peer),
+        U::PinnedChannelMessages(x) => PeerId::channel_unchecked(x.channel_id).bot_api_dialog_id_unchecked(),
+        _ => return,
+    };
+    let Some(peer) = refs.lock().ok().and_then(|r| r.get(&chat).copied()) else { return };
+    let (client, tx) = (client.clone(), tx.clone());
+    tokio::spawn(async move {
+        let msg = latest_pinned(&client, peer).await;
+        let _ = tx.send(Event::Pinned { chat, msg }).await;
+    });
+}
+
+/// Закрепляет чат вверху списка или открепляет его.
+pub(super) async fn pin_chat(client: &Client, tx: &Tx, refs: &HashMap<i64, PeerRef>, chat: i64, on: bool) -> anyhow::Result<()> {
+    let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
+    let peer = tl::enums::InputDialogPeer::Peer(tl::types::InputDialogPeer { peer: peer.into() });
+    if let Err(e) = client.invoke(&tl::functions::messages::ToggleDialogPin { pinned: on, peer }).await {
+        if e.to_string().contains("PINNED_DIALOGS_TOO_MUCH") {
+            anyhow::bail!(tr("Закреплено уже слишком много чатов: открепите один", "Too many pinned chats: unpin one first"));
+        }
+        return Err(e.into());
+    }
+    let _ = tx.send(Event::PinnedChat { chat, on }).await;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{event, tl};
+    use crate::model::Event;
+
+    #[test]
+    fn other_devices() {
+        let user = |id| tl::enums::Peer::User(tl::types::PeerUser { user_id: id });
+        let dialog = |id| tl::enums::DialogPeer::Peer(tl::types::DialogPeer { peer: user(id) });
+        let pinned = tl::enums::Update::DialogPinned(tl::types::UpdateDialogPinned { pinned: true, folder_id: None, peer: dialog(7) });
+        assert!(matches!(event(&pinned), Some(Event::PinnedChat { chat: 7, on: true })));
+        let order = |folder_id| tl::enums::Update::PinnedDialogs(tl::types::UpdatePinnedDialogs { folder_id, order: Some(vec![dialog(2), dialog(1)]) });
+        assert!(matches!(event(&order(None)), Some(Event::PinOrder(o)) if o == [2, 1]));
+        // Порядок внутри архива общий список не трогает.
+        assert!(event(&order(Some(1))).is_none());
+    }
+}
