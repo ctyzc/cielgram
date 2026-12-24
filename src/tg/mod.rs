@@ -835,6 +835,9 @@ async fn run(
                     Cmd::Send { .. } | Cmd::Forward { .. } | Cmd::ForwardMany { .. } | Cmd::SendSticker { .. } | Cmd::Scheduled(crate::schedule::Request::Text { .. }) => { let _ = texts.send(cmd); }
                     Cmd::SendFiles { .. } | Cmd::SendVoice { .. } | Cmd::Scheduled(crate::schedule::Request::Files { .. }) => { let _ = files.send(cmd); }
                     Cmd::Call(request) => calls.request(request),
+                    Cmd::OpenSaved => {
+                        tokio::spawn(live::open_saved(client.clone(), tx.clone(), refs.clone()));
+                    }
                     Cmd::Bot(request) => {
                         tokio::spawn(bots::run(client.clone(), tx.clone(), refs.clone(), request));
                     }
@@ -1216,6 +1219,11 @@ async fn send_dialogs(
         {
             continue;
         }
+        // Переписка с собой называется не своим именем, а «Избранное».
+        let name = match d.peer() {
+            grammers_client::peer::Peer::User(u) if u.is_self() => live::saved_name().to_string(),
+            peer => name_of(peer),
+        };
         if let Ok(mut n) = NAMES.lock() {
             n.insert(id, name_of(d.peer()));
         }
@@ -1237,7 +1245,7 @@ async fn send_dialogs(
             archived: false,
             forum: matches!(d.peer(), grammers_client::peer::Peer::Group(g)
                 if matches!(&g.raw, grammers_client::tl::enums::Chat::Channel(c) if c.forum)),
-            name: name_of(d.peer()),
+            name,
             last_text: d.last_message.as_ref().map(|m| crate::markup::mask(m.text(), &spans(m.text(), m.fmt_entities()))).unwrap_or_default(),
             last_date: d.last_message.as_ref().map(|m| m.date().as_second()).unwrap_or(0),
             unread,
@@ -2440,6 +2448,9 @@ pub fn demo() -> Handle {
                                 let _ = ev_tx.send(Event::Downloaded { chat, id, path }).await;
                             }
                         }
+                    }
+                    Cmd::OpenSaved => {
+                        let _ = ev_tx.send(Event::Open(Box::new(live::saved_chat(100)))).await;
                     }
                     Cmd::PinChat { chat, on } => {
                         let _ = ev_tx.send(Event::PinnedChat { chat, on }).await;

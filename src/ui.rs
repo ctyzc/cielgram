@@ -32,6 +32,7 @@ mod settings_view;
 mod shared;
 mod qr;
 mod schedule;
+mod keys;
 mod select;
 mod sticker_tab;
 mod stories;
@@ -269,6 +270,24 @@ fn short(s: &str, n: usize) -> String {
     }
 }
 
+/// Чаты открытой папки, подходящие под поиск, в порядке списка.
+fn listed_chats<'a>(chats: &'a [Chat], folders: &[Folder], folder: usize, q: &str) -> Vec<&'a Chat> {
+    chats
+        .iter()
+        .filter(|ch| {
+            if folder == ARCHIVE {
+                return ch.archived;
+            }
+            !ch.archived
+                && match folder.checked_sub(1).and_then(|i| folders.get(i)) {
+                    Some(f) => f.contains(ch),
+                    None => true,
+                }
+        })
+        .filter(|ch| q.is_empty() || ch.name.to_lowercase().contains(q))
+        .collect()
+}
+
 /// Номер вкладки «Архив» (обычные папки нумеруются с нуля).
 const ARCHIVE: usize = usize::MAX;
 
@@ -390,8 +409,14 @@ impl Cielgram {
                 } else if this.voice.is_some() {
                     this.cancel_voice(cx);
                 } else if !this.schedule_escape(cx) && !this.manage_escape(window, cx) && !this.cleanup_escape(cx) && !this.close_top_layer(cx) && !this.edit_escape(window, cx) {
-                    this.close_profile_on_esc(cx);
+                    if this.info_open {
+                        this.close_profile_on_esc(cx);
+                    } else {
+                        this.close_chat_on_esc(cx);
+                    }
                 }
+            } else {
+                this.window_shortcut(&ev.keystroke, window, cx);
             }
         })
         .detach();
@@ -787,6 +812,14 @@ impl Cielgram {
             Event::Reactions { chat, id, list, min } => self.set_reactions(chat, id, list, min, cx),
             Event::PinnedChat { chat, on } => crate::model::set_pinned(&mut self.chats, chat, on),
             Event::PinOrder(order) => crate::model::pin_order(&mut self.chats, &order),
+            Event::Open(chat) => {
+                let id = chat.id;
+                if !self.chats.iter().any(|c| c.id == id) {
+                    self.chats.push(*chat);
+                }
+                self.contacts_open = false;
+                self.open_chat(id, window, cx);
+            }
             Event::Folders(f) => {
                 self.folders = f;
                 if self.folder != ARCHIVE {
@@ -1710,9 +1743,9 @@ impl Cielgram {
         true
     }
 
-    /// Профиль закрывается, только если поверх него ничего нет.
-    fn close_profile_on_esc(&mut self, cx: &mut Context<Self>) {
-        let covered = self.settings_open
+    /// Открыто ли что-то поверх переписки.
+    fn covered_by_window(&self) -> bool {
+        self.settings_open
             || self.chat_menu.is_some()
             || self.forwarding.is_some()
             || self.video.is_some()
@@ -1725,7 +1758,12 @@ impl Cielgram {
             || self.proxy_offer.is_some()
             || self.account.covering()
             || self.me.covering()
-            || self.export.covering();
+            || self.export.covering()
+    }
+
+    /// Профиль закрывается, только если поверх него ничего нет.
+    fn close_profile_on_esc(&mut self, cx: &mut Context<Self>) {
+        let covered = self.covered_by_window();
         if self.info_open && !covered {
             self.info_open = false;
             cx.notify();
@@ -2595,24 +2633,11 @@ impl Cielgram {
         cx.notify();
     }
 
+    /// Чаты открытой папки, подходящие под поиск, в порядке списка.
     fn main_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.stories_fetch();
         let q = self.search.read(cx).value().to_lowercase();
-        let listed: Vec<&Chat> = self
-            .chats
-            .iter()
-            .filter(|ch| {
-                if self.folder == ARCHIVE {
-                    return ch.archived;
-                }
-                !ch.archived
-                    && match self.folder.checked_sub(1).and_then(|i| self.folders.get(i)) {
-                        Some(f) => f.contains(ch),
-                        None => true,
-                    }
-            })
-            .filter(|ch| q.is_empty() || ch.name.to_lowercase().contains(&q))
-            .collect();
+        let listed = listed_chats(&self.chats, &self.folders, self.folder, &q);
         // Чаты, поменявшиеся местами, переезжают; другая папка или поиск — просто другой список.
         let ids: Vec<i64> = listed.iter().map(|ch| ch.id).collect();
         let time = if cx.reduce_motion() { std::time::Duration::ZERO } else { theme::WRAP };

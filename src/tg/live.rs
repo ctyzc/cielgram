@@ -6,7 +6,10 @@ use grammers_client::{Client, tl};
 use grammers_session::types::{PeerId, PeerRef};
 
 use super::{Refs, Tx, latest_pinned, load_folders, reaction_list};
-use crate::{lang::tr, model::Event};
+use crate::{
+    lang::tr,
+    model::{Chat, ChatKind, Event},
+};
 
 fn peer_id(p: &tl::enums::Peer) -> i64 {
     match p {
@@ -77,6 +80,34 @@ pub(super) async fn pin_chat(client: &Client, tx: &Tx, refs: &HashMap<i64, PeerR
     }
     let _ = tx.send(Event::PinnedChat { chat, on }).await;
     Ok(())
+}
+
+/// «Избранное»: переписка с собой. В списке чатов его может ещё не быть.
+pub(super) async fn open_saved(client: Client, tx: Tx, refs: Refs) {
+    let found = async {
+        let me = client.get_me().await?;
+        let peer = me.to_ref().await.ok().flatten().ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
+        anyhow::Ok((me.id().bot_api_dialog_id_unchecked(), peer))
+    };
+    let event = match found.await {
+        Ok((id, peer)) => {
+            if let Ok(mut r) = refs.lock() {
+                r.insert(id, peer);
+            }
+            Event::Open(Box::new(saved_chat(id)))
+        }
+        Err(e) => Event::Error(format!("{e}")),
+    };
+    let _ = tx.send(event).await;
+}
+
+pub(super) fn saved_name() -> &'static str {
+    tr("Избранное", "Saved Messages")
+}
+
+/// Пустая запись списка для переписки с собой.
+pub(super) fn saved_chat(id: i64) -> Chat {
+    Chat { id, name: saved_name().into(), last_text: String::new(), last_date: 0, unread: 0, kind: ChatKind::Contact, read_outbox: 0, username: String::new(), pinned: false, muted: false, archived: false, unread_mark: false, forum: false, top: 0 }
 }
 
 #[cfg(test)]

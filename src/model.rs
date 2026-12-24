@@ -296,6 +296,8 @@ pub enum Cmd {
     Mute { chat: i64, on: bool },
     /// Закрепить чат вверху списка или открепить.
     PinChat { chat: i64, on: bool },
+    /// Открыть «Избранное».
+    OpenSaved,
     Archive { chat: i64, on: bool },
     MarkUnread { chat: i64, on: bool },
     CancelDownload { chat: i64, id: i32 },
@@ -406,6 +408,8 @@ pub enum Event {
     /// Реакции поменялись с чужой стороны; `min` — без пометок «моя».
     Reactions { chat: i64, id: i32, list: Vec<Reaction>, min: bool },
     PinnedChat { chat: i64, on: bool },
+    /// Открыть чат, которого в списке может не быть.
+    Open(Box<Chat>),
     /// Порядок закреплённых чатов сверху вниз.
     PinOrder(Vec<i64>),
     Info { chat: i64, info: ChatInfo },
