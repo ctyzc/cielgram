@@ -162,7 +162,7 @@ impl Cielgram {
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
             this.update(cx, |this, cx| {
-                if this.selected == Some(chat) && this.editing.is_none() && *this.compose.read(cx).value() == *typed {
+                if this.selected == Some(chat) && this.editing.is_none() && !this.threaded(chat) && *this.compose.read(cx).value() == *typed {
                     this.drafts.save(chat, &typed);
                     this.sync_draft(chat, &typed);
                 }

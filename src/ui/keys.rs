@@ -72,8 +72,10 @@ impl Cielgram {
             Shortcut::Folder(_) => return,
             Shortcut::NextChat | Shortcut::PrevChat => {
                 let q = self.search.read(cx).value().to_lowercase();
+                // Пока открыты комментарии, в списке стоим на их канале, а не на группе обсуждения.
+                let current = self.selected.map(|chat| self.comments.in_chat(chat).map_or(chat, |t| t.channel));
                 let ids: Vec<i64> = listed_chats(&self.chats, &self.folders, self.folder, &q).iter().map(|ch| ch.id).collect();
-                if let Some(id) = neighbour(&ids, self.selected, action == Shortcut::NextChat) {
+                if let Some(id) = neighbour(&ids, current, action == Shortcut::NextChat) {
                     self.open_chat(id, window, cx);
                 }
             }

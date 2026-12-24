@@ -1600,7 +1600,10 @@ impl Cielgram {
     /// Открытый чат увидели: снимаем счётчик. В режиме призрака отметка на сервер не уйдёт.
     fn mark_seen(&mut self, cx: &mut Context<Self>) {
         let Some(chat) = self.selected else { return };
-        self.see_mentions(chat, false);
+        // Из комментариев значок @ всей группы не снимается; в обычном чате он ждёт, пока дочитают.
+        if self.is_forum(chat) || (!self.comments.on(chat) && !self.chats.iter().any(|c| c.id == chat && c.unread > 0)) {
+            self.see_mentions(chat, false);
+        }
         if self.threaded(chat) {
             self.read_topic(chat);
             cx.notify();
