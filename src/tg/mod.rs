@@ -619,7 +619,7 @@ static DATA: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 fn save_json<T: serde::Serialize>(path: &std::path::Path, v: &T) {
     if let Ok(bytes) = serde_json::to_vec(v) {
         let tmp = path.with_extension("tmp");
-        if std::fs::write(&tmp, bytes).is_ok() {
+        if crate::vault::write(&tmp, &bytes).is_ok() {
             let _ = std::fs::rename(&tmp, path);
         }
     }
@@ -643,7 +643,7 @@ fn cached_events(dir: &std::path::Path) -> Vec<Event> {
 }
 
 fn load_json<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Option<T> {
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    serde_json::from_slice(&crate::vault::read(path).ok()?).ok()
 }
 
 async fn run(

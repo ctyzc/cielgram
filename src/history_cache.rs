@@ -70,6 +70,22 @@ pub fn save(chat: i64, msgs: &[Msg]) {
     let _ = writer.send((GENERATION.load(Ordering::SeqCst), chat, tail(msgs)));
 }
 
+/// При запуске: открытые файлы прошлых сборок шифруются, брошенные временные стираются.
+pub fn seal_old(data: &Path) {
+    for (path, ..) in files(&data.join("cache")) {
+        if path.extension().is_some_and(|e| e == "json") {
+            crate::vault::seal_file(&path);
+        } else {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    // Список чатов хранит последние строки переписок.
+    for name in ["chats.json", "folders.json"] {
+        crate::vault::seal_file(&data.join(name));
+        let _ = std::fs::remove_file(data.join(name).with_extension("tmp"));
+    }
+}
+
 /// Стирает весь кэш.
 pub fn clear() {
     let _lock = disk();
@@ -99,7 +115,7 @@ fn read(dir: &Path, chat: i64) -> Option<Vec<Msg>> {
     if std::fs::metadata(&path).ok()?.len() > MAX_FILE {
         return None;
     }
-    let msgs: Vec<Msg> = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let msgs: Vec<Msg> = serde_json::from_slice(&crate::vault::read(&path).ok()?).ok()?;
     (!msgs.is_empty() && msgs.iter().all(|m| m.chat_id == chat)).then_some(msgs)
 }
 
@@ -109,9 +125,13 @@ fn write(dir: &Path, chat: i64, msgs: &[Msg]) {
         let _ = std::fs::remove_file(path);
         return;
     }
+    // Временный ключ: записанное всё равно никто не прочтёт.
+    if !crate::vault::lasting() {
+        return;
+    }
     let Ok(bytes) = serde_json::to_vec(msgs) else { return };
     let tmp = path.with_extension("tmp");
-    if std::fs::create_dir_all(dir).is_ok() && std::fs::write(&tmp, bytes).is_ok() {
+    if std::fs::create_dir_all(dir).is_ok() && crate::vault::write(&tmp, &bytes).is_ok() {
         let _ = std::fs::rename(&tmp, path);
     }
 }
@@ -219,6 +239,47 @@ mod tests {
         std::fs::write(dir.join("7.json"), b"[{\"id\":").unwrap();
         assert!(read(&dir, 7).is_none());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[ignore = "замер, не проверка"]
+    fn time_to_read_a_chat() {
+        let dir = temp("time");
+        let list: Vec<Msg> = (1..=PER_CHAT as i32).map(|i| msg(i, &"обычное сообщение в переписке ".repeat(8))).collect();
+        let plain = serde_json::to_vec(&list).unwrap();
+        std::fs::write(dir.join("7.json"), &plain).unwrap();
+        let time = |label: &str| {
+            let started = std::time::Instant::now();
+            for _ in 0..2000 {
+                assert!(read(&dir, 7).is_some());
+            }
+            println!("{label}: {:?} per chat of {} bytes", started.elapsed() / 2000, plain.len());
+        };
+        time("plain");
+        crate::vault::seal_file(&dir.join("7.json"));
+        assert!(crate::vault::is_sealed(&dir.join("7.json")));
+        time("sealed");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_old_readable_cache_is_sealed_on_start() {
+        let data = temp("seal");
+        let dir = data.join("cache");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("7.json"), serde_json::to_vec(&[msg(1, "тайна")]).unwrap()).unwrap();
+        std::fs::write(dir.join("8.tmp"), b"half").unwrap();
+        std::fs::write(data.join("chats.json"), b"[]").unwrap();
+        seal_old(&data);
+        assert!(crate::vault::is_sealed(&dir.join("7.json")) && crate::vault::is_sealed(&data.join("chats.json")));
+        assert!(!dir.join("8.tmp").exists());
+        assert_eq!(read(&dir, 7).unwrap()[0].text, "тайна");
+        // Запись тоже зашифрована, а испорченный файл — просто нет кэша.
+        write(&dir, 7, &[msg(2, "тайна")]);
+        assert!(crate::vault::is_sealed(&dir.join("7.json")));
+        std::fs::write(dir.join("7.json"), b"CIELENC1 damaged").unwrap();
+        assert!(read(&dir, 7).is_none());
+        let _ = std::fs::remove_dir_all(data);
     }
 
     #[test]

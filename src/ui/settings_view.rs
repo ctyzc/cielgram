@@ -237,8 +237,8 @@ impl Cielgram {
                     .into_any_element()])
                 .into_any_element(),
                 mac::note(tr(
-                    "Последние сообщения открытых чатов лежат на этом компьютере без шифрования, чтобы чат открывался сразу. Сохранённые удалённые сюда не входят.",
-                    "The latest messages of opened chats are stored on this computer unencrypted, so chats open at once. Kept deleted messages are not part of it.",
+                    "Последние сообщения открытых чатов лежат на этом компьютере зашифрованными, чтобы чат открывался сразу. Сохранённые удалённые сюда не входят.",
+                    "The latest messages of opened chats are stored encrypted on this computer, so chats open at once. Kept deleted messages are not part of it.",
                 ))
                 .into_any_element(),
             ],

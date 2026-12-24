@@ -1,5 +1,5 @@
-//! Кэш картинок, видео, голосовых и аватарок лежит на диске зашифрованным: папка не должна
-//! показывать просмотренное. Ключ хранится рядом с настройками и защищён средствами Windows
+//! Кэш картинок, видео, голосовых, аватарок и текстов переписок лежит на диске зашифрованным:
+//! папка не должна показывать просмотренное. Ключ хранится рядом с настройками и защищён средствами Windows
 //! (DPAPI), так что читается только этим пользователем. Всё читается в память; обычный файл
 //! появляется, только когда пользователь сам сохраняет или открывает его другой программой.
 
@@ -7,7 +7,10 @@ use std::{
     fs::File,
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use aes::cipher::{KeyIvInit, StreamCipher, StreamCipherSeek};
@@ -21,6 +24,13 @@ const MAGIC: &[u8; 8] = b"CIELENC1";
 const HEADER: u64 = 32;
 
 static KEY: OnceLock<[u8; 32]> = OnceLock::new();
+/// Ключ не удалось прочитать или записать: после перезапуска его не будет.
+static TEMPORARY: AtomicBool = AtomicBool::new(false);
+
+/// `false` — зашифрованное сейчас никто не откроет после перезапуска: незаменимое так не пишут.
+pub fn lasting() -> bool {
+    !TEMPORARY.load(Ordering::Relaxed)
+}
 
 fn random<const N: usize>() -> [u8; N] {
     let mut b = [0; N];
@@ -35,18 +45,43 @@ fn key() -> &'static [u8; 32] {
 
 /// Берёт постоянный ключ из папки данных или заводит его.
 pub fn init(root: &Path) {
-    let file = root.join("vault.key");
-    let stored = std::fs::read(&file).ok().and_then(|b| dpapi(&b, false)).and_then(|k| <[u8; 32]>::try_from(k).ok());
-    let found = stored.unwrap_or_else(|| {
-        let fresh: [u8; 32] = random();
-        // Не записалось — кэш просто не переживёт перезапуск.
-        if let Some(locked) = dpapi(&fresh, true) {
-            let _ = std::fs::create_dir_all(root);
-            let _ = crate::atomic::write(&file, locked);
-        }
-        fresh
-    });
+    let (found, lasting) = load_key(root);
+    TEMPORARY.store(!lasting, Ordering::Relaxed);
     let _ = KEY.set(found);
+}
+
+/// Ключ и то, переживёт ли он перезапуск. Прежний файл ключа никогда не затирается:
+/// от него зависят сохранённые удалённые сообщения.
+fn load_key(root: &Path) -> ([u8; 32], bool) {
+    let file = root.join("vault.key");
+    match std::fs::read(&file) {
+        Ok(locked) => {
+            if let Some(key) = dpapi(&locked, false).and_then(|k| <[u8; 32]>::try_from(k).ok()) {
+                return (key, true);
+            }
+            // Не открылся (другой пользователь Windows, испорчен): откладываем в сторону.
+            if std::fs::rename(&file, free_name(&file, "old")).is_err() {
+                return (random(), false);
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        // Занят или недоступен: файл цел, в этот раз обходимся временным ключом.
+        Err(_) => return (random(), false),
+    }
+    let fresh: [u8; 32] = random();
+    let saved = dpapi(&fresh, true).is_some_and(|locked| std::fs::create_dir_all(root).and_then(|()| crate::atomic::write(&file, locked)).is_ok());
+    (fresh, saved)
+}
+
+/// `name.old`, а если занято — `name.old1`, `name.old2`…
+pub fn free_name(path: &Path, extension: &str) -> PathBuf {
+    let mut to = path.with_extension(extension);
+    let mut n = 1;
+    while to.exists() {
+        to = path.with_extension(format!("{extension}{n}"));
+        n += 1;
+    }
+    to
 }
 
 fn dpapi(data: &[u8], protect: bool) -> Option<Vec<u8>> {
@@ -111,6 +146,42 @@ impl Write for Writer {
 /// Целиком зашифрованный файл: для того, что программа создаёт сама (голосовое, вставленная картинка).
 pub fn write(path: &Path, data: &[u8]) -> io::Result<()> {
     Writer::create(path)?.write_all(data)
+}
+
+/// Заменяет файл зашифрованным с этим содержимым. Прежний остаётся на месте, пока новый
+/// не записан целиком и не прочитан обратно.
+pub fn replace(path: &Path, data: &[u8]) -> io::Result<()> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".seal");
+    let next = PathBuf::from(name);
+    let done = (|| {
+        let mut out = Writer::create(&next)?;
+        out.write_all(data)?;
+        out.file.sync_all()?;
+        drop(out);
+        if read(&next)? != data {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "written file differs"));
+        }
+        std::fs::rename(&next, path)
+    })();
+    if done.is_err() {
+        let _ = std::fs::remove_file(&next);
+    }
+    done
+}
+
+/// Шифрует открытый файл прошлых сборок на месте. Уже зашифрованный не трогает.
+pub fn seal_file(path: &Path) {
+    let Ok(mut reader) = open(path) else { return };
+    if reader.is_sealed() || !lasting() {
+        return;
+    }
+    let mut data = Vec::new();
+    let read = reader.read_to_end(&mut data);
+    drop(reader);
+    if read.is_ok() {
+        let _ = replace(path, &data);
+    }
 }
 
 /// Читает и зашифрованный файл кэша, и обычный файл пользователя.
@@ -294,6 +365,19 @@ mod tests {
         for gone in ["old.jpg", "a1/old.mp4", "foreign.jpg"] {
             assert!(!dir.join(gone).exists(), "{gone}");
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_unreadable_key_is_set_aside_not_overwritten() {
+        let dir = dir("key");
+        let (first, lasting) = load_key(&dir);
+        assert!(lasting);
+        assert_eq!(load_key(&dir), (first, true));
+        std::fs::write(dir.join("vault.key"), b"damaged").unwrap();
+        let (second, lasting) = load_key(&dir);
+        assert!(lasting && second != first);
+        assert_eq!(std::fs::read(dir.join("vault.old")).unwrap(), b"damaged");
         let _ = std::fs::remove_dir_all(dir);
     }
 

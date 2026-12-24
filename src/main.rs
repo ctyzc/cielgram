@@ -84,6 +84,8 @@ fn main() {
         vault::init(&data_dir());
         vault::sweep(&outgoing::temp_media());
         vault::sweep(&data_dir().join("avatars"));
+        history_cache::seal_old(&data_dir());
+        kept::seal_old(&data_dir());
     }
     vault::clear_opened();
     // Кэш переписок. В демо только по просьбе и в своей временной папке.
