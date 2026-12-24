@@ -7,6 +7,7 @@ mod account;
 mod me;
 mod atomic;
 mod audio;
+mod badges;
 mod bots;
 mod calc;
 mod calls;

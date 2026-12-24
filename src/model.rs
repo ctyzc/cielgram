@@ -291,6 +291,8 @@ pub enum Cmd {
     Edit { chat: i64, id: i32, text: String },
     React { chat: i64, id: i32, emoji: String, remove: bool },
     MarkRead { chat: i64 },
+    /// Упоминания в чате увидены.
+    ReadMentions { chat: i64 },
     /// Свои `api_id` и `api_hash` с my.telegram.org.
     Keys { id: String, hash: String },
     Mute { chat: i64, on: bool },
@@ -424,6 +426,10 @@ pub enum Event {
     Myself(i64),
     /// Группы и каналы, куда писать нельзя: весь список.
     ReadOnly(Vec<i64>),
+    /// Чаты, где есть непрочитанные упоминания: весь список.
+    Mentioned(Vec<i64>),
+    /// В этом сообщении меня упомянули; приходит перед ним самим.
+    Mention { chat: i64, id: i32 },
     /// Порядок закреплённых чатов сверху вниз.
     PinOrder(Vec<i64>),
     Info { chat: i64, info: ChatInfo },

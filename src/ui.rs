@@ -229,6 +229,10 @@ pub struct Cielgram {
     myself: Option<i64>,
     /// Где писать нельзя: вместо поля ввода кнопка звука.
     readonly: std::collections::HashSet<i64>,
+    /// Где есть непрочитанные упоминания.
+    mentions: std::collections::HashSet<i64>,
+    /// Последнее сообщение с упоминанием: о нём сообщаем и в чате без звука.
+    pinged: Option<(i64, i32)>,
     avatars: HashMap<i64, PathBuf>,
     /// Открытое контекстное меню: сообщение и точка клика в окне.
     menu: Option<(i32, Point<Pixels>)>,
@@ -442,7 +446,12 @@ impl Cielgram {
         let rx = tg.events.clone();
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(ev) = rx.recv().await {
-                if this.update_in(cx, |this, window, cx| this.on_event(ev, window, cx)).is_err() {
+                let handled = this.update_in(cx, |this, window, cx| {
+                    this.on_event(ev, window, cx);
+                    // Окно в трее не рисуется, а счётчик на значке должен быть верным.
+                    crate::tray::badge(crate::badges::total(&this.chats, &this.mentions));
+                });
+                if handled.is_err() {
                     break;
                 }
             }
@@ -533,6 +542,8 @@ impl Cielgram {
             jump_after: None,
             myself: None,
             readonly: Default::default(),
+            mentions: Default::default(),
+            pinged: None,
             avatars: HashMap::new(),
             menu: None,
             folders: Vec::new(),
@@ -856,6 +867,18 @@ impl Cielgram {
                 }
             }
             Event::Myself(id) => self.myself = Some(id),
+            Event::Mentioned(list) => {
+                // В режиме призрака отметки не уходят, и сервер вернёт уже увиденное: так и должно быть.
+                self.mentions = list.into_iter().collect();
+            }
+            Event::Mention { chat, id } => {
+                self.pinged = Some((chat, id));
+                if self.selected == Some(chat) && window_focused() {
+                    self.see_mentions(chat, true);
+                } else {
+                    self.mentions.insert(chat);
+                }
+            }
             Event::ReadOnly(list) => self.readonly = list.into_iter().collect(),
             Event::Joined { chat } => {
                 self.outside.remove(&chat);
@@ -1101,7 +1124,7 @@ impl Cielgram {
                     let seen = self.selected == Some(chat) && window_focused() && self.topic_shows(&m);
                     crate::model::bump_chat(&mut self.chats, chat, m.id, &text, m.date, m.outgoing, seen);
                 }
-                let muted = self.chats.iter().any(|c| c.id == chat && c.muted);
+                let muted = self.chats.iter().any(|c| c.id == chat && c.muted) && self.pinged != Some((chat, m.id));
                 // Скрытое фильтром не должно напоминать о себе.
                 let filtered = !m.outgoing && self.filters.list.borrow().matches(chat, &m.text);
                 if !m.outgoing {
@@ -1294,6 +1317,13 @@ impl Cielgram {
     }
 
     /// Щелчок по уведомлению открывает его чат, если поверх переписки нет окна с несохранённым.
+    /// Упоминания увидены. `fresh` — пришло в открытый чат и в списке ещё не отмечено.
+    fn see_mentions(&mut self, chat: i64, fresh: bool) {
+        if (self.mentions.remove(&chat) || fresh) && !crate::settings::ghost() {
+            let _ = self.tg.cmds.send(Cmd::ReadMentions { chat });
+        }
+    }
+
     fn open_notified(&mut self, chat: i64, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_open {
             self.settings_open = false;
@@ -1481,6 +1511,7 @@ impl Cielgram {
     /// Открытый чат увидели: снимаем счётчик. В режиме призрака отметка на сервер не уйдёт.
     fn mark_seen(&mut self, cx: &mut Context<Self>) {
         let Some(chat) = self.selected else { return };
+        self.see_mentions(chat, false);
         if self.is_forum(chat) {
             self.read_topic(chat);
             cx.notify();
@@ -1510,6 +1541,7 @@ impl Cielgram {
         let draft = self.drafts.get(id).to_string();
         self.compose.update(cx, |s, cx| s.set_value(draft, window, cx));
         self.selected = Some(id);
+        self.see_mentions(id, false);
         self.ready.remove(&id);
         let was_detached = self.detached.remove(&id);
         if !self.is_forum(id) && (was_detached || !self.loaded.contains(&id)) {
@@ -2592,6 +2624,9 @@ impl Cielgram {
                                     .text_color(c(theme::DIALOG_TEXT))
                                     .child(preview),
                             )
+                            .children(self.mentions.contains(&chat.id).then(|| {
+                                div().flex_none().min_w(px(20.)).flex().justify_center().rounded_full().bg(c(theme::FG)).text_color(c(theme::OUT_FG)).text_xs().child("@")
+                            }))
                             .children((chat.unread > 0 || chat.unread_mark).then(|| {
                                 div()
                                     .flex_none()
@@ -2788,6 +2823,7 @@ impl Cielgram {
             names.extend(self.folders.iter().map(|f| f.title.clone()));
             for (i, name) in names.into_iter().enumerate() {
                 let active = self.folder == i;
+                let badge = crate::badges::folder(&self.chats, i.checked_sub(1).and_then(|i| self.folders.get(i)), &self.mentions);
                 tabs = tabs.child(
                     div()
                         .id(("folder", i))
@@ -2804,7 +2840,9 @@ impl Cielgram {
                             this.folder = i;
                             cx.notify();
                         }))
-                        .child(name)
+                        .child(div().flex().items_center().gap_1().child(name).children(badge.map(|(n, quiet)| {
+                            div().px(px(5.)).rounded_full().bg(c(if quiet { theme::BADGE_MUTED } else { theme::FG })).text_color(c(theme::OUT_FG)).text_xs().child(n.to_string())
+                        })))
                         .child(div().relative().h(px(3.)).child(motion::Highlight { on: active, color: theme::FG })),
                 );
             }

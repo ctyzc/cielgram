@@ -907,6 +907,10 @@ async fn run(
                                 stale.notify_one();
                             }
                         }
+                        if m.mentioned() && !m.outgoing() {
+                            let shown = migrated::shown(&m);
+                            let _ = tx.send(Event::Mention { chat: shown.chat, id: shown.id }).await;
+                        }
                         let _ = tx.send(Event::New(to_msg(&m))).await;
                     }
                     Ok(Update::MessageEdited(m)) => {
@@ -1209,6 +1213,7 @@ async fn send_dialogs(
     // Список из прошлого запуска уже на экране: неполным его не заменяем.
     let mut early = !DATA.get().is_some_and(|d| d.join("chats.json").exists());
     let mut readonly = Vec::new();
+    let mut mentioned = Vec::new();
     while let Some(d) = it.next().await? {
         let id = d.peer_id().bot_api_dialog_id_unchecked();
         if let Ok(mut r) = refs.lock() {
@@ -1219,6 +1224,9 @@ async fn send_dialogs(
             grammers_client::tl::enums::Dialog::Dialog(x) => (x.unread_count, x.read_outbox_max_id),
             _ => (0, 0),
         };
+        if matches!(&d.raw, grammers_client::tl::enums::Dialog::Dialog(x) if x.unread_mentions_count > 0) {
+            mentioned.push(id);
+        }
         let kind = match d.peer() {
             grammers_client::peer::Peer::User(u) if u.is_bot() => ChatKind::Bot,
             grammers_client::peer::Peer::User(u) if u.contact() => ChatKind::Contact,
@@ -1281,7 +1289,7 @@ async fn send_dialogs(
         }
     }
     // Архив Telegram отдаёт отдельным запросом.
-    match archived_dialogs(client, refs, &chats, &mut readonly).await {
+    match archived_dialogs(client, refs, &chats, &mut readonly, &mut mentioned).await {
         Ok(more) => chats.extend(more),
         Err(e) => {
             let _ = tx.send(Event::Error(tf!("Не удалось загрузить архив: {e}", "Could not load the archive: {e}"))).await;
@@ -1291,6 +1299,7 @@ async fn send_dialogs(
         save_json(&d.join("chats.json"), &chats);
     }
     let _ = tx.send(Event::ReadOnly(readonly)).await;
+    let _ = tx.send(Event::Mentioned(mentioned)).await;
     let _ = tx.send(Event::Chats(chats)).await;
     log_slow("Dialogs", started.elapsed());
     Ok(())
@@ -1323,7 +1332,7 @@ fn is_muted(s: &grammers_client::tl::enums::PeerNotifySettings) -> bool {
 }
 
 /// Чаты из архива (папка 1), до ста самых свежих.
-async fn archived_dialogs(client: &Client, refs: &Refs, have: &[Chat], readonly: &mut Vec<i64>) -> anyhow::Result<Vec<Chat>> {
+async fn archived_dialogs(client: &Client, refs: &Refs, have: &[Chat], readonly: &mut Vec<i64>, mentioned: &mut Vec<i64>) -> anyhow::Result<Vec<Chat>> {
     use grammers_client::tl;
     use grammers_session::types::{PeerAuth, PeerId};
     let mut request = tl::functions::messages::GetDialogs {
@@ -1402,6 +1411,9 @@ async fn archived_dialogs(client: &Client, refs: &Refs, have: &[Chat], readonly:
                 continue;
             }
             let Some((pid, name, kind, username, hash)) = peers.get(&id).cloned() else { continue };
+            if d.unread_mentions_count > 0 {
+                mentioned.push(id);
+            }
             if let Ok(mut r) = refs.lock() {
                 r.insert(id, PeerRef { id: pid, auth: PeerAuth::from_hash(hash) });
             }
@@ -1874,6 +1886,10 @@ async fn handle_cmd(
             }
         }
         Cmd::PinChat { chat, on } => live::pin_chat(client, tx, refs, chat, on).await?,
+        Cmd::ReadMentions { chat } => {
+            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
+            client.invoke(&tl::functions::messages::ReadMentions { peer: peer.into(), top_msg_id: None }).await?;
+        }
         Cmd::MuteFor { chat, seconds } => live::mute_for(client, tx, refs, chat, seconds).await?,
         Cmd::Mute { chat, on } => {
             live::forget_mute(chat);
@@ -2140,6 +2156,8 @@ pub fn demo() -> Handle {
                 Folder { id: 2, title: "Группы".into(), groups: true, ..Default::default() },
             ];
             let _ = ev_tx.send(Event::Folders(folders)).await;
+            // Во второй демо-переписке меня упомянули.
+            let _ = ev_tx.send(Event::Mentioned(vec![2])).await;
             if heavy::on() {
                 heavy::avatars(&ev_tx).await;
             }
