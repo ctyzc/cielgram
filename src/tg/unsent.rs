@@ -18,6 +18,11 @@ pub fn queued(cmd: &Cmd) {
     }
 }
 
+/// Поток аккаунта остановлен: всё, что стояло в его очереди, уже никуда не уйдёт.
+pub fn reset() {
+    COUNT.store(0, Ordering::SeqCst);
+}
+
 pub fn count() -> usize {
     COUNT.load(Ordering::SeqCst)
 }
@@ -53,5 +58,11 @@ mod tests {
         assert_eq!(count(), before + 1);
         drop(Guard::of(&send));
         assert_eq!(count(), before);
+        // Очередь брошенного потока не висит на следующем аккаунте.
+        queued(&send);
+        reset();
+        assert_eq!(count(), 0);
+        drop(Guard::of(&send));
+        assert_eq!(count(), 0);
     }
 }

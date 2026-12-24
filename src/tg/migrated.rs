@@ -48,10 +48,7 @@ pub(super) fn shown(m: &Message) -> Shown {
     let chat = m.peer_id().bot_api_dialog_id_unchecked();
     let reply_chat = match &m.raw {
         tl::enums::Message::Message(x) => match &x.reply_to {
-            Some(tl::enums::MessageReplyHeader::Header(h)) => match &h.reply_to_peer_id {
-                Some(tl::enums::Peer::Chat(c)) => PeerId::chat(c.chat_id).map(|p| p.bot_api_dialog_id_unchecked()),
-                _ => None,
-            },
+            Some(tl::enums::MessageReplyHeader::Header(h)) => h.reply_to_peer_id.as_ref().map(|p| super::faces::peer_id(p).bot_api_dialog_id_unchecked()),
             _ => None,
         },
         _ => None,

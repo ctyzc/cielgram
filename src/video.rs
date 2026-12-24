@@ -4,7 +4,10 @@
 use crate::lang::tr;
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, mpsc},
+    sync::{
+        Arc, mpsc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -24,6 +27,7 @@ use windows::{
 use std::io::{Read as _, Seek as _, SeekFrom};
 
 use crate::model::fmt_duration;
+use crate::stream::Stream;
 
 /// Больше этого кадр не декодируем: окну хватает, а памяти и процессора уходит меньше.
 const MAX_FRAME: (u32, u32) = (1280, 720);
@@ -71,20 +75,35 @@ fn init_thread() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Откуда декодер берёт файл.
+#[derive(Clone)]
+enum Input {
+    File(PathBuf),
+    /// Ещё качается; флаг отпускает чтение, ждущее куска, когда эти декодеры уже не нужны.
+    Stream(Arc<Stream>, Arc<AtomicBool>),
+}
+
 /// Открывает файл и оставляет включённым один поток: первый видео или первый звук.
-fn reader(path: &Path, stream: u32) -> anyhow::Result<IMFSourceReader> {
+fn reader(input: &Input, stream: u32) -> anyhow::Result<IMFSourceReader> {
     unsafe {
         let mut attrs = None;
         MFCreateAttributes(&mut attrs, 1)?;
         let attrs = attrs.ok_or_else(|| anyhow::anyhow!(tr("нет атрибутов", "no attributes")))?;
         attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
         // Свой файл из кэша зашифрован: декодер читает его через наш поток, в памяти.
-        let reader = if crate::vault::is_sealed(path) {
-            let stream: IStream = Sealed(std::sync::Mutex::new(crate::vault::open(path)?)).into();
-            let bytes = MFCreateMFByteStreamOnStream(&stream)?;
-            MFCreateSourceReaderFromByteStream(&bytes, &attrs)?
-        } else {
-            MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs)?
+        let ours: Option<Box<dyn Content>> = match input {
+            Input::File(path) if crate::vault::is_sealed(path) => Some(Box::new(crate::vault::open(path)?)),
+            Input::File(_) => None,
+            Input::Stream(stream, cancel) => Some(Box::new(crate::stream::cursor(stream, cancel.clone())?)),
+        };
+        let reader = match (ours, input) {
+            (Some(content), _) => {
+                let stream: IStream = Sealed(std::sync::Mutex::new(content)).into();
+                let bytes = MFCreateMFByteStreamOnStream(&stream)?;
+                MFCreateSourceReaderFromByteStream(&bytes, &attrs)?
+            }
+            (None, Input::File(path)) => MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs)?,
+            (None, Input::Stream(..)) => anyhow::bail!(tr("нет файла", "no file")),
         };
         reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
         reader.SetStreamSelection(stream, true)?;
@@ -92,9 +111,26 @@ fn reader(path: &Path, stream: u32) -> anyhow::Result<IMFSourceReader> {
     }
 }
 
+/// Содержимое, которое мы отдаём декодеру сами.
+trait Content: std::io::Read + std::io::Seek + Send {
+    fn size(&self) -> u64;
+}
+
+impl Content for crate::vault::Reader {
+    fn size(&self) -> u64 {
+        self.len()
+    }
+}
+
+impl Content for crate::stream::Cursor {
+    fn size(&self) -> u64 {
+        self.len()
+    }
+}
+
 /// Зашифрованный файл кэша глазами Windows: обычный поток только для чтения.
 #[implement(IStream)]
-struct Sealed(std::sync::Mutex<crate::vault::Reader>);
+struct Sealed(std::sync::Mutex<Box<dyn Content>>);
 
 impl ISequentialStream_Impl for Sealed_Impl {
     fn Read(&self, pv: *mut core::ffi::c_void, cb: u32, pcbread: *mut u32) -> HRESULT {
@@ -136,7 +172,7 @@ impl IStream_Impl for Sealed_Impl {
     }
 
     fn Stat(&self, stat: *mut STATSTG, _: &STATFLAG) -> windows::core::Result<()> {
-        let size = self.0.lock().map_err(|_| windows::core::Error::from(E_FAIL))?.len();
+        let size = self.0.lock().map_err(|_| windows::core::Error::from(E_FAIL))?.size();
         if stat.is_null() {
             return Err(E_INVALIDARG.into());
         }
@@ -207,9 +243,16 @@ impl VideoStream {
         Self::open_within(path, MAX_FRAME, u32::MAX)
     }
 
+    fn open_input(input: &Input) -> anyhow::Result<Self> {
+        Self::over(reader(input, VIDEO)?, MAX_FRAME, u32::MAX)
+    }
+
     /// Кадры не больше `fit`; файл со стороной больше `largest` не открывается.
     fn open_within(path: &Path, fit: (u32, u32), largest: u32) -> anyhow::Result<Self> {
-        let reader = reader(path, VIDEO)?;
+        Self::over(reader(&Input::File(path.to_path_buf()), VIDEO)?, fit, largest)
+    }
+
+    fn over(reader: IMFSourceReader, fit: (u32, u32), largest: u32) -> anyhow::Result<Self> {
         unsafe {
             let native = reader.GetNativeMediaType(VIDEO, 0)?;
             let size = native.GetUINT64(&MF_MT_FRAME_SIZE)?;
@@ -279,8 +322,8 @@ struct AudioStream {
 }
 
 impl AudioStream {
-    fn open(path: &Path) -> anyhow::Result<Self> {
-        let reader = reader(path, AUDIO)?;
+    fn open(input: &Input) -> anyhow::Result<Self> {
+        let reader = reader(input, AUDIO)?;
         unsafe {
             let out = MFCreateMediaType()?;
             out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
@@ -313,16 +356,30 @@ struct Track {
     chunk: std::vec::IntoIter<f32>,
     channels: std::num::NonZero<u16>,
     rate: std::num::NonZero<u32>,
+    /// Сколько отсчётов тишины вставлено, пока звука не было: в позицию они не входят.
+    silent: Arc<AtomicU64>,
+    /// Остаток тишины до конца кадра по всем каналам.
+    quiet: u16,
 }
 
 impl Iterator for Track {
     type Item = f32;
+    /// Не ждёт: это поток вывода звука, и ждать сеть в нём нельзя.
     fn next(&mut self) -> Option<f32> {
         loop {
+            if self.quiet > 0 {
+                self.quiet -= 1;
+                self.silent.fetch_add(1, Ordering::Relaxed);
+                return Some(0.0);
+            }
             if let Some(v) = self.chunk.next() {
                 return Some(v);
             }
-            self.chunk = self.rx.recv().ok()?.into_iter();
+            match self.rx.try_recv() {
+                Ok(chunk) => self.chunk = chunk.into_iter(),
+                Err(mpsc::TryRecvError::Empty) => self.quiet = self.channels.get(),
+                Err(mpsc::TryRecvError::Disconnected) => return None,
+            }
         }
     }
 }
@@ -352,13 +409,17 @@ pub struct Session {
 /// Открывает файл и запускает декодирование с позиции `from`.
 /// Ждёт ответа декодеров, поэтому вызывать из фонового потока.
 pub fn open(path: &Path, from: Duration) -> anyhow::Result<Session> {
+    open_input(Input::File(path.to_path_buf()), from)
+}
+
+fn open_input(input: Input, from: Duration) -> anyhow::Result<Session> {
     let (frame_tx, frames) = mpsc::sync_channel::<RawFrame>(3);
     let (head_tx, head_rx) = mpsc::channel::<anyhow::Result<Duration>>();
-    let file = path.to_path_buf();
+    let file = input.clone();
     std::thread::Builder::new().name("video".into()).spawn(move || {
         let start = || -> anyhow::Result<(VideoStream, Duration)> {
             init_thread()?;
-            let stream = VideoStream::open(&file)?;
+            let stream = VideoStream::open_input(&file)?;
             let total = unsafe {
                 stream
                     .reader
@@ -390,7 +451,7 @@ pub fn open(path: &Path, from: Duration) -> anyhow::Result<Session> {
 
     let (sound_tx, sound) = mpsc::sync_channel::<Vec<f32>>(16);
     let (track_tx, track_rx) = mpsc::channel::<Option<(u16, u32)>>();
-    let file = path.to_path_buf();
+    let file = input;
     std::thread::Builder::new().name("video-audio".into()).spawn(move || {
         let start = || -> anyhow::Result<AudioStream> {
             init_thread()?;
@@ -421,9 +482,23 @@ pub fn open(path: &Path, from: Duration) -> anyhow::Result<Session> {
             chunk: Vec::new().into_iter(),
             channels: std::num::NonZero::new(channels)?,
             rate: std::num::NonZero::new(rate)?,
+            silent: Default::default(),
+            quiet: 0,
         })
     });
     Ok(Session { frames, audio, total })
+}
+
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        if let Some(s) = &self.stream {
+            // Просили сохранить — докачиваем и без окна.
+            if !s.save.load(Ordering::Relaxed) {
+                s.close();
+            }
+        }
+    }
 }
 
 /// Что сообщить Telegram об отправляемом видео: размеры, длину и маленькую обложку (JPEG).
@@ -538,6 +613,20 @@ pub fn poster(path: &Path, to: &Path) -> anyhow::Result<()> {
 /// Открытое окно просмотра.
 pub struct Viewer {
     pub path: PathBuf,
+    /// Файл ещё качается: играем из него по мере загрузки.
+    pub stream: Option<Arc<Stream>>,
+    /// Отпускает декодеры, ждущие куска, при перемотке и закрытии.
+    cancel: Arc<AtomicBool>,
+    /// Тишина, вставленная в звук текущих декодеров.
+    silent: Arc<AtomicU64>,
+    /// Отсчётов звука в секунду, по всем каналам.
+    per_second: f64,
+    /// Декодер не смог открыть этот формат: ждём весь файл и отдаём другой программе.
+    pub unsupported: bool,
+    /// Кадров нет с этого момента: ждём сеть.
+    starved: Option<Instant>,
+    /// Что из загрузки уже нарисовано.
+    shown: (u8, bool),
     /// Растёт при каждой перемотке: старые таймеры и открытия по нему отсеиваются.
     pub generation: u64,
     pub total: Duration,
@@ -562,6 +651,13 @@ impl Viewer {
     pub fn new(path: PathBuf, total: Duration) -> Self {
         Self {
             path,
+            stream: None,
+            cancel: Default::default(),
+            silent: Default::default(),
+            per_second: 1.0,
+            unsupported: false,
+            starved: None,
+            shown: (0, false),
             generation: 0,
             total,
             saved: false,
@@ -582,6 +678,9 @@ impl Viewer {
     /// Останавливает декодеры перед открытием с позиции `from`. Последний кадр остаётся на экране.
     pub fn rewind(&mut self, from: Duration) {
         self.generation += 1;
+        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel = Default::default();
+        self.starved = None;
         self.sound = None;
         self.frames = None;
         self.next = None;
@@ -591,12 +690,44 @@ impl Viewer {
         self.ended = false;
     }
 
+    /// Открытие файла для текущей позиции; выполняется в фоновом потоке.
+    pub fn opener(&self) -> impl FnOnce() -> anyhow::Result<Session> + Send + use<> {
+        let input = match &self.stream {
+            Some(s) if !s.done() => Input::Stream(s.clone(), self.cancel.clone()),
+            _ => Input::File(self.path.clone()),
+        };
+        let from = self.from;
+        move || open_input(input, from)
+    }
+
+    /// Ещё нечего открывать: ждём, пока станет известно, откуда качать.
+    pub fn pending(&self) -> bool {
+        self.stream.is_none() && self.path.as_os_str().is_empty()
+    }
+
+    /// Доля файла, скачанная сейчас; `None`, если он уже весь на диске.
+    pub fn loading(&self) -> Option<u8> {
+        self.stream.as_ref().filter(|s| !s.done()).map(|s| s.percent())
+    }
+
+    fn buffering(&self) -> bool {
+        self.starved.is_some_and(|since| since.elapsed() > Duration::from_millis(400))
+    }
+
+    /// Изменилось ли то, что рисуется о загрузке.
+    pub fn loading_changed(&mut self) -> bool {
+        let now = (self.loading().unwrap_or(100), self.buffering());
+        std::mem::replace(&mut self.shown, now) != now
+    }
+
     pub fn start(&mut self, session: Session) {
         if !session.total.is_zero() {
             self.total = session.total;
         }
         self.frames = Some(session.frames);
         if let Some(track) = session.audio {
+            self.silent = track.silent.clone();
+            self.per_second = track.rate.get() as f64 * track.channels.get() as f64;
             if self.device.is_none() {
                 // Без устройства вывода показываем видео без звука.
                 self.device = DeviceSinkBuilder::open_default_sink().ok().map(|mut d| {
@@ -634,6 +765,9 @@ impl Viewer {
         if self.next.is_none() {
             self.next = frames.try_recv().ok();
         }
+        // Кадры кончились раньше загрузки: сеть не успевает.
+        let starving = self.next.is_none() && self.stream.as_ref().is_some_and(|s| !s.done() && s.error().is_none());
+        self.starved = if starving && !self.paused { self.starved.or_else(|| Some(Instant::now())) } else { None };
         // Часы пускаем с первым кадром после открытия, чтобы звук не убежал вперёд.
         let starting = self.since.is_none() && self.next.is_some();
         if starting {
@@ -644,7 +778,12 @@ impl Viewer {
             if !self.paused {
                 // Главные часы — звук; если его нет или он кончился раньше, идём по системным.
                 self.pos = match &self.sound {
-                    Some(p) if !p.empty() => self.from + p.get_pos(),
+                    Some(p) if !p.empty() => {
+                        let silent = self.silent.load(Ordering::Relaxed) as f64 / self.per_second;
+                        (self.from + p.get_pos().saturating_sub(Duration::from_secs_f64(silent))).max(self.pos)
+                    }
+                    // Без звука во время ожидания время стоит.
+                    _ if starving => self.pos,
                     _ => self.pos + t.elapsed(),
                 };
             }
@@ -728,7 +867,6 @@ pub enum Action {
     /// Доля от всей длины, от 0 до 1.
     Seek(f32),
     Save,
-    External,
 }
 
 /// Окно просмотра поверх всего приложения.
@@ -745,8 +883,12 @@ pub fn overlay(v: &Viewer, focus: &FocusHandle, on: impl Fn(Action, &mut Window,
     let part = if v.total.is_zero() { 0.0 } else { (v.pos.as_secs_f32() / v.total.as_secs_f32()).clamp(0.0, 1.0) };
     // Полоса из равных отрезков: клик по отрезку перематывает на него.
     const STEPS: usize = 100;
+    let stream = v.stream.as_ref().filter(|s| !s.done());
     let bar = div().flex_1().flex().items_center().h(px(20.)).children((0..STEPS).map(|i| {
-        let done = (i as f32 + 0.5) / STEPS as f32 <= part;
+        let at = (i as f32 + 0.5) / STEPS as f32;
+        let done = at <= part;
+        // Скачанное впереди видно чуть ярче пустого.
+        let shade = if done { 0.9 } else if stream.is_some_and(|s| s.has(at)) { 0.5 } else { 0.25 };
         div()
             .id(("seek", i))
             .flex_1()
@@ -755,7 +897,7 @@ pub fn overlay(v: &Viewer, focus: &FocusHandle, on: impl Fn(Action, &mut Window,
             .items_center()
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, act(Action::Seek(i as f32 / STEPS as f32)))
-            .child(div().w_full().h(px(4.)).bg(hsla(0., 0., 1.0, if done { 0.9 } else { 0.25 })))
+            .child(div().w_full().h(px(4.)).bg(hsla(0., 0., 1.0, shade)))
     }));
     let screen = div()
         .id("video-screen")
@@ -766,16 +908,34 @@ pub fn overlay(v: &Viewer, focus: &FocusHandle, on: impl Fn(Action, &mut Window,
         .justify_center()
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, act(Action::Toggle));
+    let failed = v.stream.as_ref().and_then(|s| s.error());
+    let percent = v.loading();
+    let note: Option<String> = if let Some(e) = &failed {
+        Some(tf!("Не удалось загрузить видео: {e}", "Could not load the video: {e}"))
+    } else if v.unsupported {
+        let p = percent.unwrap_or(100);
+        Some(tf!("Это видео откроется в другой программе после загрузки: {p}%", "This video will open in another program once loaded: {p}%"))
+    } else if v.image.is_none() || v.buffering() {
+        Some(percent.map_or_else(|| tr("загрузка…", "loading…").to_string(), |p| tf!("загрузка… {p}%", "loading… {p}%")))
+    } else {
+        None
+    };
+    let screen = screen.relative().text_color(hsla(0., 0., 1.0, 0.95));
     let screen = match &v.image {
         Some(frame) => screen.child(img(ImageSource::from(frame.clone())).size_full().object_fit(ObjectFit::Contain)),
-        None => screen.text_color(hsla(0., 0., 1.0, 0.8)).child(tr("загрузка…", "loading…")),
+        None => screen,
     };
+    let screen = screen.children(note.map(|n| div().absolute().inset_0().flex().items_center().justify_center().child(div().px_3().py_1().rounded_full().bg(hsla(0., 0., 0.0, 0.6)).child(n))));
     let time = |d: Duration| fmt_duration(d.as_secs_f32().round() as i32);
     div()
         .id("video-viewer")
         .track_focus(focus)
         .on_key_down(move |ev, w, cx| match ev.keystroke.key.as_str() {
-            "escape" => keys(Action::Close, w, cx),
+            // Esc только закрывает ролик: дальше не идёт, иначе общий обработчик закрыл бы и переписку.
+            "escape" => {
+                cx.stop_propagation();
+                keys(Action::Close, w, cx);
+            }
             "space" => keys(Action::Toggle, w, cx),
             _ => {}
         })
@@ -792,8 +952,16 @@ pub fn overlay(v: &Viewer, focus: &FocusHandle, on: impl Fn(Action, &mut Window,
                 .flex()
                 .justify_end()
                 .gap_2()
-                .child(button("video-save", if v.saved { tr("Сохранено в «Загрузки»", "Saved to Downloads") } else { tr("Сохранить", "Save") }).on_mouse_down(MouseButton::Left, act(Action::Save)))
-                .child(button("video-external", tr("Другой плеер", "Other player")).on_mouse_down(MouseButton::Left, act(Action::External)))
+                .children((failed.is_none() && !v.pending()).then(|| {
+                    let label = if v.saved {
+                        tr("Сохранено в «Загрузки»", "Saved to Downloads")
+                    } else if stream.is_some_and(|s| s.save.load(Ordering::Relaxed)) {
+                        tr("Сохранится после загрузки", "Will be saved once loaded")
+                    } else {
+                        tr("Сохранить", "Save")
+                    };
+                    button("video-save", label).on_mouse_down(MouseButton::Left, act(Action::Save))
+                }))
                 .child(button("video-close", tr("✕ Закрыть", "✕ Close")).on_mouse_down(MouseButton::Left, act(Action::Close))),
         )
         .child(screen)
@@ -869,7 +1037,7 @@ pub fn thumb(
 #[cfg(test)]
 mod tests {
     // Не `*`: вместе с ним пришёл бы макрос `test` из gpui.
-    use super::{Duration, MAX_FRAME, Path, cache_ext, gif_frames, open, scaled};
+    use super::{Duration, Input, MAX_FRAME, Path, Stream, cache_ext, gif_frames, init_thread, make_demo, make_demo_of, open, open_input, scaled};
 
     #[test]
     fn extension_is_from_a_fixed_list() {
@@ -901,6 +1069,53 @@ mod tests {
         let s = open(&path, Duration::from_secs(2)).unwrap();
         let f = s.frames.recv_timeout(Duration::from_secs(10)).unwrap();
         assert!(f.pts >= Duration::from_millis(1900), "{:?}", f.pts);
+    }
+
+    #[test]
+    fn a_video_plays_while_it_is_still_loading() {
+        init_thread().unwrap();
+        let dir = std::env::temp_dir().join(format!("ciel-test-streaming-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let plain = dir.join("source.mp4");
+        make_demo(&plain).unwrap();
+        let data = std::fs::read(&plain).unwrap();
+        let stream = Stream::new(dir.join("video.mp4"), data.len() as u64, 4096).unwrap();
+        // Открытие само ждёт нужные куски, пока их подают.
+        let server = crate::stream::serve(&stream, data, Duration::from_millis(5));
+        let s = open_input(Input::Stream(stream.clone(), Default::default()), Duration::from_secs(2)).unwrap();
+        assert!(s.audio.is_some());
+        assert!(s.total >= Duration::from_secs(3));
+        let frame = s.frames.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(frame.pts >= Duration::from_millis(1900));
+        while s.frames.recv_timeout(Duration::from_secs(10)).is_ok() {}
+        server.join().unwrap();
+        assert!(stream.done());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_long_video_starts_and_seeks_without_the_whole_file() {
+        init_thread().unwrap();
+        let dir = std::env::temp_dir().join(format!("ciel-test-long-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let plain = dir.join("source.mp4");
+        make_demo_of(&plain, 120).unwrap();
+        let data = std::fs::read(&plain).unwrap();
+        for from in [0, 90] {
+            let stream = Stream::new(dir.join(format!("video{from}.mp4")), data.len() as u64, 16 * 1024).unwrap();
+            let server = crate::stream::serve_wanted(&stream, data.clone());
+            let s = open_input(Input::Stream(stream.clone(), Default::default()), Duration::from_secs(from)).unwrap();
+            let frame = s.frames.recv_timeout(Duration::from_secs(30)).unwrap();
+            let loaded = stream.percent();
+            assert!(frame.pts + Duration::from_millis(100) >= Duration::from_secs(from));
+            stream.close();
+            server.join().unwrap();
+            // Декодер берёт начало, оглавление в конце и место, с которого играет; середину не трогает.
+            let have = stream.lock().have.clone();
+            let middle = &have[have.len() / 4..have.len() / 2];
+            assert!(middle.iter().all(|h| !h), "from {from} s: {loaded}% of {} bytes loaded", data.len());
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -948,6 +1163,11 @@ mod tests {
 /// Четыре секунды: бегущая полоса и тихий тон, H.264 + AAC.
 #[cfg(test)]
 fn make_demo(path: &Path) -> anyhow::Result<()> {
+    make_demo_of(path, 4)
+}
+
+#[cfg(test)]
+fn make_demo_of(path: &Path, seconds: u64) -> anyhow::Result<()> {
     const W: u32 = 320;
     const H: u32 = 240;
     const FPS: u64 = 25;
@@ -1002,7 +1222,7 @@ fn make_demo(path: &Path) -> anyhow::Result<()> {
             writer.WriteSample(stream, &sample)?;
             Ok(())
         };
-        let total = 4 * FPS;
+        let total = seconds * FPS;
         for n in 0..total {
             let bar = (n * W as u64 / total) as u32;
             let mut frame = Vec::with_capacity((W * H * 4) as usize);

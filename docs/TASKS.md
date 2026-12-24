@@ -11,7 +11,7 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) first: it explains the `Cmd` / `Event` r
 | 1–8 | Forwarding, mentions, link previews, pasting images, voice and video players, albums, emoji ✅ | | |
 | 9 | GIF and animated stickers ✅ | | |
 | 10–13 | Mute and archive, drafts, jump to a message, QR login ✅ | | |
-| 14 | Several accounts in one window | L | yes |
+| 14 | Several accounts in one window ✅ (not yet tried on a real account) | | |
 | 15 | Create and manage groups and channels ✅ | | |
 | 16 | SOCKS5 and MTProxy ✅ (not yet tried with a real MTProxy) | | |
 | 17–21 | Settings, download progress, kept messages, ghost mode, installer and auto-update ✅ | | |
@@ -24,10 +24,6 @@ Done tasks are kept as one line each; their history is in git.
 
 ---
 
-## 14. Several accounts / Несколько аккаунтов
-**What:** switch between accounts without restarting; each has its own session directory, caches and drafts.
-**Where:** `data_dir()` in `src/main.rs`, `spawn` in `src/tg/mod.rs`, an account switcher in the settings sidebar. Every global cache in `src/tg` must be emptied on a switch: access keys differ between accounts and message numbers repeat.
-**Done when:** two accounts can be signed in and switched, and nothing of one shows up in the other. Coordinate in the issue first: there is work in progress.
 
 ## 22. Tests for helpers / Тесты помощников
 **Where:** `spans()`, `media_info()`, `service_text()` in `src/tg/mod.rs`; move the pure parts into functions that take plain data.

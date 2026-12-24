@@ -23,6 +23,11 @@ fn proxy_warning() -> &'static str {
     )
 }
 
+/// Идёт ли разговор: звонок в любом состоянии, кроме оконченного.
+fn running(view: Option<&View>) -> bool {
+    view.is_some_and(|v| !matches!(v.stage, Stage::Ended(_)))
+}
+
 #[derive(Default)]
 pub(super) struct CallUi {
     view: Option<View>,
@@ -42,6 +47,10 @@ impl CallUi {
 }
 
 impl Cielgram {
+    pub(super) fn in_call(&self) -> bool {
+        running(self.call.view.as_ref())
+    }
+
     fn call_request(&mut self, r: Request) {
         let _ = self.tg.cmds.send(Cmd::Call(r));
     }
@@ -61,7 +70,7 @@ impl Cielgram {
 
     /// Кнопка в шапке личного чата с человеком.
     pub(super) fn call_button(&self, id: i64, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let person = self.myself != Some(id) && self.chats.iter().any(|c| c.id == id && matches!(c.kind, ChatKind::Contact | ChatKind::NonContact));
+        let person = self.myself != Some(id) && id != crate::replies::CHAT && self.chats.iter().any(|c| c.id == id && matches!(c.kind, ChatKind::Contact | ChatKind::NonContact));
         person.then(|| {
             mac::icon_button("call-start", IconName::Phone).on_click(cx.listener(move |this, _, _, cx| this.start_call(id, cx)))
         })
@@ -293,5 +302,20 @@ impl Cielgram {
                     .into_any_element()
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Stage, View, running};
+
+    #[test]
+    fn a_call_counts_until_it_has_ended() {
+        let view = |stage| View { call: 1, user: 2, outgoing: false, video: false, stage, emojis: String::new(), muted: false, since: None, trouble: None, other: None };
+        assert!(!running(None));
+        for stage in [Stage::Calling, Stage::Ringing, Stage::Incoming, Stage::Connecting, Stage::Active] {
+            assert!(running(Some(&view(stage))));
+        }
+        assert!(!running(Some(&view(Stage::Ended(String::new())))));
     }
 }

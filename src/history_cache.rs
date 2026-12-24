@@ -21,7 +21,8 @@ const MAX_BYTES: u64 = 20 << 20;
 /// Файл больше этого не читается.
 const MAX_FILE: u64 = 4 << 20;
 
-static DIR: OnceLock<PathBuf> = OnceLock::new();
+/// Папка кэша открытого аккаунта.
+static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// Запись и очистка не пересекаются.
 static DISK: Mutex<()> = Mutex::new(());
 /// Растёт при очистке: поставленное в очередь до неё не записывается.
@@ -32,18 +33,27 @@ fn disk() -> MutexGuard<'static, ()> {
     DISK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Без вызова кэша нет (так в обычном демо-режиме).
+fn current() -> Option<PathBuf> {
+    DIR.lock().ok()?.clone()
+}
+
+/// Без вызова кэша нет (так в обычном демо-режиме). При смене аккаунта вызывается заново:
+/// недописанное для прежнего отбрасывается.
 pub fn init(dir: PathBuf) {
-    let _ = DIR.set(dir);
+    let _lock = disk();
+    GENERATION.fetch_add(1, Ordering::SeqCst);
+    if let Ok(mut d) = DIR.lock() {
+        *d = Some(dir);
+    }
 }
 
 pub fn load(chat: i64) -> Option<Vec<Msg>> {
-    read(DIR.get()?, chat)
+    read(&current()?, chat)
 }
 
 /// Запоминает хвост переписки. Пишет отдельный поток, чтобы окно не ждало диск.
 pub fn save(chat: i64, msgs: &[Msg]) {
-    if DIR.get().is_none() {
+    if current().is_none() {
         return;
     }
     let writer = WRITER.get_or_init(|| {
@@ -55,14 +65,14 @@ pub fn save(chat: i64, msgs: &[Msg]) {
                 for (born, chat, msgs) in std::iter::once(first).chain(recv.try_iter()) {
                     jobs.insert(chat, (born, msgs));
                 }
-                let Some(dir) = DIR.get() else { continue };
                 let _lock = disk();
+                let Some(dir) = current() else { continue };
                 for (chat, (born, msgs)) in jobs {
                     if born == GENERATION.load(Ordering::SeqCst) {
-                        write(dir, chat, &msgs);
+                        write(&dir, chat, &msgs);
                     }
                 }
-                prune(dir, MAX_CHATS, MAX_BYTES);
+                prune(&dir, MAX_CHATS, MAX_BYTES);
             }
         });
         send
@@ -90,14 +100,14 @@ pub fn seal_old(data: &Path) {
 pub fn clear() {
     let _lock = disk();
     GENERATION.fetch_add(1, Ordering::SeqCst);
-    if let Some(dir) = DIR.get() {
-        prune(dir, 0, 0);
+    if let Some(dir) = current() {
+        prune(&dir, 0, 0);
     }
 }
 
 /// Сколько байт занимает кэш.
 pub fn size() -> u64 {
-    DIR.get().map_or(0, |dir| files(dir).iter().map(|f| f.1).sum())
+    current().map_or(0, |dir| files(&dir).iter().map(|f| f.1).sum())
 }
 
 /// Что из переписки кладётся на диск: без удалённых и без прежних текстов (они живут в `kept`).
@@ -225,6 +235,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn each_account_has_its_own_cache() {
+        let root = std::env::temp_dir().join(format!("ciel-cache-accounts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (one, two) = (root.join("one"), root.join("two"));
+        std::fs::create_dir_all(&one).unwrap();
+        std::fs::create_dir_all(&two).unwrap();
+        // Номера чатов у двух аккаунтов совпадают.
+        super::init(one.clone());
+        super::save(7, &[msg(10, "первый")]);
+        let started = std::time::Instant::now();
+        while super::load(7).is_none() && started.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(super::load(7).is_some());
+        super::init(two);
+        assert!(super::load(7).is_none());
+        super::init(one);
+        assert_eq!(super::load(7).map(|l| l[0].id), Some(10));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

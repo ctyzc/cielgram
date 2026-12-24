@@ -130,6 +130,22 @@ impl Writer {
     }
 }
 
+impl Writer {
+    /// Кусок на своё место: видео качается не по порядку.
+    pub fn write_at(&mut self, at: u64, data: &[u8]) -> io::Result<()> {
+        let far = || io::Error::new(io::ErrorKind::InvalidInput, "seek too far");
+        self.cipher.try_seek(at).map_err(|_| far())?;
+        self.file.seek(SeekFrom::Start(HEADER + at))?;
+        self.write_all(data)
+    }
+}
+
+impl std::fmt::Debug for Writer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Writer")
+    }
+}
+
 impl Write for Writer {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         let mut hidden = data.to_vec();

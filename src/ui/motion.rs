@@ -11,6 +11,7 @@ use std::{
 };
 
 use gpui_kit::{
+    base::ElementExt as _,
     base::motion::{Presence, Transition, transition},
     prelude::FluentBuilder as _,
     *,
@@ -175,6 +176,86 @@ pub(super) fn repeated(click: &ClickEvent) -> bool {
 /// Слой окна или меню: закрывающийся уже не принимает щелчки.
 pub(super) fn layer(view: AnyElement, open: bool) -> AnyElement {
     if open { view } else { shield(view) }
+}
+
+/// Полоса, меняющая высоту плавно: появляется, растёт и убирается, не дёргая соседей.
+///
+/// Первый показ сразу на месте (смена чата не должна ничего разворачивать). Ушедшее
+/// содержимое уже не рисуется: на его месте плавно закрывается пустое.
+#[derive(IntoElement)]
+pub(super) struct Glide {
+    id: &'static str,
+    child: Option<AnyElement>,
+}
+
+impl Glide {
+    pub(super) fn new(id: &'static str, child: Option<impl IntoElement>) -> Self {
+        Self { id, child: child.map(IntoElement::into_any_element) }
+    }
+}
+
+impl RenderOnce for Glide {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Высота содержимого по прошлому кадру; `None` — полосу ещё не показывали.
+        let seen = window.use_keyed_state(self.id, cx, |_, _| None::<f32>);
+        let full = *seen.read(cx);
+        let present = self.child.is_some();
+        let target = if present { full } else { Some(0.) };
+        let height = target.map(|to| value(SharedString::from(format!("{}-height", self.id)), to, theme::SHORT, window, cx));
+        let moving = height.zip(target).is_some_and(|(at, to)| (at - to).abs() > 0.5);
+        // Пустое место тоже нужно запомнить: иначе первое появление встанет рывком.
+        if !present && full != Some(0.) {
+            seen.update(cx, |seen, _| *seen = Some(0.));
+        }
+        let inner = self.child.map(|child| {
+            let seen = seen.clone();
+            div()
+                .w_full()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .on_prepaint(move |bounds, window, cx| {
+                    let now = f32::from(bounds.size.height);
+                    if *seen.read(cx) != Some(now) {
+                        seen.update(cx, |seen, _| *seen = Some(now));
+                        window.request_animation_frame();
+                    }
+                })
+                .child(child)
+        });
+        div()
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .when_some(height.filter(|_| moving || !present), |d, at| {
+                let shown = full.filter(|h| *h > 0.).map_or(1., |h| (at / h).clamp(0., 1.));
+                d.h(px(at.max(0.))).overflow_hidden().opacity(shown)
+            })
+            .children(inner)
+    }
+}
+
+/// То, что проявляется и гаснет по признаку; `build` получает долю проявления.
+#[derive(IntoElement)]
+pub(super) struct Fade {
+    id: &'static str,
+    on: bool,
+    build: Box<dyn FnOnce(f32) -> AnyElement>,
+}
+
+impl Fade {
+    pub(super) fn new(id: &'static str, on: bool, build: impl FnOnce(f32) -> AnyElement + 'static) -> Self {
+        Self { id, on, build: Box::new(build) }
+    }
+}
+
+impl RenderOnce for Fade {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let shown = value(self.id, f32::from(u8::from(self.on)), theme::MENU, window, cx);
+        // `display: contents` здесь не нужен: скрытое не занимает места и не ловит щелчки.
+        if shown <= 0. { Empty.into_any_element() } else { (self.build)(shown) }
+    }
 }
 
 /// Подсветка выбранного варианта, проявляется и гаснет. Кладётся первым ребёнком.
@@ -392,6 +473,9 @@ pub(super) struct State {
     pub chat_menu: Leaving<(i64, Point<Pixels>)>,
     pub forward: Leaving<(i64, i32)>,
     pub filters: Leaving<()>,
+    pub invite: Leaving<crate::find::Preview>,
+    pub kept: Leaving<super::kept_view::Sheet>,
+    pub story_post: Leaving<super::story_post::Form>,
     pub group_form: Leaving<super::groups::Form>,
     pub group_confirm: Leaving<super::groups::Confirm>,
     pub bot_dialog: Leaving<super::bots::Dialog>,

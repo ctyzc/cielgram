@@ -36,6 +36,17 @@ fn claim() -> Option<Stop> {
     Some(stop)
 }
 
+/// Смена аккаунта: выгрузку прежнего останавливаем и освобождаем место новой.
+/// Сама она остаётся незаконченной и продолжается из своего аккаунта.
+pub(super) fn reset() {
+    cancel();
+    release();
+}
+
+pub(super) fn running() -> bool {
+    ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
+
 fn release() {
     *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }

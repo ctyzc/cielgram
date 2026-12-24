@@ -27,7 +27,7 @@ pub(super) struct Me {
     /// Открыта страница «Мой профиль».
     pub open: bool,
     /// Как на сервере.
-    profile: Option<Profile>,
+    pub(super) profile: Option<Profile>,
     /// Значения уже спрошены, пока настройки открыты.
     asked: bool,
     /// Идёт изменение: кнопки ждут.

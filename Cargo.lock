@@ -1072,7 +1072,7 @@ dependencies = [
 
 [[package]]
 name = "cielgram"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes",
  "anyhow",
@@ -1093,6 +1093,7 @@ dependencies = [
  "opus-pure",
  "phonenumber",
  "qrcode",
+ "raw-window-handle",
  "regex",
  "rodio",
  "serde",

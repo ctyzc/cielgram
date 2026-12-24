@@ -22,6 +22,13 @@ struct Catalog {
 static CATALOG: Mutex<Option<(Instant, Catalog)>> = Mutex::new(None);
 const FRESH: Duration = Duration::from_secs(600);
 
+/// Другой аккаунт: Premium, частые реакции и «Избранное» у него свои.
+pub(super) fn reset() {
+    if let Ok(mut c) = CATALOG.lock() {
+        *c = None;
+    }
+}
+
 pub(super) fn name(r: &tl::enums::Reaction) -> Option<String> {
     match r {
         tl::enums::Reaction::Emoji(e) => Some(e.emoticon.clone()),

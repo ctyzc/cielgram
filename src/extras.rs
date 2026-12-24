@@ -2,6 +2,7 @@
 //! выключено. Лежит отдельным файлом `cielgram.json` рядом с остальными настройками.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{OnceLock, RwLock};
 
 /// Что делает двойной щелчок по сообщению.
@@ -49,6 +50,51 @@ pub enum IconSet {
 /// Скругления пузырей на выбор; 17 — как было.
 pub const BUBBLE_RADII: [u8; 4] = [6, 12, 17, 22];
 
+/// Оттенок окна и панелей; цвета см. `theme::c`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tone {
+    #[default]
+    Graphite,
+    Black,
+    Navy,
+}
+
+/// Что лежит под перепиской.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Wallpaper {
+    #[default]
+    Plain,
+    Blue,
+    Green,
+    Violet,
+    Sunset,
+    /// Своя картинка, путь в `Extras::picture`.
+    Picture,
+}
+
+/// Плотность списка чатов.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Density {
+    Compact,
+    #[default]
+    Normal,
+    Roomy,
+}
+
+impl Density {
+    /// Высота строки в rem, аватарка в пикселях и строк превью.
+    pub fn row(self) -> (f32, f32, usize) {
+        match self {
+            Self::Compact => (3.5, 40.0, 1),
+            Self::Normal => (4.75, 52.0, 2),
+            Self::Roomy => (5.5, 58.0, 2),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Extras {
@@ -72,6 +118,12 @@ pub struct Extras {
     pub icons: IconSet,
     /// Пружинные анимации; читают их сами анимации через `springs()`.
     pub springs: bool,
+    pub tone: Tone,
+    pub wallpaper: Wallpaper,
+    pub picture: String,
+    pub density: Density,
+    /// «Хвостик»: острый угол пузыря со стороны отправителя.
+    pub tail: bool,
 }
 
 impl Default for Extras {
@@ -89,16 +141,24 @@ impl Default for Extras {
             bubble_radius: 17,
             icons: IconSet::Regular,
             springs: false,
+            tone: Tone::Graphite,
+            wallpaper: Wallpaper::Plain,
+            picture: String::new(),
+            density: Density::Normal,
+            tail: true,
         }
     }
 }
 
+/// Оттенок отдельно: его спрашивает каждый цвет при каждой отрисовке.
+static TONE: AtomicU8 = AtomicU8::new(0);
 static CURRENT: RwLock<Option<Extras>> = RwLock::new(None);
 static FILE: OnceLock<PathBuf> = OnceLock::new();
 
 pub fn load(dir: &Path) {
     let file = dir.join("cielgram.json");
     let read = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Extras>(&b).ok());
+    TONE.store(read.as_ref().map_or(0, |e| e.tone as u8), Ordering::Relaxed);
     if let Ok(mut current) = CURRENT.write() {
         *current = read;
     }
@@ -126,6 +186,23 @@ pub fn bubble_radius() -> f32 {
     f32::from(read(|e| e.bubble_radius).filter(|r| BUBBLE_RADII.contains(r)).unwrap_or(17))
 }
 
+pub fn tone() -> Tone {
+    match TONE.load(Ordering::Relaxed) {
+        1 => Tone::Black,
+        2 => Tone::Navy,
+        _ => Tone::Graphite,
+    }
+}
+
+pub fn density() -> Density {
+    read(|e| e.density).unwrap_or_default()
+}
+
+/// Скругление угла «хвостика»: без него угол такой же, как остальные.
+pub fn tail() -> f32 {
+    if read(|e| e.tail).unwrap_or(true) { bubble_radius().min(6.0) } else { bubble_radius() }
+}
+
 pub fn icons() -> IconSet {
     read(|e| e.icons).unwrap_or_default()
 }
@@ -147,6 +224,7 @@ pub fn change(edit: impl FnOnce(&mut Extras)) {
             let _ = crate::atomic::write(file, bytes);
         }
     }
+    TONE.store(now.tone as u8, Ordering::Relaxed);
     if let Ok(mut current) = CURRENT.write() {
         *current = Some(now);
     }

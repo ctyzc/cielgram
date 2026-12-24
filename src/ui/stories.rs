@@ -558,8 +558,9 @@ impl Cielgram {
     pub(super) fn chat_avatar(&self, id: i64, name: &str, picture: Option<PathBuf>, backdrop: u32, cx: &mut Context<Self>) -> AnyElement {
         // Кольца скрытых видны только в архиве.
         let archive = self.folder == super::ARCHIVE;
+        let size = crate::extras::density().row().1;
         match self.stories.person(id).filter(|p| allowed() && !p.me && (archive || !p.hidden)) {
-            Some(p) => ringed(id, name, picture, 52., p.unseen(), backdrop)
+            Some(p) => ringed(id, name, picture, size, p.unseen(), backdrop)
                 .id(("story-chat", id as usize))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -567,7 +568,7 @@ impl Cielgram {
                     this.open_stories(id, window, cx);
                 }))
                 .into_any_element(),
-            None => mac::avatar(id, name, picture, 52.).into_any_element(),
+            None => mac::avatar(id, name, picture, size).into_any_element(),
         }
     }
 

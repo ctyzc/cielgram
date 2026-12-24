@@ -19,7 +19,11 @@ const PAGE: i32 = 40;
 pub(super) fn counter(raw: &tl::enums::Message) -> Option<Replies> {
     let tl::enums::Message::Message(m) = raw else { return None };
     let tl::enums::MessageReplies::Replies(r) = m.replies.as_ref()?;
-    r.comments.then_some(Replies { count: r.replies, unread: matches!((r.max_id, r.read_max_id), (Some(top), Some(read)) if top > read) })
+    let mut repliers = [0; 3];
+    for (slot, peer) in repliers.iter_mut().zip(r.recent_repliers.iter().flatten()) {
+        *slot = super::faces::peer_id(peer).bot_api_dialog_id_unchecked();
+    }
+    r.comments.then_some(Replies { count: r.replies, unread: matches!((r.max_id, r.read_max_id), (Some(top), Some(read)) if top > read), repliers })
 }
 
 /// Начало ветки, в которой лежит сообщение группы (0 — ни в какой). Темы форума сюда не относятся.
@@ -173,7 +177,18 @@ pub(super) mod demo {
     fn posts() -> Vec<Msg> {
         [(1, "Вышла новая версия", 87, true), (2, "Расписание на неделю", 0, false), (3, "Голосуем за название", 3, false)]
             .into_iter()
-            .map(|(id, text, count, unread)| Msg { replies: Some(Replies { count, unread }), ..msg(CHANNEL, id, "Новости с обсуждением", text.into()) })
+            .map(|(id, text, count, unread)| {
+                let mut m = Msg { replies: Some(Replies { count, unread, repliers: if count > 0 { [301, 302, 303] } else { [0; 3] } }), views: 360, ..msg(CHANNEL, id, "Новости с обсуждением", text.into()) };
+                // Первый пост с фото и закреплён, третий отвечает на него и собрал реакции.
+                if id == 1 {
+                    m.media = super::super::demo_media(11);
+                }
+                if id == 3 {
+                    m.reply_to = Some(1);
+                    m.reactions = vec![crate::model::Reaction { emoji: "❤".into(), count: 9, mine: false }];
+                }
+                m
+            })
             .collect()
     }
 
@@ -194,7 +209,16 @@ pub(super) mod demo {
     /// `true` — команда обработана здесь.
     pub async fn handle(cmd: &Cmd, tx: &Tx, sent: &mut i32) -> bool {
         let event = match cmd {
-            Cmd::OpenChat(CHANNEL) => Event::History { chat: CHANNEL, msgs: posts(), older: false },
+            Cmd::OpenChat(CHANNEL) => {
+                for (id, name) in [(301, "Анна"), (302, "Саша"), (303, "Борис")] {
+                    let _ = tx.send(Event::Face { id, name: name.into() }).await;
+                }
+                let _ = tx.send(Event::History { chat: CHANNEL, msgs: posts(), older: false }).await;
+                if let Some(path) = super::super::demo_photo(26) {
+                    let _ = tx.send(Event::MediaReady { chat: CHANNEL, id: 1, path }).await;
+                }
+                Event::Pinned { chat: CHANNEL, msg: posts().into_iter().next() }
+            }
             Cmd::LoadOlder { chat: CHANNEL, .. } => Event::History { chat: CHANNEL, msgs: Vec::new(), older: true },
             Cmd::Comments(Request::Open { channel, post }) => {
                 let root = post * 1000;

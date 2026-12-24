@@ -14,6 +14,7 @@ use std::{
 use grammers_client::{media::Media, Client};
 
 use crate::model::Event;
+use crate::stream::Stream;
 
 const CHUNK: i32 = 512 * 1024;
 /// Сколько кусков запрашивать одновременно, когда размер известен.
@@ -21,6 +22,12 @@ const PARALLEL: usize = 4;
 
 type Key = (i64, i32);
 static ACTIVE: LazyLock<Mutex<HashMap<Key, Arc<AtomicBool>>>> = LazyLock::new(Default::default);
+
+pub(super) fn reset() {
+    if let Ok(mut a) = ACTIVE.lock() {
+        a.clear();
+    }
+}
 
 /// Заводит загрузку до первого запроса, чтобы отмена не потерялась.
 pub struct Ticket {
@@ -56,6 +63,65 @@ impl Drop for Ticket {
 pub fn cancel(key: Key) {
     if let Some(flag) = ACTIVE.lock().ok().and_then(|a| a.get(&key).cloned()) {
         flag.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Один кусок по номеру; сбой связи — ещё пара попыток.
+async fn part(client: &Client, media: &Media, i: usize, chunk: usize) -> anyhow::Result<Vec<u8>> {
+    let mut attempt = 0;
+    loop {
+        let mut it = client.iter_download(media).chunk_size(chunk as i32).skip_chunks(i as i32);
+        match it.next().await {
+            Ok(bytes) => return Ok(bytes.unwrap_or_default()),
+            Err(e) if attempt >= 2 => return Err(e.into()),
+            Err(_) => attempt += 1,
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(attempt)).await;
+    }
+}
+
+/// Поток аккаунта остановили (переключение) посреди загрузки: кусков больше не будет, поэтому
+/// ждущий их декодер отпускаем, а недокачанное стираем.
+struct Abandoned(Arc<Stream>);
+
+impl Drop for Abandoned {
+    fn drop(&mut self) {
+        if !self.0.done() && self.0.error().is_none() {
+            self.0.close();
+        }
+    }
+}
+
+/// Качает видео, которое уже смотрят: сначала то, чего ждёт декодер. Кончается, когда скачано всё,
+/// окно закрыли или связь не вернулась.
+pub async fn stream(client: &Client, tx: &async_channel::Sender<Event>, media: &Media, stream: Arc<Stream>, (chat, id): Key) {
+    let _moving = super::net::Transfer::new();
+    let _abandoned = Abandoned(stream.clone());
+    let mut flying = tokio::task::JoinSet::new();
+    while !stream.done() {
+        if stream.closed() || stream.error().is_some() {
+            break;
+        }
+        while flying.len() < PARALLEL {
+            let Some(i) = stream.take_next() else { break };
+            let (client, media, chunk) = (client.clone(), media.clone(), stream.chunk());
+            flying.spawn(async move { (i, part(&client, &media, i, chunk).await) });
+        }
+        tokio::select! {
+            Some(got) = flying.join_next() => {
+                let done = got.map_err(anyhow::Error::from).and_then(|(i, bytes)| Ok(stream.store(i, &bytes?)?));
+                match done {
+                    Ok(()) => super::net::moved(),
+                    Err(e) => stream.fail(e.to_string()),
+                }
+            }
+            _ = stream.wake.notified() => {}
+        }
+    }
+    if stream.done() {
+        let _ = tx.send(Event::StreamDone { chat, id, stream }).await;
+    } else if let Some(error) = stream.error().filter(|_| stream.save.load(Ordering::Relaxed)) {
+        let _ = tx.send(Event::DownloadFailed { chat, id, error }).await;
     }
 }
 

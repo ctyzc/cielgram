@@ -107,9 +107,10 @@ impl Cielgram {
     }
 
     /// Вопрос перед вступлением по приглашению или добавлением набора.
-    pub(super) fn invite_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn invite_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         use crate::find::Invite;
-        let preview = self.invite.clone()?;
+        let now = self.invite.clone();
+        let (preview, shown, open) = self.motion.invite.sample("invite", now, theme::BOX, window, cx)?;
         let (n, link) = (preview.count, preview.link.clone());
         let (text, button) = match link {
             Invite::Chat(_) if preview.channel => (tf!("Канал, подписчиков: {n}", "Channel, subscribers: {n}"), tr("Подписаться", "Subscribe")),
@@ -129,7 +130,7 @@ impl Cielgram {
                 this.invite = None;
                 cx.notify();
             })));
-        Some(mac::overlay_at(card, 1.).into_any_element())
+        Some(motion::layer(mac::overlay_at(card, shown).into_any_element(), open))
     }
 
     /// Вместо поля ввода там, где писать нельзя.

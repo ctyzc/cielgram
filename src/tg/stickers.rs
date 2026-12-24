@@ -24,6 +24,10 @@ struct Known {
     loading: HashSet<i64>,
 }
 
+pub(super) fn reset() {
+    *known() = Known::default();
+}
+
 fn known() -> MutexGuard<'static, Known> {
     static KNOWN: std::sync::OnceLock<Mutex<Known>> = std::sync::OnceLock::new();
     KNOWN.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())

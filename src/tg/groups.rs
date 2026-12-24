@@ -23,6 +23,10 @@ fn people() -> MutexGuard<'static, HashMap<i64, PeerRef>> {
     PEOPLE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
 }
 
+pub(super) fn reset() {
+    people().clear();
+}
+
 pub(super) fn remember(user: tl::enums::User) -> Option<(Person, bool)> {
     let tl::enums::User::User(u) = user else { return None };
     let id = PeerId::user(u.id)?;
@@ -35,7 +39,7 @@ pub(super) fn remember(user: tl::enums::User) -> Option<(Person, bool)> {
 
 /// Фото всех контактов, а не только тех, с кем есть переписка.
 fn want_photos(client: &Client, tx: &Tx, users: &[tl::enums::User]) {
-    let Some(mut avatars) = super::DATA.get().map(|d| super::Avatars::new(d)) else { return };
+    let Some(mut avatars) = super::data().map(|d| super::Avatars::new(&d)) else { return };
     for raw in users {
         let tl::enums::User::User(u) = raw else { continue };
         if u.is_self || !matches!(u.photo, Some(tl::enums::UserProfilePhoto::Photo(_))) {

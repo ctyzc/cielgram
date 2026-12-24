@@ -17,9 +17,15 @@ use crate::{
     model::Event,
 };
 
+static PEERS: std::sync::OnceLock<Mutex<HashMap<i64, PeerRef>>> = std::sync::OnceLock::new();
+
+/// Ключи доступа у каждого аккаунта свои.
+pub(super) fn reset() {
+    peers().clear();
+}
+
 /// Люди и чаты из ответов этого модуля: без ключа доступа к ним не обратиться.
 fn peers() -> MutexGuard<'static, HashMap<i64, PeerRef>> {
-    static PEERS: std::sync::OnceLock<Mutex<HashMap<i64, PeerRef>>> = std::sync::OnceLock::new();
     PEERS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
 }
 

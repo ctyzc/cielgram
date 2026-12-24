@@ -21,7 +21,7 @@ pub(super) struct Forum {
     open: Option<(i64, i32)>,
     topics: HashMap<i64, Vec<Topic>>,
     /// Недописанный текст по темам.
-    drafts: HashMap<(i64, i32), String>,
+    pub(super) drafts: HashMap<(i64, i32), String>,
     /// Из какой темы ушла отправка: по чату и тому, на что она отвечала.
     pub(super) sent: HashMap<(i64, Option<i32>), i32>,
 }
@@ -286,7 +286,7 @@ impl Cielgram {
     pub(super) fn count_new(&mut self, m: &Msg) {
         let topic = m.topic.max(1);
         if let Some(t) = self.forum.topics.get_mut(&m.chat_id).and_then(|l| l.iter_mut().find(|t| in_topic(topic, t.id))) {
-            t.last_text = m.text.clone();
+            t.last_text = crate::tg::preview_text(m);
             t.unread += i32::from(!m.outgoing);
         }
     }

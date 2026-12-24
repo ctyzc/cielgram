@@ -290,9 +290,23 @@ fn uploaded(path: &std::path::Path, u: Upload) -> tl::enums::InputMedia {
     .into()
 }
 
+/// Свой номер: по нему отличаем напоминания в «Избранном».
+static ME: std::sync::Mutex<Option<grammers_session::types::PeerId>> = std::sync::Mutex::new(None);
+
+pub(super) fn reset() {
+    *ME.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 async fn list(client: &Client, peer: PeerRef) -> anyhow::Result<(Vec<Item>, bool)> {
-    static ME: tokio::sync::OnceCell<grammers_session::types::PeerId> = tokio::sync::OnceCell::const_new();
-    let me = ME.get_or_try_init(|| async { client.get_me().await.map(|u| u.id()) }).await?;
+    let known = *ME.lock().unwrap_or_else(|e| e.into_inner());
+    let me = match known {
+        Some(me) => me,
+        None => {
+            let me = client.get_me().await?.id();
+            *ME.lock().unwrap_or_else(|e| e.into_inner()) = Some(me);
+            me
+        }
+    };
     let found = client.invoke(&tl::functions::messages::GetScheduledHistory { peer: peer.into(), hash: 0 }).await?;
     use tl::enums::messages::Messages as M;
     let raw = match found {
@@ -310,7 +324,7 @@ async fn list(client: &Client, peer: PeerRef) -> anyhow::Result<(Vec<Item>, bool
             Some(Item { id, date, text, media, silent, group })
         })
         .collect();
-    Ok((items, peer.id == *me))
+    Ok((items, peer.id == me))
 }
 
 /// Как назвать вложение в списке; карточка ссылки вложением не считается.

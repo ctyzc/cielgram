@@ -383,7 +383,8 @@ pub mod index {
     use std::{collections::BTreeMap, path::PathBuf};
 
     fn file() -> PathBuf {
-        crate::settings::dir().unwrap_or_else(std::env::temp_dir).join("exports.json")
+        // У каждого аккаунта свой список: номера общих чатов совпадают.
+        crate::accounts::current_dir().or_else(crate::settings::dir).unwrap_or_else(std::env::temp_dir).join("exports.json")
     }
 
     fn load() -> BTreeMap<i64, PathBuf> {

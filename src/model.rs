@@ -95,6 +95,9 @@ pub struct Folder {
     pub exclude_read: bool,
     #[serde(default)]
     pub exclude_archived: bool,
+    /// Закреплённые в этой папке, сверху вниз. На общий список они не влияют, и наоборот.
+    #[serde(default)]
+    pub pinned: Vec<i64>,
 }
 
 impl Folder {
@@ -377,6 +380,8 @@ pub enum Cmd {
     Qr,
     /// Вернуться ко входу по номеру.
     QrCancel,
+    /// Выйти из открытого аккаунта (сессия отзывается на сервере).
+    SignOut,
     OpenChat(i64),
     /// Список тем группы.
     Topics { chat: i64 },
@@ -425,6 +430,8 @@ pub enum Cmd {
     Preview { chat: i64 },
     /// Скачать вложение сообщения и открыть его.
     Download { chat: i64, id: i32 },
+    /// Видео для окна просмотра: играть, не дожидаясь всего файла.
+    Stream { chat: i64, id: i32 },
     /// Несколько файлов уходят альбомами; подпись и ответ достаются первому.
     /// `root` — начало темы или ветки комментариев: без него вторая часть альбомов ушла бы мимо неё.
     SendFiles { chat: i64, paths: Vec<std::path::PathBuf>, caption: String, reply_to: Option<i32>, root: Option<i32> },
@@ -440,6 +447,8 @@ pub enum Cmd {
     StickerSet { set: i64 },
     /// Картинки стикеров для сетки.
     StickerThumbs { ids: Vec<i64> },
+    /// Сообщения по номерам: те, на которые отвечают в открытом чате.
+    Replied { chat: i64, ids: Vec<i32> },
     SendSticker { chat: i64, id: i64, reply_to: Option<i32> },
     SendVoice { chat: i64, voice: Voice, reply_to: Option<i32> },
     /// Выделенные сообщения: переслать и удалить разом.
@@ -473,6 +482,8 @@ pub enum Cmd {
     Call(crate::calls::Request),
     /// Обсуждение поста канала, см. `comments.rs`.
     Comments(crate::comments::Request),
+    /// Чат «Ответы», см. `replies.rs`.
+    Replies(crate::replies::Request),
 }
 
 /// Участник, которого можно упомянуть.
@@ -521,6 +532,8 @@ pub enum Event {
     Newer { chat: i64, after: i32, msgs: Vec<Msg>, end: bool },
     SearchedAll { query: String, result: Result<(Vec<crate::msg_search::Hit>, bool), String> },
     Phase(Phase),
+    /// Выход выполнен, данные аккаунта можно стирать.
+    SignedOut,
     /// Ошибка, которую стоит показать (неверный код и т. п.).
     Error(String),
     Chats(Vec<Chat>),
@@ -574,6 +587,10 @@ pub enum Event {
     DownloadFailed { chat: i64, id: i32, error: String },
     /// Сколько процентов вложения уже скачано.
     Progress { chat: i64, id: i32, percent: u8 },
+    /// Видео начало качаться: окно может играть из него.
+    Streaming { chat: i64, id: i32, stream: std::sync::Arc<crate::stream::Stream> },
+    /// Оно скачано целиком.
+    StreamDone { chat: i64, id: i32, stream: std::sync::Arc<crate::stream::Stream> },
     /// Сообщение ушло, но прочитать его не вышло: переспросить переписку.
     Resync(i64),
     /// Состояние связи с Telegram.
@@ -614,6 +631,7 @@ pub enum Event {
     Bot(crate::bots::Reply),
     Stories(crate::stories::Reply),
     Comments(crate::comments::Reply),
+    Replies(crate::replies::Reply),
     Call(crate::calls::View),
     Translated { chat: i64, id: i32, result: Result<String, String> },
     TextTranslated { ticket: u64, result: Result<String, String> },
@@ -628,6 +646,10 @@ pub enum Event {
     Pinned { chat: i64, msg: Option<Msg> },
     /// Аватарка чата скачана и лежит в файле.
     Avatar { chat: i64, path: std::path::PathBuf },
+    /// Имя комментатора под постом: для кружка без фото.
+    Face { id: i64, name: String },
+    /// Сообщения, на которые отвечают и которых не было в ленте.
+    Replied { chat: i64, msgs: Vec<Msg> },
     /// Удалены сообщения. `chat` известен только для каналов и супергрупп.
     Deleted { chat: Option<i64>, ids: Vec<i32> },
 }

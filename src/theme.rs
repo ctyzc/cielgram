@@ -4,8 +4,31 @@ use std::time::Duration;
 
 use gpui_kit::{Hsla, Rgba, rgb};
 
+use crate::extras::Tone;
+
 pub fn c(hex: u32) -> Hsla {
-    Hsla::from(Rgba::from(rgb(hex)))
+    Hsla::from(Rgba::from(rgb(toned(hex, crate::extras::tone()))))
+}
+
+/// Нейтральные цвета палитры в выбранном оттенке; остальные цвета не меняются.
+fn toned(hex: u32, tone: Tone) -> u32 {
+    // Графит, чёрный, тёмно-синий.
+    const NEUTRAL: [(u32, u32, u32); 8] = [
+        (BACKDROP, 0x000000, 0x0e1621),
+        (PANEL, 0x0b0b0b, 0x17212b),
+        (COMPOSE, 0x101010, 0x1b2734),
+        (SEARCH_BG, 0x131313, 0x242f3d),
+        (DIALOG_OVER, 0x181818, 0x202b36),
+        (BORDER, 0x202020, 0x253242),
+        (0x303030, 0x222222, 0x2b5278),
+        (DIALOG_ACTIVE, 0x2a2a2a, 0x2f4a66),
+    ];
+    let Some(&(_, black, navy)) = NEUTRAL.iter().find(|(graphite, ..)| *graphite == hex) else { return hex };
+    match tone {
+        Tone::Graphite => hex,
+        Tone::Black => black,
+        Tone::Navy => navy,
+    }
 }
 
 // Палитра как у тёмного Telegram для macOS: нейтральный графит без синевы.
@@ -70,7 +93,6 @@ pub const IN_DATE: u32 = 0x858585;
 pub const BADGE_MUTED: u32 = 0x505050;
 pub const RED: u32 = 0xe5675c;
 
-pub const R_BUBBLE: f32 = 17.0;
 pub const R_BOX: f32 = 16.0;
 pub const R_PANEL: f32 = 20.0;
 pub const R_BUTTON: f32 = 17.0;
@@ -91,6 +113,15 @@ pub fn ease_out_cubic(t: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tone_changes_only_the_neutral_colours() {
+        assert_eq!(toned(BACKDROP, Tone::Graphite), BACKDROP);
+        assert_eq!(toned(BACKDROP, Tone::Black), 0);
+        assert_eq!(toned(IN_BG, Tone::Navy), toned(DIALOG_OVER, Tone::Navy));
+        assert_eq!((toned(RED, Tone::Navy), toned(FG, Tone::Black)), (RED, FG));
+    }
+
     #[test]
     fn easing_runs_from_zero_to_one() {
         assert_eq!(ease_out_cubic(0.0), 0.0);

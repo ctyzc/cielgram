@@ -97,7 +97,10 @@ impl Cielgram {
                 .children((count > 0).then(|| counter(count)))
                 .into_any_element();
         }
-        let shown: Vec<Chat> = self.chats.iter().filter(|ch| ch.archived).take(12).map(|ch| privacy::chat(privacy::on(), ch)).collect();
+        // Как в Telegram Desktop: по времени последнего сообщения, закрепление на порядок имён не влияет.
+        let mut recent: Vec<&Chat> = self.chats.iter().filter(|ch| ch.archived).collect();
+        recent.sort_by_key(|ch| std::cmp::Reverse(ch.last_date));
+        let shown: Vec<Chat> = recent.into_iter().take(12).map(|ch| privacy::chat(privacy::on(), ch)).collect();
         let (text, unread) = names(shown.iter().map(|ch| (ch.name.as_str(), ch.unread > 0 || ch.unread_mark)));
         let strong = HighlightStyle { color: Some(c(theme::FG).into()), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
         let preview = StyledText::new(text).with_highlights(unread.into_iter().map(|range| (range, strong)));
@@ -107,12 +110,12 @@ impl Cielgram {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .h(rems(4.75))
+                    .h(rems(crate::extras::density().row().0))
                     .py_1()
                     .flex()
                     .flex_col()
-                    .border_b_1()
-                    .border_color(c(theme::BORDER))
+                    .relative()
+                    .child(div().absolute().bottom_0().left_0().right(px(theme::R_BOX - 8.)).h(px(1.)).bg(c(theme::BORDER)))
                     .child(div().truncate().font_weight(FontWeight::SEMIBOLD).text_color(c(theme::FG)).child(tr("Архив чатов", "Archived Chats")))
                     .child(
                         div()
