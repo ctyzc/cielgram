@@ -18,6 +18,12 @@ fn peer_id(p: &tl::enums::Peer) -> PeerId {
     }
 }
 
+/// Имя для `@`: обычное, а у тех, у кого только коллекционные, — первое действующее из них.
+pub(super) fn handle(plain: Option<&str>, list: Option<&[tl::enums::Username]>) -> String {
+    let collectible = || list?.iter().find_map(|tl::enums::Username::Username(u)| u.active.then_some(u.username.as_str()));
+    plain.filter(|n| !n.is_empty()).or_else(collectible).unwrap_or("").to_string()
+}
+
 /// Строка списка для найденного и ключ доступа к нему. `None` — в ответе нет самого участника.
 fn describe(peer: &tl::enums::Peer, users: &[tl::enums::User], chats: &[tl::enums::Chat]) -> Option<(Found, PeerRef)> {
     let pid = peer_id(peer);
@@ -34,7 +40,7 @@ fn describe(peer: &tl::enums::Peer, users: &[tl::enums::User], chats: &[tl::enum
                 chat.name = [u.first_name.as_deref(), u.last_name.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" ");
                 chat.kind = if u.bot { ChatKind::Bot } else if u.contact { ChatKind::Contact } else { ChatKind::NonContact };
             }
-            chat.username = u.username.clone().unwrap_or_default();
+            chat.username = handle(u.username.as_deref(), u.usernames.as_deref());
             (u.access_hash.unwrap_or(0), false)
         }
         _ => chats.iter().inspect(|c| {
@@ -48,7 +54,7 @@ fn describe(peer: &tl::enums::Peer, users: &[tl::enums::User], chats: &[tl::enum
             tl::enums::Chat::Channel(c) if pid == PeerId::channel_unchecked(c.id) => {
                 chat.name = c.title.clone();
                 chat.kind = if c.broadcast { ChatKind::Channel } else { ChatKind::Group };
-                chat.username = c.username.clone().unwrap_or_default();
+                chat.username = handle(c.username.as_deref(), c.usernames.as_deref());
                 chat.forum = c.forum;
                 Some((c.access_hash.unwrap_or(0), c.left))
             }
@@ -205,4 +211,18 @@ pub(super) fn demo(query: &str) -> Vec<Found> {
         Found { chat: chat(201, "Ciel Иванов", ChatKind::NonContact, "ciel_ivanov"), outside: false, readonly: false },
     ];
     all.into_iter().filter(|f| f.chat.username.contains(query) || f.chat.name.to_lowercase().contains(query)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{handle, tl};
+
+    #[test]
+    fn collectible_names_count() {
+        let name = |username: &str, active| tl::enums::Username::Username(tl::types::Username { editable: false, active, deletable: false, expired: false, username: username.into() });
+        let list = [name("old", false), name("shown", true)];
+        assert_eq!(handle(Some("plain"), Some(&list)), "plain");
+        assert_eq!(handle(None, Some(&list)), "shown");
+        assert_eq!(handle(None, None), "");
+    }
 }
