@@ -1356,7 +1356,8 @@ impl Cielgram {
         if self.settings_open {
             self.settings_open = false;
         }
-        if self.chats.iter().any(|c| c.id == chat) && !self.covered_by_window() {
+        let covered = self.covered || self.covered_by_window() || self.photo_viewer.is_some() || self.stories.open();
+        if self.chats.iter().any(|c| c.id == chat) && !covered {
             self.open_chat(chat, window, cx);
         }
         cx.notify();
@@ -1588,6 +1589,8 @@ impl Cielgram {
             }
         }
         self.picked.set(None);
+        // Меню принадлежит сообщению прежнего чата: в группах и каналах такой же номер есть и в новом.
+        self.menu = None;
         self.selection.borrow_mut().clear();
         self.cancel_staged(cx);
         self.reply = None;

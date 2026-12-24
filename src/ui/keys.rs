@@ -57,7 +57,8 @@ impl Cielgram {
     pub(super) fn window_shortcut(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
         let m = &key.modifiers;
         let Some(action) = shortcut(&key.key, m.control, m.alt, m.shift) else { return };
-        if !matches!(self.phase, Phase::Ready { .. }) || self.covered_by_window() {
+        // `covered` знает и об окнах, которых нет в `covered_by_window`: ссылка, опрос, отложенные, вопрос бота.
+        if !matches!(self.phase, Phase::Ready { .. }) || self.covered || self.covered_by_window() {
             return;
         }
         match action {
