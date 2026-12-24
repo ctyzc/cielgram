@@ -101,6 +101,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         match msg {
             WM_TRAY => {
                 match lp as u32 {
+                    // Щелчок по уведомлению: показываем окно и чат, о котором оно было.
+                    NIN_BALLOONUSERCLICK => {
+                        show_main();
+                        let chat = NOTIFIED.load(Ordering::SeqCst);
+                        if chat != 0 {
+                            let _ = CLICKS.0.try_send(chat);
+                        }
+                    }
                     WM_LBUTTONUP => show_main(),
                     WM_RBUTTONUP => {
                         let menu = CreatePopupMenu();
@@ -199,8 +207,18 @@ pub fn start() {
         .ok();
 }
 
+/// Чат последнего уведомления.
+static NOTIFIED: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+static CLICKS: std::sync::LazyLock<(async_channel::Sender<i64>, async_channel::Receiver<i64>)> = std::sync::LazyLock::new(async_channel::unbounded);
+
+/// Щелчки по уведомлениям: номера чатов.
+pub fn clicks() -> async_channel::Receiver<i64> {
+    CLICKS.1.clone()
+}
+
 /// Показывает всплывающее уведомление от значка в трее.
-pub fn notify(title: &str, text: &str) {
+pub fn notify(chat: i64, title: &str, text: &str) {
+    NOTIFIED.store(chat, Ordering::SeqCst);
     let hwnd = HIDDEN.load(Ordering::SeqCst);
     if hwnd == 0 {
         return;

@@ -433,6 +433,15 @@ impl Cielgram {
             }
         })
         .detach();
+        let clicks = crate::tray::clicks();
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(chat) = clicks.recv().await {
+                if this.update_in(cx, |this, window, cx| this.open_notified(chat, window, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         sticker_timer(cx);
         bench::start(window, cx);
         perf::start(window, cx);
@@ -1075,7 +1084,7 @@ impl Cielgram {
                         let body = if line.is_empty() { tr("Вложение", "Attachment").to_string() } else { short(&line, 120) };
                         if crate::settings::notify() {
                             let (name, body) = privacy::notification(privacy::on(), name, body);
-                            crate::tray::notify(&name, &body);
+                            crate::tray::notify(chat, &name, &body);
                         }
                     } else if self.selected == Some(chat) && !self.is_forum(chat) {
                         let _ = self.tg.cmds.send(Cmd::MarkRead { chat });
@@ -1250,6 +1259,17 @@ impl Cielgram {
         if self.selected == Some(chat) {
             self.refresh_list(false, false, cx);
         }
+    }
+
+    /// Щелчок по уведомлению открывает его чат, если поверх переписки нет окна с несохранённым.
+    fn open_notified(&mut self, chat: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            self.settings_open = false;
+        }
+        if self.chats.iter().any(|c| c.id == chat) && !self.covered_by_window() {
+            self.open_chat(chat, window, cx);
+        }
+        cx.notify();
     }
 
     fn show_cached(&mut self, chat: i64, replace: bool) {

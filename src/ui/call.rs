@@ -112,7 +112,7 @@ impl Cielgram {
         }
         if settings::notify() {
             let (name, body) = privacy::notification(privacy::on(), self.call_name(user), tr("Входящий звонок", "Incoming call").to_string());
-            crate::tray::notify(&name, &body);
+            crate::tray::notify(0, &name, &body);
         }
         if crate::tray::hidden() {
             crate::tray::show_main();
