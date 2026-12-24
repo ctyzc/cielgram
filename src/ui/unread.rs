@@ -224,10 +224,15 @@ impl Cielgram {
         cx.notify();
     }
 
+    /// Поверх переписки что-то открыто: то, что под ним, не прочитано.
+    fn under_something(&self) -> bool {
+        self.covered || self.covered_by_window() || self.photo_viewer.is_some() || self.stories.open()
+    }
+
     /// Входящее `id` было на экране.
     pub(super) fn saw(&mut self, chat: i64, id: i32, cx: &mut Context<Self>) {
         let mark = self.reading.mark(chat);
-        if self.selected != Some(chat) || id <= mark || !looking() || self.threaded(chat) || self.covered_by_window() || self.settings_open || self.info_open {
+        if self.selected != Some(chat) || id <= mark || !looking() || self.threaded(chat) || self.under_something() || self.settings_open || self.info_open {
             return;
         }
         // Пока не нашли, откуда читать, отметку не двигаем: иначе черта пропадёт.
@@ -240,6 +245,11 @@ impl Cielgram {
             let newest = !detached && msgs.iter().rev().find(|m| !m.outgoing).is_some_and(|m| m.id <= id);
             ch.unread = left(ch.unread, msgs, mark, id, newest);
         }
+        // Значок @ и число в трее идут за отметкой: дочитали — упоминания увидены.
+        if self.chats.iter().any(|c| c.id == chat && c.unread == 0) {
+            self.see_mentions(chat, false);
+        }
+        crate::tray::badge(crate::badges::total(&self.chats, &self.mentions));
         // Строки на экране отмечаются разом: одна отправка на всю прокрутку за полсекунды.
         let idle = self.reading.queued.is_empty();
         self.reading.queued.insert(chat, id);

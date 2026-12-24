@@ -111,6 +111,10 @@ impl Cielgram {
         if self.editing.is_some() || self.reply.is_some() {
             return;
         }
+        // Переписка открыта не с конца: последнего своего здесь не видно, старое править не даём.
+        if self.selected.is_some_and(|c| self.detached.contains(&c)) {
+            return;
+        }
         let found = self.shown.borrow().iter().rev().find(|m| m.outgoing && m.service.is_none() && !m.deleted && m.poll().is_none() && m.forwarded.is_none() && !m.text.is_empty()).map(|m| (m.id, crate::markup::unparse(&m.text, &m.spans)));
         let Some((id, text)) = found else { return };
         self.editing = Some(id);
