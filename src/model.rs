@@ -302,6 +302,10 @@ pub enum Cmd {
     MarkRead { chat: i64 },
     /// Упоминания в чате увидены.
     ReadMentions { chat: i64 },
+    /// Узнать, что за приглашением или набором стикеров.
+    CheckInvite(crate::find::Invite),
+    /// Согласие: вступить или добавить набор.
+    AcceptInvite(crate::find::Invite),
     /// Свои `api_id` и `api_hash` с my.telegram.org.
     Keys { id: String, hash: String },
     Mute { chat: i64, on: bool },
@@ -437,6 +441,9 @@ pub enum Event {
     ReadOnly(Vec<i64>),
     /// Чаты, где есть непрочитанные упоминания: весь список.
     Mentioned(Vec<i64>),
+    Invite(Box<crate::find::Preview>),
+    /// Набор добавлен.
+    StickersAdded(String),
     /// В этом сообщении меня упомянули; приходит перед ним самим.
     Mention { chat: i64, id: i32 },
     /// Порядок закреплённых чатов сверху вниз.

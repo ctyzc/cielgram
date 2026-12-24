@@ -844,7 +844,7 @@ async fn run(
                     Cmd::Send { .. } | Cmd::Forward { .. } | Cmd::ForwardMany { .. } | Cmd::SendSticker { .. } | Cmd::Scheduled(crate::schedule::Request::Text { .. }) => { let _ = texts.send(cmd); }
                     Cmd::SendFiles { .. } | Cmd::SendVoice { .. } | Cmd::Scheduled(crate::schedule::Request::Files { .. }) => { let _ = files.send(cmd); }
                     Cmd::Call(request) => calls.request(request),
-                    cmd @ (Cmd::Find { .. } | Cmd::OpenLink { .. } | Cmd::Join { .. }) => {
+                    cmd @ (Cmd::Find { .. } | Cmd::OpenLink { .. } | Cmd::Join { .. } | Cmd::CheckInvite(_) | Cmd::AcceptInvite(_)) => {
                         let (client, tx, refs, stale) = (client.clone(), tx.clone(), refs.clone(), stale.clone());
                         tokio::spawn(async move {
                             if find::run(client, tx, refs, cmd).await {
@@ -2517,6 +2517,14 @@ pub fn demo() -> Handle {
                         if let Some(found) = find::demo(&username.to_lowercase()).into_iter().next() {
                             let _ = ev_tx.send(Event::Open { found: Box::new(found), msg }).await;
                         }
+                    }
+                    Cmd::CheckInvite(link) => {
+                        let channel = false;
+                        let title = match &link { crate::find::Invite::Chat(_) => "Клуб любителей ciel", crate::find::Invite::Stickers(_) => "Коты" };
+                        let _ = ev_tx.send(Event::Invite(Box::new(crate::find::Preview { link, title: title.into(), count: 24, channel }))).await;
+                    }
+                    Cmd::AcceptInvite(crate::find::Invite::Stickers(name)) => {
+                        let _ = ev_tx.send(Event::StickersAdded(name)).await;
                     }
                     Cmd::Join { chat } => {
                         let _ = ev_tx.send(Event::Joined { chat }).await;
