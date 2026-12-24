@@ -182,6 +182,7 @@ impl QrLogin<'_> {
                 match self.cmds.recv().await {
                     None => anyhow::bail!(tr("окно закрыто", "the window is closed")),
                     Some(Cmd::Password(p)) => break p,
+                    Some(Cmd::QrCancel) => return Ok(Outcome::Back),
                     Some(_) => {}
                 }
             };

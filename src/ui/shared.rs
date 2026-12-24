@@ -245,6 +245,7 @@ impl Cielgram {
                     None => format!("{} · {date}", fmt_duration(info.duration)),
                 });
                 let weak = cx.entity().downgrade();
+                let speed = matches!(tab, Tab::Voice).then(|| super::speed_button(weak.clone()));
                 let click = {
                     let weak = weak.clone();
                     move |_: &MouseDownEvent, window: &mut Window, cx: &mut App| {
@@ -257,7 +258,7 @@ impl Cielgram {
                         this.sync_audio(cx);
                     })
                     .ok();
-                });
+                }, speed);
                 holder.px_3().py_1().child(card).into_any_element()
             }
             Tab::Links => {

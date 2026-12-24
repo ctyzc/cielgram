@@ -15,6 +15,7 @@ mod clipboard_image;
 mod comments;
 mod desktop;
 mod emoji;
+mod errors;
 mod export;
 mod find;
 mod extras;
@@ -43,6 +44,7 @@ mod schedule;
 mod settings;
 mod shared;
 mod sticker;
+mod stretch;
 mod sticker_check;
 mod sticker_fix;
 mod sticker_lottie;
@@ -150,15 +152,19 @@ fn main() {
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, move |window, cx| {
-            window.on_window_should_close(cx, |_, _| {
+            let view = cx.new(|cx| ui::Cielgram::new(handle, window, cx));
+            let asked = view.downgrade();
+            window.on_window_should_close(cx, move |_, cx| {
                 if settings::close_to_tray() {
                     tray::hide_main();
                     false
-                } else {
+                } else if tg::unsent::count() == 0 {
                     true
+                } else {
+                    asked.update(cx, |view, cx| view.may_close(cx)).unwrap_or(true)
                 }
             });
-            cx.new(|cx| ui::Cielgram::new(handle, window, cx))
+            view
         })
         .detach_and_log_err(cx);
     });

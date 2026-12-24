@@ -18,6 +18,8 @@ static ENGLISH: AtomicBool = AtomicBool::new(false);
 static FONT: AtomicU8 = AtomicU8::new(16);
 static ACCENT: AtomicU8 = AtomicU8::new(0);
 static STORIES: AtomicBool = AtomicBool::new(true);
+/// Скорость голосовых в десятых долях.
+static VOICE_SPEED: AtomicU8 = AtomicU8::new(10);
 /// Микрофон и динамики для звонков; пусто — какие по умолчанию.
 static CALL_DEVICES: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
 static FILE: OnceLock<PathBuf> = OnceLock::new();
@@ -54,6 +56,8 @@ struct Stored {
     call_mic: String,
     #[serde(default)]
     call_speaker: String,
+    #[serde(default)]
+    voice_speed: u8,
 }
 
 fn normal_font() -> u8 {
@@ -82,13 +86,14 @@ pub fn load(dir: &Path) {
         set_stories(s.stories);
         set_call_mic(s.call_mic);
         set_call_speaker(s.call_speaker);
+        set_voice_speed(s.voice_speed);
     }
     let _ = FILE.set(file);
 }
 
 pub fn save() {
     let Some(file) = FILE.get() else { return };
-    let s = Stored { notify: notify(), flash: flash(), close_to_tray: close_to_tray(), ghost: ghost(), keep_deleted: keep_deleted(), proxy: proxy(), check_updates: check_updates(), streamer: streamer(), language: language().into(), english: english(), font_size: FONT.load(Ordering::Relaxed), accent: accent(), stories: stories(), call_mic: call_mic(), call_speaker: call_speaker() };
+    let s = Stored { notify: notify(), flash: flash(), close_to_tray: close_to_tray(), ghost: ghost(), keep_deleted: keep_deleted(), proxy: proxy(), check_updates: check_updates(), streamer: streamer(), language: language().into(), english: english(), font_size: FONT.load(Ordering::Relaxed), accent: accent(), stories: stories(), call_mic: call_mic(), call_speaker: call_speaker(), voice_speed: voice_speed() };
     if let Ok(bytes) = serde_json::to_vec_pretty(&s) {
         if let Some(parent) = file.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -180,6 +185,13 @@ pub fn accent() -> u8 {
 }
 pub fn set_accent(v: u8) {
     ACCENT.store(v, Ordering::Relaxed);
+}
+
+pub fn voice_speed() -> u8 {
+    VOICE_SPEED.load(Ordering::Relaxed)
+}
+pub fn set_voice_speed(tenths: u8) {
+    VOICE_SPEED.store(if matches!(tenths, 15 | 20) { tenths } else { 10 }, Ordering::Relaxed);
 }
 
 /// Папка данных (там же, где настройки).

@@ -202,7 +202,7 @@ pub(super) async fn demo(cmd: &Cmd, tx: &Tx, sent: &mut i32) -> bool {
         topic,
         sender_id: 0, views: 0, signature: String::new(), markup: None,
         thread: 0,
-        replies: None,
+        replies: None, quote: None,
     };
     match cmd {
         Cmd::Topics { chat } => {
@@ -238,7 +238,7 @@ pub(super) async fn demo(cmd: &Cmd, tx: &Tx, sent: &mut i32) -> bool {
             let _ = tx.send(Event::TopicHistory { chat: *chat, topic: *topic, msgs: Vec::new(), older: true }).await;
         }
         Cmd::ReadTopic { .. } => {}
-        Cmd::Send { chat, text, reply_to } if *chat == CHAT => {
+        Cmd::Send { chat, text, reply_to, .. } if *chat == CHAT => {
             // Номера демо-сообщений темы N идут сразу после N, по этому и узнаём тему ответа.
             let root = reply_to.filter(|r| *r >= 100);
             let topic = root.map_or(0, |r| r / 100 * 100);

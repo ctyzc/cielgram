@@ -26,7 +26,7 @@ const SECTIONS: [(IconName, u32, &str, &str); 8] = [
 
 impl Cielgram {
     /// Список разделов вместо списка чатов.
-    pub(super) fn settings_sidebar(&mut self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn settings_sidebar(&mut self, cx: &mut Context<Self>) -> Stateful<Div> {
         let me = self.me_row(cx);
         let rows = SECTIONS.iter().enumerate().map(|(i, (icon, tile, ru, en))| {
             let on = self.settings_section == i && !self.me.open;
@@ -71,7 +71,8 @@ impl Cielgram {
                 .child(div().flex_1().min_w_0().truncate().child(tr(ru, en)))
                 .child(mac::icon(IconName::ChevronRight, 15., if on { theme::OUT_FG } else { theme::SUB }))
         });
-        div().flex_1().min_h_0().flex().flex_col().gap_1().pt_2().children(me).children(rows)
+        // В низком окне разделы не помещаются: листаются и не прячутся под нижней панелью.
+        div().id("settings-side").flex_1().min_h_0().flex().flex_col().gap_1().pt_2().pb(px(70.)).overflow_y_scroll().children(me).children(rows)
     }
 
     /// Правая часть: кнопка назад, заголовок и карточки раздела.
@@ -258,9 +259,8 @@ impl Cielgram {
                         mac::row()
                             .id("proxy-restart")
                             .cursor_pointer()
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                crate::RESTART.store(true, std::sync::atomic::Ordering::Relaxed);
-                                cx.quit();
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.may_leave(super::leave::Leave::Restart, cx);
                             }))
                             .child(mac::label(tr("Перезапустить", "Restart"), ""))
                             .into_any_element(),

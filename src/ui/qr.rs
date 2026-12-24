@@ -57,7 +57,7 @@ impl Cielgram {
                 .child(div().w_full().text_center().text_sm().text_color(c(theme::SUB)).child(
                     tr("Откройте Telegram на телефоне: Настройки → Устройства → Подключить устройство, и наведите камеру на код.", "Open Telegram on your phone: Settings → Devices → Link a device, and point the camera at the code."),
                 ))
-                .children(self.error.as_deref().map(|e| div().text_sm().text_color(c(theme::RED)).child(super::friendly_error(e))))
+                .children(self.error.as_deref().map(|e| div().text_sm().text_color(c(theme::RED)).child(crate::errors::friendly(e))))
                 .child(mac::link("qr-cancel", tr("Войти по номеру телефона", "Sign in with a phone number")).on_click(cx.listener(|this, _, _, _| {
                     let _ = this.tg.cmds.send(Cmd::QrCancel);
                 }))),

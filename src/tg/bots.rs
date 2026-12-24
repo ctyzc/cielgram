@@ -348,7 +348,7 @@ pub(super) async fn demo(cmd: &Cmd, tx: &async_channel::Sender<Event>, next: &mu
         }
         // Старше показанного у демо-ботов ничего нет.
         Cmd::LoadOlder { chat: chat @ (DEMO_BOT | DEMO_NEW_BOT), .. } => send(Event::History { chat: *chat, msgs: Vec::new(), older: true }).await,
-        Cmd::Send { chat: chat @ (DEMO_BOT | DEMO_NEW_BOT), text, reply_to } => {
+        Cmd::Send { chat: chat @ (DEMO_BOT | DEMO_NEW_BOT), text, reply_to, .. } => {
             *next += 2;
             let mut mine = demo_msg(*chat, 100 + *next, true, text, None);
             mine.reply_to = *reply_to;

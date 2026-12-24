@@ -34,6 +34,13 @@ pub(super) struct CallUi {
     ticking: u64,
 }
 
+impl CallUi {
+    /// Звонок идёт или показан на экране.
+    pub(super) fn on(&self) -> bool {
+        self.view.is_some()
+    }
+}
+
 impl Cielgram {
     fn call_request(&mut self, r: Request) {
         let _ = self.tg.cmds.send(Cmd::Call(r));
