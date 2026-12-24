@@ -227,6 +227,8 @@ pub struct Cielgram {
     jump_after: Option<(i64, i32)>,
     /// Номер переписки с собой.
     myself: Option<i64>,
+    /// Где писать нельзя: вместо поля ввода кнопка звука.
+    readonly: std::collections::HashSet<i64>,
     avatars: HashMap<i64, PathBuf>,
     /// Открытое контекстное меню: сообщение и точка клика в окне.
     menu: Option<(i32, Point<Pixels>)>,
@@ -530,6 +532,7 @@ impl Cielgram {
             outside: Default::default(),
             jump_after: None,
             myself: None,
+            readonly: Default::default(),
             avatars: HashMap::new(),
             menu: None,
             folders: Vec::new(),
@@ -853,6 +856,7 @@ impl Cielgram {
                 }
             }
             Event::Myself(id) => self.myself = Some(id),
+            Event::ReadOnly(list) => self.readonly = list.into_iter().collect(),
             Event::Joined { chat } => {
                 self.outside.remove(&chat);
             }
@@ -1586,7 +1590,7 @@ impl Cielgram {
     /// Ставит файлы в очередь: уйдут только после подтверждения.
     fn stage(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         // В списке тем отправлять некуда.
-        if self.selected.is_none_or(|chat| self.shows_topics(chat)) {
+        if self.selected.is_none_or(|chat| self.shows_topics(chat) || self.readonly.contains(&chat) || self.outside.contains(&chat)) {
             return;
         }
         for p in paths {
@@ -3126,6 +3130,7 @@ impl Cielgram {
                     .child(match (&self.voice, self.start_bar(id, cx)) {
                         _ if self.selecting() => self.selection_bar(cx),
                         _ if self.outside.contains(&id) => self.join_bar(id, cx).unwrap_or_else(div),
+                        _ if self.readonly.contains(&id) => self.readonly_bar(id, cx),
                         (Some(rec), _) => self.recording_bar(rec, cx),
                         (None, Some(start)) => start,
                         (None, None) => self.compose_bar(cx),

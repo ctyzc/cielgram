@@ -95,7 +95,7 @@ pub(super) async fn open_saved(client: Client, tx: Tx, refs: Refs) {
                 r.insert(id, peer);
             }
             let _ = tx.send(Event::Myself(id)).await;
-            Event::Open { found: Box::new(crate::find::Found { chat: saved_chat(id), outside: false }), msg: None }
+            Event::Open { found: Box::new(crate::find::Found { chat: saved_chat(id), outside: false, readonly: false }), msg: None }
         }
         Err(e) => Event::Error(format!("{e}")),
     };

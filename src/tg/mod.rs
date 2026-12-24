@@ -32,6 +32,7 @@ mod manage;
 mod migrated;
 mod polls;
 mod qr;
+mod rights;
 mod schedule;
 mod shared;
 mod shared_demo;
@@ -1207,6 +1208,7 @@ async fn send_dialogs(
     let mut chats = Vec::new();
     // Список из прошлого запуска уже на экране: неполным его не заменяем.
     let mut early = !DATA.get().is_some_and(|d| d.join("chats.json").exists());
+    let mut readonly = Vec::new();
     while let Some(d) = it.next().await? {
         let id = d.peer_id().bot_api_dialog_id_unchecked();
         if let Ok(mut r) = refs.lock() {
@@ -1237,6 +1239,14 @@ async fn send_dialogs(
         };
         if let Ok(mut n) = NAMES.lock() {
             n.insert(id, name_of(d.peer()));
+        }
+        let room = match d.peer() {
+            grammers_client::peer::Peer::Channel(c) => Some(grammers_client::tl::enums::Chat::Channel(c.raw.clone())),
+            grammers_client::peer::Peer::Group(g) => Some(g.raw.clone()),
+            _ => None,
+        };
+        if room.is_some_and(|room| !rights::can_write(&room)) {
+            readonly.push(id);
         }
         let pinned = matches!(&d.raw, grammers_client::tl::enums::Dialog::Dialog(x) if x.pinned);
         let top = match &d.raw {
@@ -1271,7 +1281,7 @@ async fn send_dialogs(
         }
     }
     // Архив Telegram отдаёт отдельным запросом.
-    match archived_dialogs(client, refs, &chats).await {
+    match archived_dialogs(client, refs, &chats, &mut readonly).await {
         Ok(more) => chats.extend(more),
         Err(e) => {
             let _ = tx.send(Event::Error(tf!("Не удалось загрузить архив: {e}", "Could not load the archive: {e}"))).await;
@@ -1280,6 +1290,7 @@ async fn send_dialogs(
     if let Some(d) = DATA.get() {
         save_json(&d.join("chats.json"), &chats);
     }
+    let _ = tx.send(Event::ReadOnly(readonly)).await;
     let _ = tx.send(Event::Chats(chats)).await;
     log_slow("Dialogs", started.elapsed());
     Ok(())
@@ -1312,7 +1323,7 @@ fn is_muted(s: &grammers_client::tl::enums::PeerNotifySettings) -> bool {
 }
 
 /// Чаты из архива (папка 1), до ста самых свежих.
-async fn archived_dialogs(client: &Client, refs: &Refs, have: &[Chat]) -> anyhow::Result<Vec<Chat>> {
+async fn archived_dialogs(client: &Client, refs: &Refs, have: &[Chat], readonly: &mut Vec<i64>) -> anyhow::Result<Vec<Chat>> {
     use grammers_client::tl;
     use grammers_session::types::{PeerAuth, PeerId};
     let mut request = tl::functions::messages::GetDialogs {
@@ -1349,6 +1360,14 @@ async fn archived_dialogs(client: &Client, refs: &Refs, have: &[Chat]) -> anyhow
         }
         let mut forums = HashSet::new();
         for g in groups {
+            if !rights::can_write(&g) {
+                let id = match &g {
+                    tl::enums::Chat::Chat(c) => Some(PeerId::chat_unchecked(c.id)),
+                    tl::enums::Chat::Channel(c) => Some(PeerId::channel_unchecked(c.id)),
+                    _ => None,
+                };
+                readonly.extend(id.map(|id| id.bot_api_dialog_id_unchecked()));
+            }
             match g {
                 tl::enums::Chat::Chat(c) if c.migrated_to.is_none() => {
                     let pid = PeerId::chat_unchecked(c.id);
@@ -2461,7 +2480,7 @@ pub fn demo() -> Handle {
                         }
                     }
                     Cmd::OpenSaved => {
-                        let found = crate::find::Found { chat: live::saved_chat(100), outside: false };
+                        let found = crate::find::Found { chat: live::saved_chat(100), outside: false, readonly: false };
                         let _ = ev_tx.send(Event::Open { found: Box::new(found), msg: None }).await;
                     }
                     Cmd::Find { query } => {
