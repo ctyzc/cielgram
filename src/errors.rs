@@ -42,7 +42,12 @@ pub fn friendly(error: &str) -> String {
             None => tr("Telegram просит подождать: слишком много запросов", "Telegram asks to wait: too many requests").to_string(),
         };
     }
+    if error.contains("MESSAGE_ID_INVALID") && error.contains("editMessage") {
+        return tr("Это сообщение изменить нельзя", "This message cannot be edited").to_string();
+    }
     let known = [
+        ("MESSAGE_EDIT_TIME_EXPIRED", tr("Изменить уже нельзя: сообщение слишком старое", "Too old to edit")),
+        ("MESSAGE_NOT_MODIFIED", tr("Вы ничего не изменили", "Nothing was changed")),
         ("PHONE_NUMBER_INVALID", tr("Такого номера нет. Наберите его полностью, с кодом страны.", "No such number. Type it in full, with the country code.")),
         ("PHONE_NUMBER_BANNED", tr("Этот номер заблокирован в Telegram", "This number is banned from Telegram")),
         ("PHONE_NUMBER_FLOOD", tr("Для этого номера слишком много попыток. Попробуйте позже.", "Too many attempts for this number. Try again later.")),

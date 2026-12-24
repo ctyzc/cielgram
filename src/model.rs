@@ -140,6 +140,12 @@ pub struct MediaInfo {
 }
 
 impl Msg {
+    /// Даст ли Telegram изменить это сообщение: своё, не пересланное и с текстом или подписью.
+    pub fn can_edit(&self) -> bool {
+        let fixed = self.media.as_ref().is_some_and(|m| m.poll.is_some() || matches!(m.kind, MediaKind::Sticker | MediaKind::Other));
+        self.outgoing && self.forwarded.is_none() && !fixed
+    }
+
     pub fn poll(&self) -> Option<&crate::poll::Poll> {
         self.media.as_ref()?.poll.as_deref()
     }
@@ -842,6 +848,20 @@ impl Drafts {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_own_words_can_be_edited() {
+        use super::{MediaInfo, MediaKind, Msg};
+        let own = Msg { outgoing: true, ..Msg::blank(1) };
+        assert!(own.can_edit());
+        assert!(!Msg::blank(1).can_edit());
+        assert!(!Msg { forwarded: Some("x".into()), ..own.clone() }.can_edit());
+        let with = |kind| Msg { media: Some(MediaInfo { kind, label: String::new(), size: 0, w: 0, h: 0, duration: 0, animated: false, poll: None }), ..own.clone() };
+        assert!(with(MediaKind::Photo).can_edit());
+        assert!(with(MediaKind::Voice).can_edit());
+        assert!(!with(MediaKind::Sticker).can_edit());
+        assert!(!with(MediaKind::Other).can_edit());
+    }
+
     #[test]
     fn the_chat_list_follows_edits_and_deletions_of_the_last_message() {
         let chat = |id, top| super::Chat { id, name: String::new(), last_text: "было".into(), last_date: 50, unread: 0, kind: super::ChatKind::Contact, read_outbox: 0, username: String::new(), pinned: false, muted: false, archived: false, unread_mark: false, forum: false, top };
