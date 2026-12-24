@@ -847,7 +847,7 @@ async fn run(
                     Cmd::Send { .. } | Cmd::Forward { .. } | Cmd::ForwardMany { .. } | Cmd::SendSticker { .. } | Cmd::Scheduled(crate::schedule::Request::Text { .. }) => { let _ = texts.send(cmd); }
                     Cmd::SendFiles { .. } | Cmd::SendVoice { .. } | Cmd::Scheduled(crate::schedule::Request::Files { .. }) => { let _ = files.send(cmd); }
                     Cmd::Call(request) => calls.request(request),
-                    cmd @ (Cmd::Find { .. } | Cmd::OpenLink { .. } | Cmd::Join { .. }) => {
+                    cmd @ (Cmd::Find { .. } | Cmd::OpenLink { .. } | Cmd::Join { .. } | Cmd::CheckInvite(_) | Cmd::AcceptInvite(_)) => {
                         let (client, tx, refs, stale) = (client.clone(), tx.clone(), refs.clone(), stale.clone());
                         tokio::spawn(async move {
                             if find::run(client, tx, refs, cmd).await {
@@ -1225,6 +1225,7 @@ async fn send_dialogs(
     let mut early = !DATA.get().is_some_and(|d| d.join("chats.json").exists());
     let mut readonly = Vec::new();
     let mut mentioned = Vec::new();
+    let mut drafts = Vec::new();
     while let Some(d) = it.next().await? {
         let id = d.peer_id().bot_api_dialog_id_unchecked();
         if let Ok(mut r) = refs.lock() {
@@ -1237,6 +1238,9 @@ async fn send_dialogs(
         };
         if matches!(&d.raw, grammers_client::tl::enums::Dialog::Dialog(x) if x.unread_mentions_count > 0) {
             mentioned.push(id);
+        }
+        if let grammers_client::tl::enums::Dialog::Dialog(grammers_client::tl::types::Dialog { draft: Some(draft), .. }) = &d.raw {
+            drafts.push((id, live::draft_text(draft)));
         }
         let kind = match d.peer() {
             grammers_client::peer::Peer::User(u) if u.is_bot() => ChatKind::Bot,
@@ -1311,6 +1315,7 @@ async fn send_dialogs(
     }
     let _ = tx.send(Event::ReadOnly(readonly)).await;
     let _ = tx.send(Event::Mentioned(mentioned)).await;
+    let _ = tx.send(Event::Drafts(drafts)).await;
     let _ = tx.send(Event::Chats(chats)).await;
     log_slow("Dialogs", started.elapsed());
     Ok(())
@@ -1900,6 +1905,23 @@ async fn handle_cmd(
         Cmd::ReadMentions { chat } => {
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
             client.invoke(&tl::functions::messages::ReadMentions { peer: peer.into(), top_msg_id: None }).await?;
+        }
+        Cmd::SaveDraft { chat, text } => {
+            let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
+            client
+                .invoke(&tl::functions::messages::SaveDraft {
+                    no_webpage: false,
+                    invert_media: false,
+                    reply_to: None,
+                    peer: peer.into(),
+                    message: text,
+                    entities: None,
+                    media: None,
+                    effect: None,
+                    suggested_post: None,
+                    rich_message: None,
+                })
+                .await?;
         }
         Cmd::MuteFor { chat, seconds } => live::mute_for(client, tx, refs, chat, seconds).await?,
         Cmd::Mute { chat, on } => {
@@ -2532,6 +2554,14 @@ pub fn demo() -> Handle {
                         if let Some(found) = find::demo(&username.to_lowercase()).into_iter().next() {
                             let _ = ev_tx.send(Event::Open { found: Box::new(found), msg }).await;
                         }
+                    }
+                    Cmd::CheckInvite(link) => {
+                        let channel = false;
+                        let title = match &link { crate::find::Invite::Chat(_) => "Клуб любителей ciel", crate::find::Invite::Stickers(_) => "Коты" };
+                        let _ = ev_tx.send(Event::Invite(Box::new(crate::find::Preview { link, title: title.into(), count: 24, channel }))).await;
+                    }
+                    Cmd::AcceptInvite(crate::find::Invite::Stickers(name)) => {
+                        let _ = ev_tx.send(Event::StickersAdded(name)).await;
                     }
                     Cmd::Join { chat } => {
                         let _ = ev_tx.send(Event::Joined { chat }).await;

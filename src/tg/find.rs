@@ -5,7 +5,7 @@ use grammers_session::types::{PeerAuth, PeerId, PeerRef};
 
 use super::{Refs, Tx};
 use crate::{
-    find::Found,
+    find::{Found, Invite, Preview},
     lang::tr,
     model::{Chat, ChatKind, Cmd, Event},
 };
@@ -115,14 +115,80 @@ async fn run_one(client: &Client, tx: &Tx, refs: &Refs, cmd: Cmd) -> anyhow::Res
             })?;
             let _ = tx.send(Event::Joined { chat }).await;
         }
+        Cmd::CheckInvite(Invite::Chat(hash)) => {
+            use tl::enums::ChatInvite as I;
+            match client.invoke(&tl::functions::messages::CheckChatInvite { hash: hash.clone() }).await.map_err(invite_error)? {
+                I::Already(x) => open_room(tx, refs, x.chat).await?,
+                I::Peek(x) => open_room(tx, refs, x.chat).await?,
+                I::Invite(x) => {
+                    let preview = Preview { link: Invite::Chat(hash), title: x.title, count: x.participants_count, channel: x.broadcast };
+                    let _ = tx.send(Event::Invite(Box::new(preview))).await;
+                }
+            }
+        }
+        Cmd::AcceptInvite(Invite::Chat(hash)) => {
+            use tl::enums::messages::ChatInviteJoinResult as J;
+            let J::Ok(done) = client.invoke(&tl::functions::messages::ImportChatInvite { hash }).await.map_err(invite_error)? else {
+                anyhow::bail!(tr("Чтобы вступить, нужен шаг, который есть только в официальном Telegram", "Joining needs a step only the official Telegram has"));
+            };
+            let chats = match done.updates {
+                tl::enums::Updates::Updates(u) => u.chats,
+                tl::enums::Updates::Combined(u) => u.chats,
+                _ => Vec::new(),
+            };
+            if let Some(chat) = chats.into_iter().next() {
+                open_room(tx, refs, chat).await?;
+            }
+        }
+        Cmd::CheckInvite(Invite::Stickers(name)) => {
+            let request = tl::functions::messages::GetStickerSet { stickerset: by_name(name.clone()), hash: 0 };
+            if let tl::enums::messages::StickerSet::Set(s) = client.invoke(&request).await? {
+                let tl::enums::StickerSet::Set(set) = s.set;
+                let preview = Preview { link: Invite::Stickers(name), title: set.title, count: set.count, channel: false };
+                let _ = tx.send(Event::Invite(Box::new(preview))).await;
+            }
+        }
+        Cmd::AcceptInvite(Invite::Stickers(name)) => {
+            client.invoke(&tl::functions::messages::InstallStickerSet { stickerset: by_name(name.clone()), archived: false }).await?;
+            let _ = tx.send(Event::StickersAdded(name)).await;
+        }
         _ => {}
+    }
+    Ok(())
+}
+
+fn by_name(short_name: String) -> tl::enums::InputStickerSet {
+    tl::enums::InputStickerSet::ShortName(tl::types::InputStickerSetShortName { short_name })
+}
+
+fn invite_error(e: grammers_client::InvocationError) -> anyhow::Error {
+    let text = e.to_string();
+    if text.contains("INVITE_REQUEST_SENT") {
+        anyhow::anyhow!(tr("Заявка на вступление отправлена", "The request to join was sent"))
+    } else if text.contains("INVITE_HASH") {
+        anyhow::anyhow!(tr("Приглашение больше не действует", "This invitation no longer works"))
+    } else {
+        e.into()
+    }
+}
+
+/// Открывает группу или канал, пришедший вместе с ответом на приглашение.
+async fn open_room(tx: &Tx, refs: &Refs, chat: tl::enums::Chat) -> anyhow::Result<()> {
+    let peer = match &chat {
+        tl::enums::Chat::Chat(c) => tl::enums::Peer::Chat(tl::types::PeerChat { chat_id: c.id }),
+        tl::enums::Chat::Channel(c) => tl::enums::Peer::Channel(tl::types::PeerChannel { channel_id: c.id }),
+        _ => anyhow::bail!(tr("Этот чат недоступен", "This chat is not available")),
+    };
+    if let Some(found) = describe(&peer, &[], std::slice::from_ref(&chat)) {
+        let found = Box::new(remember(refs, found));
+        let _ = tx.send(Event::Open { found, msg: None }).await;
     }
     Ok(())
 }
 
 /// Выполняет команду поиска; `true` — список чатов изменился.
 pub(super) async fn run(client: Client, tx: Tx, refs: Refs, cmd: Cmd) -> bool {
-    let joining = matches!(cmd, Cmd::Join { .. });
+    let joining = matches!(cmd, Cmd::Join { .. } | Cmd::AcceptInvite(Invite::Chat(_)));
     // Поиск идёт по мере набора: его отказ (например, «слишком часто») строкой ошибки не мешает.
     let quiet = matches!(cmd, Cmd::Find { .. });
     match run_one(&client, &tx, &refs, cmd).await {

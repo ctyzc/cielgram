@@ -230,6 +230,8 @@ pub struct Cielgram {
     myself: Option<i64>,
     /// Где писать нельзя: вместо поля ввода кнопка звука.
     readonly: std::collections::HashSet<i64>,
+    /// Вопрос по приглашению или набору стикеров.
+    invite: Option<crate::find::Preview>,
     /// Где есть непрочитанные упоминания.
     mentions: std::collections::HashSet<i64>,
     /// Последнее сообщение с упоминанием: о нём сообщаем и в чате без звука.
@@ -385,6 +387,9 @@ impl Cielgram {
             if matches!(ev, InputEvent::PressEnter { .. }) && !under && !this.accept_suggestion(window, cx) {
                 this.submit(3, window, cx);
             }
+            if matches!(ev, InputEvent::Change) {
+                this.draft_typed(window, cx);
+            }
         })
         .detach();
         cx.subscribe_in(&key_id, window, on_enter(4)).detach();
@@ -426,7 +431,7 @@ impl Cielgram {
             } else if this.photo_viewer.is_some() {
                 this.photo_key(&ev.keystroke, window, cx);
             } else if ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified() {
-                if this.proxy_offer.take().is_some() || this.close_story_post(window, cx) || this.account.dismiss() || this.me.dismiss() || this.bots.dialog.take().is_some() {
+                if this.invite.take().is_some() || this.proxy_offer.take().is_some() || this.close_story_post(window, cx) || this.account.dismiss() || this.me.dismiss() || this.bots.dialog.take().is_some() {
                     cx.notify();
                 } else if this.voice.is_some() {
                     this.cancel_voice(cx);
@@ -545,6 +550,7 @@ impl Cielgram {
             jump_after: None,
             myself: None,
             readonly: Default::default(),
+            invite: None,
             mentions: Default::default(),
             pinged: None,
             avatars: HashMap::new(),
@@ -622,6 +628,10 @@ impl Cielgram {
                     } else {
                         let reply_to = self.take_reply();
                         let _ = self.tg.cmds.send(Cmd::Send { chat, text, reply_to });
+                        // Отправленное больше не черновик и на других устройствах.
+                        if !self.threaded(chat) {
+                            self.sync_draft(chat, "");
+                        }
                     }
                     self.picked.set(None);
                 }
@@ -876,6 +886,24 @@ impl Cielgram {
                 }
             }
             Event::Myself(id) => self.myself = Some(id),
+            Event::Drafts(list) => {
+                for (chat, text) in list {
+                    let open = self.selected == Some(chat) && !self.threaded(chat);
+                    if open && self.editing.is_none() {
+                        let typed = self.compose.read(cx).value().to_string();
+                        if let Some(text) = self.drafts.remote(chat, &text, &typed) {
+                            self.compose.update(cx, |s, cx| s.set_value(text, window, cx));
+                        }
+                    } else {
+                        let kept = self.drafts.get(chat).to_string();
+                        self.drafts.remote(chat, &text, &kept);
+                    }
+                }
+                cx.notify();
+            }
+            Event::Invite(preview) => self.invite = Some(*preview),
+            // Вкладка стикеров спросит список наборов заново.
+            Event::StickersAdded(_) => self.sticker_tab.borrow_mut().reopen(),
             Event::Mentioned(list) => {
                 // В режиме призрака отметки не уходят, и сервер вернёт уже увиденное: так и должно быть.
                 self.mentions = list.into_iter().collect();
@@ -1343,7 +1371,8 @@ impl Cielgram {
         if self.settings_open {
             self.settings_open = false;
         }
-        if self.chats.iter().any(|c| c.id == chat) && !self.covered_by_window() {
+        let covered = self.covered || self.covered_by_window() || self.photo_viewer.is_some() || self.stories.open();
+        if self.chats.iter().any(|c| c.id == chat) && !covered {
             self.open_chat(chat, window, cx);
         }
         cx.notify();
@@ -1575,6 +1604,8 @@ impl Cielgram {
             }
         }
         self.picked.set(None);
+        // Меню принадлежит сообщению прежнего чата: в группах и каналах такой же номер есть и в новом.
+        self.menu = None;
         self.selection.borrow_mut().clear();
         self.cancel_staged(cx);
         self.reply = None;
@@ -3289,6 +3320,7 @@ impl Cielgram {
             motion::layer(menu, open)
         });
         let bot_dialog = self.bot_dialog(window, cx);
+        let invite = self.invite_dialog(cx);
         let link = self.link_dialog(window, cx);
         let proxy_confirm = self.proxy_confirm(window, cx);
         let cleanup = self.cleanup_dialog(window, cx);
@@ -3307,6 +3339,7 @@ impl Cielgram {
             || me_confirm.is_some()
             || filters.is_some()
             || bot_dialog.is_some()
+            || invite.is_some()
             || link.is_some()
             || proxy_confirm.is_some()
             || cleanup.is_some()
@@ -3315,7 +3348,7 @@ impl Cielgram {
             || self.export.sheet_open();
         let taken = self.covered || self.photo_viewer.is_some() || self.stories.open() || self.video.is_some();
         self.window_keys.step(taken, window, cx);
-        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(new_story).children(confirm).children(manage_confirm).children(account_confirm).children(me_confirm).children(filters).children(export).children(polls).children(scheduled).children(bot_dialog).children(story_menu).children(link).children(cleanup).children(proxy_confirm)
+        div().size_full().relative().flex().gap_1().p_2().child(sidebar).child(pane).children(menu).children(forward).children(chat_menu).children(new_chat).children(new_story).children(confirm).children(manage_confirm).children(account_confirm).children(me_confirm).children(filters).children(export).children(polls).children(scheduled).children(bot_dialog).children(invite).children(story_menu).children(link).children(cleanup).children(proxy_confirm)
     }
 
     /// Шапка открытого чата: капсула с собеседником и капсула с кнопками.

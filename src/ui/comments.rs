@@ -151,6 +151,7 @@ impl Cielgram {
         self.info_open = false;
         self.results = None;
         self.picked.set(None);
+        self.menu = None;
         self.selection.borrow_mut().clear();
         self.cancel_staged(cx);
         self.reply = None;

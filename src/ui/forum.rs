@@ -131,12 +131,45 @@ impl Cielgram {
             }
             // В списке тем поля ввода нет, сохранять нечего.
             None if self.is_forum(chat) => {}
-            None => self.drafts.save(chat, &text),
+            None => {
+                self.drafts.save(chat, &text);
+                // Пока в поле правка, черновик на других устройствах не трогаем.
+                if self.editing.is_none() {
+                    self.sync_draft(chat, &text);
+                }
+            }
         }
     }
 
     pub(super) fn thread_draft(&self, chat: i64, topic: i32) -> String {
         self.forum.drafts.get(&(chat, topic)).cloned().unwrap_or_default()
+    }
+
+    pub(super) fn sync_draft(&mut self, chat: i64, text: &str) {
+        if let Some(text) = self.drafts.push(chat, text) {
+            let _ = self.tg.cmds.send(Cmd::SaveDraft { chat, text });
+        }
+    }
+
+    /// Набор остановился: недописанное уходит в Telegram, даже если из чата не выходили.
+    pub(super) fn draft_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(chat) = self.selected else { return };
+        // Набранное в теме или комментариях — не черновик всего чата.
+        if self.editing.is_some() || self.threaded(chat) {
+            return;
+        }
+        let typed = self.compose.read(cx).value().to_string();
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+            this.update(cx, |this, cx| {
+                if this.selected == Some(chat) && this.editing.is_none() && *this.compose.read(cx).value() == *typed {
+                    this.drafts.save(chat, &typed);
+                    this.sync_draft(chat, &typed);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Чат открыт заново: тема не выбрана, комментарии закрыты.
