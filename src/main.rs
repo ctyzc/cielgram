@@ -12,6 +12,7 @@ mod bots;
 mod calc;
 mod calls;
 mod clipboard_image;
+mod comments;
 mod desktop;
 mod emoji;
 mod export;

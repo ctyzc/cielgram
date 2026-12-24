@@ -118,13 +118,13 @@ impl Cielgram {
         self.reading.newer = None;
         let jumping = self.jump_after.is_some_and(|(c, _)| c == chat);
         let unread = self.chats.iter().find(|c| c.id == chat).map_or(0, |c| c.unread);
-        self.reading.want = (unread > 0 && !jumping && !self.is_forum(chat)).then_some((chat, unread));
+        self.reading.want = (unread > 0 && !jumping && !self.threaded(chat)).then_some((chat, unread));
     }
 
     /// Пришло, пока окно было не на виду: черта встаёт над первым таким сообщением.
     pub(super) fn note_unread(&mut self, chat: i64, id: i32) {
         let first = self.chats.iter().any(|c| c.id == chat && c.unread <= 1);
-        if self.selected == Some(chat) && !self.is_forum(chat) && !looking() && first {
+        if self.selected == Some(chat) && !self.threaded(chat) && !looking() && first {
             self.reading.line = Some((chat, id));
         }
     }
@@ -165,7 +165,8 @@ impl Cielgram {
     }
 
     pub(super) fn on_unread_at(&mut self, chat: i64, msgs: Vec<Msg>, mark: i32, end: bool, cx: &mut Context<Self>) {
-        if self.selected != Some(chat) || msgs.is_empty() {
+        // Опоздавший ответ не подменяет открытые с тех пор комментарии всей группой.
+        if self.selected != Some(chat) || msgs.is_empty() || self.threaded(chat) {
             return;
         }
         self.msgs.insert(chat, msgs);
@@ -187,7 +188,7 @@ impl Cielgram {
     /// Долистали до конца куска: просим продолжение.
     pub(super) fn load_newer(&mut self) {
         let Some(chat) = self.selected else { return };
-        if !self.detached.contains(&chat) || !self.ready.contains(&chat) || self.is_forum(chat) {
+        if !self.detached.contains(&chat) || !self.ready.contains(&chat) || self.threaded(chat) {
             return;
         }
         let Some(after) = self.msgs.get(&chat).and_then(|l| l.last()).map(|m| m.id) else { return };
@@ -199,7 +200,7 @@ impl Cielgram {
     }
 
     pub(super) fn on_newer(&mut self, chat: i64, after: i32, msgs: Vec<Msg>, end: bool, cx: &mut Context<Self>) {
-        if self.reading.newer != Some((chat, after)) || !self.detached.contains(&chat) {
+        if self.reading.newer != Some((chat, after)) || !self.detached.contains(&chat) || self.threaded(chat) {
             return;
         }
         self.reading.newer = None;
@@ -231,7 +232,7 @@ impl Cielgram {
     /// Входящее `id` было на экране.
     pub(super) fn saw(&mut self, chat: i64, id: i32, cx: &mut Context<Self>) {
         let mark = self.reading.mark(chat);
-        if self.selected != Some(chat) || id <= mark || !looking() || self.is_forum(chat) || self.under_something() || self.settings_open || self.info_open {
+        if self.selected != Some(chat) || id <= mark || !looking() || self.threaded(chat) || self.under_something() || self.settings_open || self.info_open {
             return;
         }
         // Пока не нашли, откуда читать, отметку не двигаем: иначе черта пропадёт.
@@ -270,7 +271,7 @@ impl Cielgram {
     /// Лента с круглой кнопкой вниз, когда внизу что-то осталось.
     pub(super) fn with_down_button(&self, chat: i64, list: AnyElement, cx: &mut Context<Self>) -> AnyElement {
         let away = self.detached.contains(&chat) || self.scroller.read(cx).is_scrolled_up();
-        let unread = self.chats.iter().find(|c| c.id == chat).map_or(0, |c| c.unread);
+        let unread = self.chats.iter().find(|c| c.id == chat && !self.comments.on(chat)).map_or(0, |c| c.unread);
         let button = away.then(|| {
             mac::capsule()
                 .id("to-bottom")

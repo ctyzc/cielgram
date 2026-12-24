@@ -78,7 +78,7 @@ impl Cielgram {
                 }
             }
             Shortcut::Search => {
-                if self.selected.is_none_or(|chat| self.shows_topics(chat)) || self.info_open {
+                if self.selected.is_none_or(|chat| self.shows_topics(chat) || self.comments.on(chat)) || self.info_open {
                     return;
                 }
                 self.search_open = true;

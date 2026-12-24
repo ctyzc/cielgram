@@ -203,6 +203,12 @@ pub struct Msg {
     /// Кнопки или клавиатура, приложенные ботом.
     #[serde(default)]
     pub markup: Option<Box<crate::bots::Markup>>,
+    /// Вне тем форума: начало ветки ответов, в которой лежит сообщение; 0 — не ответ.
+    #[serde(default)]
+    pub thread: i32,
+    /// Комментарии под постом канала; `None` — их тут нет.
+    #[serde(default)]
+    pub replies: Option<crate::comments::Replies>,
     /// Номер автора: по нему находится его фото в группе. 0 — неизвестен.
     #[serde(default)]
     pub sender_id: i64,
@@ -217,7 +223,7 @@ pub struct Msg {
 impl Msg {
     /// Пустое сообщение: основа для демо и проверок.
     pub fn blank(id: i32) -> Msg {
-        Msg { id, chat_id: 1, outgoing: false, sender: String::new(), text: String::new(), date: 0, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, sender_id: 0, views: 0, signature: String::new(), markup: None }
+        Msg { id, chat_id: 1, outgoing: false, sender: String::new(), text: String::new(), date: 0, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, sender_id: 0, views: 0, signature: String::new(), markup: None, thread: 0, replies: None }
     }
 }
 
@@ -343,7 +349,8 @@ pub enum Cmd {
     /// Скачать вложение сообщения и открыть его.
     Download { chat: i64, id: i32 },
     /// Несколько файлов уходят альбомами; подпись и ответ достаются первому.
-    SendFiles { chat: i64, paths: Vec<std::path::PathBuf>, caption: String, reply_to: Option<i32> },
+    /// `root` — начало темы или ветки комментариев: без него вторая часть альбомов ушла бы мимо неё.
+    SendFiles { chat: i64, paths: Vec<std::path::PathBuf>, caption: String, reply_to: Option<i32>, root: Option<i32> },
     Search { chat: i64, query: String },
     /// Загрузить историю вокруг сообщения (переход из поиска).
     Jump { chat: i64, id: i32 },
@@ -385,6 +392,8 @@ pub enum Cmd {
     Seen { chat: i64 },
     Stories(crate::stories::Request),
     Call(crate::calls::Request),
+    /// Обсуждение поста канала, см. `comments.rs`.
+    Comments(crate::comments::Request),
 }
 
 /// Участник, которого можно упомянуть.
@@ -513,6 +522,7 @@ pub enum Event {
     Scheduled(crate::schedule::Reply),
     Bot(crate::bots::Reply),
     Stories(crate::stories::Reply),
+    Comments(crate::comments::Reply),
     Call(crate::calls::View),
     Translated { chat: i64, id: i32, result: Result<String, String> },
     TextTranslated { ticket: u64, result: Result<String, String> },
@@ -826,7 +836,7 @@ mod tests {
 
     #[test]
     fn kept_messages_come_back() {
-        let msg = |id: i32| Msg { id, chat_id: 1, outgoing: false, sender: String::new(), text: format!("{id}"), date: 0, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, sender_id: 0, views: 0, signature: String::new(), markup: None };
+        let msg = |id: i32| Msg { id, chat_id: 1, outgoing: false, sender: String::new(), text: format!("{id}"), date: 0, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, sender_id: 0, views: 0, signature: String::new(), markup: None, thread: 0, replies: None };
         let mut kept = std::collections::BTreeMap::new();
         kept.insert(2, Msg { deleted: true, ..msg(2) });
         kept.insert(3, Msg { history: vec!["было".into()], ..msg(3) });
@@ -925,7 +935,7 @@ mod tests {
             reply_to: Some(3), edited: true,
             spans: vec![Span { range: 0..4, kind: SpanKind::Link("https://x.y".into()) }],
             reactions: vec![Reaction { emoji: "👍".into(), count: 2, mine: true }],
-            service: None, read: true, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, sender_id: 0, views: 0, signature: String::new(), markup: None };
+            service: None, read: true, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, sender_id: 0, views: 0, signature: String::new(), markup: None, thread: 0, replies: None };
         let json = serde_json::to_string(&vec![m.clone()]).unwrap();
         let back: Vec<Msg> = serde_json::from_str(&json).unwrap();
         assert_eq!(back, vec![m]);

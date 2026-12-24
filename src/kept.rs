@@ -163,6 +163,8 @@ mod tests {
             group: None,
             topic: 0,
             sender_id: 0, views: 0, signature: String::new(), markup: None,
+            thread: 0,
+            replies: None,
         };
         m.history.push(format!("прежний {text}"));
         m

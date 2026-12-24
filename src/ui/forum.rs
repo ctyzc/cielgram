@@ -32,7 +32,15 @@ impl Cielgram {
     }
 
     pub(super) fn open_topic(&self, chat: i64) -> Option<i32> {
+        if let Some(thread) = self.comments.in_chat(chat) {
+            return Some(thread.root());
+        }
         self.forum.open.filter(|(c, _)| *c == chat).map(|(_, t)| t)
+    }
+
+    /// В ленте чата не вся переписка, а одна её ветка: тема форума или комментарии к посту.
+    pub(super) fn threaded(&self, chat: i64) -> bool {
+        self.is_forum(chat) || self.comments.on(chat)
     }
 
     /// Вместо ленты показывается список тем.
@@ -42,11 +50,17 @@ impl Cielgram {
 
     /// Виден ли сейчас чату этот пришедший или найденный текст: в форуме — только своя тема.
     pub(super) fn topic_shows(&self, m: &Msg) -> bool {
+        if let Some(thread) = self.comments.in_chat(m.chat_id) {
+            return thread.shows(m);
+        }
         !self.is_forum(m.chat_id) || self.open_topic(m.chat_id).is_some_and(|t| in_topic(m.topic, t))
     }
 
     /// Первое сообщение открытой темы: ответ на него и кладёт сообщение в тему.
     pub(super) fn topic_root(&self) -> Option<i32> {
+        if let Some(root) = self.comments.root_for(self.selected) {
+            return Some(root);
+        }
         let chat = self.selected.filter(|c| self.is_forum(*c))?;
         // Общая тема — это сам чат, отвечать там не на что.
         self.open_topic(chat).filter(|t| *t > 1)
@@ -55,8 +69,11 @@ impl Cielgram {
     /// На что отвечает отправляемое сообщение.
     pub(super) fn take_reply(&mut self) -> Option<i32> {
         let reply_to = self.reply.take().or_else(|| self.topic_root());
-        if let Some((chat, topic)) = self.selected.and_then(|c| Some((c, self.open_topic(c)?))) {
-            self.forum.sent.insert((chat, reply_to), topic);
+        if let Some(chat) = self.selected {
+            match self.open_topic(chat) {
+                Some(topic) => self.forum.sent.insert((chat, reply_to), topic),
+                None => self.forum.sent.remove(&(chat, reply_to)),
+            };
         }
         reply_to
     }
@@ -64,7 +81,7 @@ impl Cielgram {
     /// Не ушло, а открыта уже другая тема: текст возвращается в черновик своей темы,
     /// иначе его отправили бы не туда. `true` — в поле ввода класть не надо.
     pub(super) fn failed_elsewhere(&mut self, chat: i64, text: &str, reply_to: Option<i32>, edit: Option<i32>) -> bool {
-        if !self.is_forum(chat) {
+        if !self.threaded(chat) && !self.forum.sent.contains_key(&(chat, reply_to)) {
             return false;
         }
         if let Some(id) = edit {
@@ -75,6 +92,12 @@ impl Cielgram {
         if from.is_some() && from == self.open_topic(chat) && self.selected == Some(chat) {
             return false;
         }
+        // Писали в саму группу, а сейчас в ней открыты комментарии: текст ждёт в черновике группы.
+        if from.is_none() && !self.is_forum(chat) {
+            let typed = self.drafts.get(chat);
+            let back = if typed.is_empty() { text.to_string() } else { format!("{text} {typed}") };
+            self.drafts.save(chat, &back);
+        }
         if let Some(topic) = from {
             let draft = self.forum.drafts.entry((chat, topic)).or_default();
             *draft = if draft.is_empty() { text.to_string() } else { format!("{text} {draft}") };
@@ -83,7 +106,10 @@ impl Cielgram {
     }
 
     /// Заново запрашивает то, что сейчас открыто в чате.
-    pub(super) fn reload(&self, chat: i64) {
+    pub(super) fn reload(&mut self, chat: i64) {
+        if self.reload_comments(chat) {
+            return;
+        }
         let cmd = match self.open_topic(chat) {
             Some(topic) if self.is_forum(chat) => Cmd::OpenTopic { chat, topic },
             _ if self.is_forum(chat) => Cmd::Topics { chat },
@@ -115,6 +141,10 @@ impl Cielgram {
         }
     }
 
+    pub(super) fn thread_draft(&self, chat: i64, topic: i32) -> String {
+        self.forum.drafts.get(&(chat, topic)).cloned().unwrap_or_default()
+    }
+
     pub(super) fn sync_draft(&mut self, chat: i64, text: &str) {
         if let Some(text) = self.drafts.push(chat, text) {
             let _ = self.tg.cmds.send(Cmd::SaveDraft { chat, text });
@@ -124,7 +154,8 @@ impl Cielgram {
     /// Набор остановился: недописанное уходит в Telegram, даже если из чата не выходили.
     pub(super) fn draft_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(chat) = self.selected else { return };
-        if self.editing.is_some() || self.is_forum(chat) {
+        // Набранное в теме или комментариях — не черновик всего чата.
+        if self.editing.is_some() || self.threaded(chat) {
             return;
         }
         let typed = self.compose.read(cx).value().to_string();
@@ -141,8 +172,9 @@ impl Cielgram {
         .detach();
     }
 
-    /// Чат открыт заново: тема не выбрана.
+    /// Чат открыт заново: тема не выбрана, комментарии закрыты.
     pub(super) fn leave_topic(&mut self) {
+        self.drop_comments();
         self.forum.open = None;
     }
 
@@ -237,6 +269,9 @@ impl Cielgram {
 
     /// Кнопка «назад к темам» в шапке открытой темы.
     pub(super) fn topic_back(&self, chat: i64, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.comments.on(chat) {
+            return self.comments_back(chat, cx);
+        }
         (self.is_forum(chat) && self.open_topic(chat).is_some()).then(|| {
             self.pill("to-topics", tr("← Темы", "← Topics"), cx, move |this, window, cx| this.back_to_topics(chat, window, cx))
                 .into_any_element()
