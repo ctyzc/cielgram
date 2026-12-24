@@ -172,7 +172,8 @@ async fn send_album(
     let mut ups = Vec::new();
     for (path, kind) in album {
         let name = path.clone();
-        ups.push((name, upload(client, path, kind).await?));
+        // Отложенное грузится без полоски.
+        ups.push((name, upload(client, path, kind, &mut super::uploading::Meter::new(tx, chat, 0)).await?));
     }
     if ups.len() == 1 {
         let Some((_, u)) = ups.pop() else { return Ok(()) };

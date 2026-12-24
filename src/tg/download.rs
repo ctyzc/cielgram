@@ -102,6 +102,7 @@ async fn write_parts(
     let chunks = size.div_ceil(CHUNK as u64);
     let mut next = 0u64;
     let mut queue = VecDeque::new();
+    let _moving = super::net::Transfer::new();
     loop {
         if ticket.cancelled() {
             queue.iter().for_each(|t: &tokio::task::JoinHandle<_>| t.abort());
@@ -128,6 +129,7 @@ async fn write_parts(
         let Some(bytes) = bytes else { break };
         file.write_all(&bytes)?;
         got += bytes.len() as u64;
+        super::net::moved();
     }
     // Обрезанный файл не выдаём за скачанный.
     anyhow::ensure!(size == 0 || got >= size, tr("файл скачался не полностью", "the file was not downloaded completely"));

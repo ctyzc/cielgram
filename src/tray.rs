@@ -122,6 +122,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         DestroyMenu(menu);
                         match cmd {
                             1 => show_main(),
+                            2 if crate::tg::unsent::count() > 0 => {
+                                show_main();
+                                let _ = CLICKS.0.try_send(QUIT_ASKED);
+                            }
                             2 => {
                                 let nid = base_data(hwnd);
                                 Shell_NotifyIconW(NIM_DELETE, &nid);
@@ -270,6 +274,9 @@ pub fn badge(count: usize) {
 /// Чат последнего уведомления.
 static NOTIFIED: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 static CLICKS: std::sync::LazyLock<(async_channel::Sender<i64>, async_channel::Receiver<i64>)> = std::sync::LazyLock::new(async_channel::unbounded);
+
+/// Приходит вместо номера чата: «Выход» из меню, пока не всё отправлено.
+pub const QUIT_ASKED: i64 = i64::MIN;
 
 /// Щелчки по уведомлениям: номера чатов.
 pub fn clicks() -> async_channel::Receiver<i64> {

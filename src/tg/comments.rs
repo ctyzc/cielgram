@@ -205,7 +205,7 @@ pub(super) mod demo {
                 Event::Comments(Reply::Opened(Box::new(Opened { channel: *channel, post: *post, group, roots: vec![root], msgs, read_outbox: 0, must_join: false, readonly: false })))
             }
             Cmd::Comments(Request::Older { chat, root, before_id }) => Event::Comments(Reply::Older { chat: *chat, root: *root, msgs: page(root / 1000, *before_id) }),
-            Cmd::Send { chat: GROUP, text, reply_to } => {
+            Cmd::Send { chat: GROUP, text, reply_to, .. } => {
                 *sent += 1;
                 let thread = reply_to.map_or(0, |r| r / 1000 * 1000);
                 let (text, spans) = crate::markup::parse(text);

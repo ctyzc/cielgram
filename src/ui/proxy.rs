@@ -29,8 +29,7 @@ impl Cielgram {
             )))
             .child(mac::primary("proxy-connect", tr("Подключить и перезапустить", "Connect and restart")).on_click(cx.listener(|this, _, window, cx| {
                 if this.accept_proxy(window, cx) {
-                    crate::RESTART.store(true, std::sync::atomic::Ordering::Relaxed);
-                    cx.quit();
+                    this.may_leave(super::leave::Leave::Restart, cx);
                 }
             })))
             .child(mac::link("proxy-later", tr("Только сохранить", "Only save")).on_click(cx.listener(|this, _, window, cx| {

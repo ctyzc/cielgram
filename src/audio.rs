@@ -1,7 +1,11 @@
 //! Проигрывание голосовых и аудио внутри окна: декодирование, состояние плеера и карточка в пузыре.
 //! Одновременно играет только одно сообщение.
 
-use crate::lang::tr;
+use crate::{
+    lang::tr,
+    model::{MediaKind, Msg},
+    stretch::{Dial, Stretch},
+};
 use std::{io::BufReader, path::Path, time::Duration};
 
 use gpui_kit::*;
@@ -25,7 +29,10 @@ pub struct Playback {
 #[derive(Default)]
 pub struct Player {
     device: Option<MixerDeviceSink>,
-    current: Option<(Key, rodio::Player, Duration)>,
+    /// Что загружено: сообщение, плеер, длина и (у голосовых) скорость с местом в записи.
+    current: Option<(Key, rodio::Player, Duration, Option<Dial>)>,
+    /// Доигравшее само, ещё не обработанное окном.
+    finished: Option<Key>,
     /// Что пользователь просил включить последним: файл ещё может скачиваться или декодироваться.
     wanted: Option<Key>,
 }
@@ -34,6 +41,7 @@ impl Player {
     /// Пользователь просит включить это сообщение; играющее замолкает.
     pub fn request(&mut self, key: Key) {
         self.current = None;
+        self.finished = None;
         self.wanted = Some(key);
     }
 
@@ -44,7 +52,7 @@ impl Player {
     /// Пауза или продолжение. `false`, если это сообщение сейчас не загружено в плеер.
     pub fn toggle(&mut self, key: Key) -> bool {
         match &self.current {
-            Some((k, p, _)) if *k == key && !p.empty() => {
+            Some((k, p, ..)) if *k == key && !p.empty() => {
                 if p.is_paused() {
                     p.play();
                 } else {
@@ -58,7 +66,8 @@ impl Player {
 
     /// Включает декодированный звук, если пользователь за это время не выбрал другое сообщение.
     /// `fallback` — длительность из Telegram на случай, когда файл её не сообщает.
-    pub fn start(&mut self, key: Key, clip: Clip, fallback: Duration) -> anyhow::Result<()> {
+    /// `speed` есть только у голосовых: скорость в десятых долях, тон не меняется.
+    pub fn start(&mut self, key: Key, clip: Clip, fallback: Duration, speed: Option<u8>) -> anyhow::Result<()> {
         if !self.is_wanted(key) {
             return Ok(());
         }
@@ -71,23 +80,40 @@ impl Player {
         let Some(device) = &self.device else { return Ok(()) };
         let total = clip.total_duration().unwrap_or(fallback);
         let player = rodio::Player::connect_new(device.mixer());
-        player.append(clip);
-        self.current = Some((key, player, total));
+        let dial = speed.map(Dial::new);
+        match &dial {
+            Some(dial) => player.append(Stretch::new(clip, dial.clone())),
+            None => player.append(clip),
+        }
+        self.current = Some((key, player, total, dial));
         Ok(())
     }
 
     /// Перематывает загруженное сообщение на долю `part` от длины.
     pub fn seek(&mut self, key: Key, part: f32) {
-        if let Some((_, p, total)) = self.current.as_ref().filter(|(k, ..)| *k == key) {
+        if let Some((_, p, total, _)) = self.current.as_ref().filter(|(k, ..)| *k == key) {
             // Не вышло (формат без перемотки): играем дальше с того же места.
             let _ = p.try_seek(total.mul_f32(part.clamp(0.0, 1.0)));
         }
+    }
+
+    /// Меняет скорость того голосового, что загружено сейчас.
+    pub fn set_speed(&mut self, tenths: u8) {
+        if let Some((.., Some(dial))) = &self.current {
+            dial.set_speed(tenths);
+        }
+    }
+
+    /// Что доиграло до конца само (не остановили и не сменили); отдаётся один раз.
+    pub fn take_finished(&mut self) -> Option<Key> {
+        self.finished.take()
     }
 
     /// Замолкает совсем (например, открыли видео).
     pub fn stop(&mut self) {
         self.current = None;
         self.wanted = None;
+        self.finished = None;
     }
 
     /// Останавливает проигрывание этого сообщения (например, его удалили).
@@ -102,18 +128,49 @@ impl Player {
 
     /// Текущее состояние. Доигравшее убирается, и устройство вывода освобождается.
     pub fn snapshot(&mut self) -> Option<Playback> {
-        if self.current.as_ref().is_some_and(|(_, p, _)| p.empty()) {
+        if let Some((key, ..)) = self.current.as_ref().filter(|(_, p, ..)| p.empty()) {
+            self.finished = Some(*key);
             self.current = None;
         }
-        let Some((key, p, total)) = &self.current else {
+        let Some((key, p, total, dial)) = &self.current else {
             if self.wanted.is_none() {
                 self.device = None;
             }
             return None;
         };
-        Some(Playback { key: *key, pos: p.get_pos().min(*total), total: *total, playing: !p.is_paused() })
+        // Ускоренное: часы плеера идут по выходу, а полосе нужно место в самой записи.
+        let pos = dial.as_ref().map_or_else(|| p.get_pos(), Dial::position);
+        Some(Playback { key: *key, pos: pos.min(*total), total: *total, playing: !p.is_paused() })
     }
 }
+
+/// Следующее после `id` голосовое в ленте чата (она идёт от старых к новым).
+pub fn next_voice(msgs: &[Msg], id: i32) -> Option<i32> {
+    msgs.iter()
+        .filter(|m| m.id > id && m.media.as_ref().is_some_and(|mi| mi.kind == MediaKind::Voice))
+        .map(|m| m.id)
+        .min()
+}
+
+/// Следующая скорость по кнопке: 1 → 1,5 → 2 → 1.
+pub fn next_speed(tenths: u8) -> u8 {
+    match tenths {
+        10 => 15,
+        15 => 20,
+        _ => 10,
+    }
+}
+
+fn speed_label(tenths: u8) -> &'static str {
+    match tenths {
+        15 => tr("1,5×", "1.5×"),
+        20 => "2×",
+        _ => "1×",
+    }
+}
+
+/// Кнопка скорости: что показывать и что делать по нажатию.
+pub type SpeedButton = (u8, Box<dyn Fn(&mut Window, &mut App)>);
 
 /// Открывает файл: Ogg/Opus (голосовые Telegram) декодируем сами, остальное отдаём rodio.
 /// Вызывать из фонового потока.
@@ -161,6 +218,7 @@ pub fn card(
     state: Option<Playback>,
     click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     seek: impl Fn(f32, &mut Window, &mut App) + 'static,
+    speed: Option<SpeedButton>,
 ) -> AnyElement {
     let tint = hsla(0., 0., 0.5, 0.15);
     let playing = state.is_some_and(|s| s.playing);
@@ -212,6 +270,25 @@ pub fn card(
                 )
                 .child(div().text_xs().opacity(0.7).child(note)),
         )
+        // Только у того, что сейчас играет или на паузе.
+        .children(speed.filter(|_| state.is_some()).map(|(tenths, press)| {
+            div()
+                .id(("speed", id as usize))
+                .flex_none()
+                .w(px(40.))
+                .py(px(2.))
+                .flex()
+                .justify_center()
+                .rounded_full()
+                .bg(tint)
+                .text_xs()
+                .child(speed_label(tenths))
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    // Иначе тот же клик дойдёт до карточки и поставит на паузу.
+                    cx.stop_propagation();
+                    press(window, cx);
+                })
+        }))
         .into_any_element()
 }
 
@@ -232,7 +309,7 @@ fn seek_strip(seek: impl Fn(f32, &mut Window, &mut App) + 'static) -> Div {
 #[cfg(test)]
 mod tests {
     // Не `*`: вместе с ним пришёл бы макрос `test` из gpui.
-    use super::{Duration, Source, demo_tone, open, progress};
+    use super::{Duration, MediaKind, Msg, Source, demo_tone, next_speed, next_voice, open, progress};
 
     /// Голосовые и музыка из кэша зашифрованы: играются без открытой копии.
     #[test]
@@ -246,6 +323,23 @@ mod tests {
         drop(out);
         assert!(super::open(&path).unwrap().next().is_some());
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn speed_goes_round_and_the_next_voice_is_the_nearest_newer_one() {
+        assert_eq!([10, 15, 20, 0].map(next_speed), [15, 20, 10, 10]);
+        let msg = |id, kind| {
+            let media = serde_json::json!({ "kind": kind, "label": "", "size": 0, "w": 0, "h": 0, "duration": 1, "animated": false });
+            serde_json::from_value::<Msg>(serde_json::json!({
+                "id": id, "chat_id": 1, "outgoing": false, "sender": "", "text": "", "date": 0, "reply_to": null,
+                "edited": false, "spans": [], "reactions": [], "service": null, "media": media,
+            }))
+            .unwrap()
+        };
+        let list = [msg(1, MediaKind::Voice), msg(2, MediaKind::Audio), msg(3, MediaKind::Voice), msg(4, MediaKind::Voice)];
+        assert_eq!(next_voice(&list, 1), Some(3));
+        assert_eq!(next_voice(&list, 3), Some(4));
+        assert_eq!(next_voice(&list, 4), None);
     }
 
     #[test]

@@ -263,7 +263,7 @@ impl Cielgram {
                     self.reply = Some(msg);
                 }
                 let reply_to = self.take_reply();
-                let _ = self.tg.cmds.send(Cmd::Send { chat, text: label, reply_to });
+                let _ = self.dispatch(Cmd::Send { chat, text: label, reply_to, quote: None });
                 if single_use {
                     self.bots.hidden.insert(chat, msg);
                 }
@@ -292,7 +292,7 @@ impl Cielgram {
             self.compose.update(cx, |s, cx| s.set_value("", window, cx));
         }
         let reply_to = self.take_reply();
-        let _ = self.tg.cmds.send(Cmd::Send { chat, text: line, reply_to });
+        let _ = self.dispatch(Cmd::Send { chat, text: line, reply_to, quote: None });
         cx.notify();
     }
 
@@ -440,7 +440,7 @@ impl Cielgram {
                     let _ = this.tg.cmds.send(Cmd::Bot(Request::Start { chat, param }));
                 }
                 None => {
-                    let _ = this.tg.cmds.send(Cmd::Send { chat, text: "/start".into(), reply_to: None });
+                    let _ = this.dispatch(Cmd::Send { chat, text: "/start".into(), reply_to: None, quote: None });
                 }
             }
             cx.notify();

@@ -163,8 +163,30 @@ impl Span {
     }
 }
 
+/// Цитата для ответа. `offset` — в кодовых единицах UTF-16, как считает Telegram.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Quote {
+    pub text: String,
+    pub offset: i32,
+    pub spans: Vec<Span>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Link {
+    /// Сети нет.
+    Waiting,
+    Connecting,
+    /// Связь вернулась, дочитываем пропущенное.
+    Updating,
+    #[default]
+    Online,
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Msg {
+    /// Часть сообщения, на которую отвечают, если ответ с цитатой.
+    #[serde(default)]
+    pub quote: Option<String>,
     pub id: i32,
     pub chat_id: i64,
     pub outgoing: bool,
@@ -223,7 +245,7 @@ pub struct Msg {
 impl Msg {
     /// Пустое сообщение: основа для демо и проверок.
     pub fn blank(id: i32) -> Msg {
-        Msg { id, chat_id: 1, outgoing: false, sender: String::new(), text: String::new(), date: 0, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, sender_id: 0, views: 0, signature: String::new(), markup: None, thread: 0, replies: None }
+        Msg { id, chat_id: 1, outgoing: false, sender: String::new(), text: String::new(), date: 0, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, sender_id: 0, views: 0, signature: String::new(), markup: None, thread: 0, replies: None, quote: None }
     }
 }
 
@@ -310,7 +332,7 @@ pub enum Cmd {
     ReadTopic { chat: i64, topic: i32, max_id: i32 },
     /// Подгрузить сообщения старше `before_id`.
     LoadOlder { chat: i64, before_id: i32 },
-    Send { chat: i64, text: String, reply_to: Option<i32> },
+    Send { chat: i64, text: String, reply_to: Option<i32>, quote: Option<Quote> },
     Edit { chat: i64, id: i32, text: String },
     React { chat: i64, id: i32, emoji: String, remove: bool, recent: bool },
     /// Какие реакции предложить в чате: ответ — `Event::ReactionsFor`.
@@ -351,6 +373,8 @@ pub enum Cmd {
     /// Несколько файлов уходят альбомами; подпись и ответ достаются первому.
     /// `root` — начало темы или ветки комментариев: без него вторая часть альбомов ушла бы мимо неё.
     SendFiles { chat: i64, paths: Vec<std::path::PathBuf>, caption: String, reply_to: Option<i32>, root: Option<i32> },
+    /// Прервать то, что грузится прямо сейчас.
+    CancelUpload,
     Search { chat: i64, query: String },
     /// Загрузить историю вокруг сообщения (переход из поиска).
     Jump { chat: i64, id: i32 },
@@ -493,6 +517,14 @@ pub enum Event {
     DownloadFailed { chat: i64, id: i32, error: String },
     /// Сколько процентов вложения уже скачано.
     Progress { chat: i64, id: i32, percent: u8 },
+    /// Сообщение ушло, но прочитать его не вышло: переспросить переписку.
+    Resync(i64),
+    /// Состояние связи с Telegram.
+    Net(Link),
+    /// Сообщения этого чата ждут связи, чтобы уйти.
+    Waiting { chat: i64, on: bool },
+    /// Ход отправки файлов в этот чат; `None` — отправка кончилась.
+    Uploading { chat: i64, percent: Option<u8> },
     ReadOutbox { chat: i64, max_id: i32 },
     /// Превью фото или стикера скачано.
     MediaReady { chat: i64, id: i32, path: std::path::PathBuf },
@@ -836,7 +868,7 @@ mod tests {
 
     #[test]
     fn kept_messages_come_back() {
-        let msg = |id: i32| Msg { id, chat_id: 1, outgoing: false, sender: String::new(), text: format!("{id}"), date: 0, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, sender_id: 0, views: 0, signature: String::new(), markup: None, thread: 0, replies: None };
+        let msg = |id: i32| Msg { id, chat_id: 1, outgoing: false, sender: String::new(), text: format!("{id}"), date: 0, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, sender_id: 0, views: 0, signature: String::new(), markup: None, thread: 0, replies: None, quote: None };
         let mut kept = std::collections::BTreeMap::new();
         kept.insert(2, Msg { deleted: true, ..msg(2) });
         kept.insert(3, Msg { history: vec!["было".into()], ..msg(3) });
@@ -935,7 +967,7 @@ mod tests {
             reply_to: Some(3), edited: true,
             spans: vec![Span { range: 0..4, kind: SpanKind::Link("https://x.y".into()) }],
             reactions: vec![Reaction { emoji: "👍".into(), count: 2, mine: true }],
-            service: None, read: true, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, sender_id: 0, views: 0, signature: String::new(), markup: None, thread: 0, replies: None };
+            service: None, read: true, media: None, forwarded: None, deleted: false, history: Vec::new(), link: None, group: None, topic: 0, sender_id: 0, views: 0, signature: String::new(), markup: None, thread: 0, replies: None, quote: None };
         let json = serde_json::to_string(&vec![m.clone()]).unwrap();
         let back: Vec<Msg> = serde_json::from_str(&json).unwrap();
         assert_eq!(back, vec![m]);

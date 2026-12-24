@@ -86,7 +86,7 @@ impl Cielgram {
             this.update(cx, |this, cx| {
                 match done {
                     Ok(voice) => {
-                        let _ = this.tg.cmds.send(Cmd::SendVoice { chat, voice, reply_to });
+                        let _ = this.dispatch(Cmd::SendVoice { chat, voice, reply_to });
                     }
                     Err(e) => this.error = Some(tf!("Не отправлено: {e}", "Not sent: {e}")),
                 }
@@ -157,7 +157,7 @@ impl Cielgram {
                 .child(mac::link("voice-retry", tr("Повторить", "Retry")).on_click(cx.listener(|this, _, _, cx| {
                     if let Some(u) = this.unsent_voice.take() {
                         this.error = None;
-                        let _ = this.tg.cmds.send(Cmd::SendVoice { chat: u.chat, voice: u.voice, reply_to: u.reply_to });
+                        let _ = this.dispatch(Cmd::SendVoice { chat: u.chat, voice: u.voice, reply_to: u.reply_to });
                     }
                     cx.notify();
                 })))

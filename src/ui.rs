@@ -44,6 +44,8 @@ mod story_post;
 mod ticks;
 mod translate;
 mod voice;
+mod leave;
+mod quote;
 
 pub use compose::bind_keys;
 
@@ -67,7 +69,7 @@ use crate::{
     sticker,
     video,
     model::{
-        Chat, ChatInfo, ChatKind, Cmd, Drafts, Event, Folder, MediaKind, Msg, Phase, Span, SpanKind, fit_box, fmt_date, fmt_duration,
+        Chat, ChatInfo, ChatKind, Cmd, Drafts, Event, Folder, Link, MediaKind, Msg, Phase, Span, SpanKind, fit_box, fmt_date, fmt_duration,
         fmt_size, fmt_time,
     },
     theme::{self, c},
@@ -167,6 +169,17 @@ pub struct Cielgram {
     contacts_error: Option<String>,
     voice: Option<voice::Recording>,
     unsent_voice: Option<voice::Unsent>,
+    /// Идущая отправка файлов: чат и проценты.
+    uploading: Option<(i64, u8)>,
+    /// Выбранная цитата и номер сообщения, из которого она.
+    quote: Option<(i32, crate::model::Quote)>,
+    /// Открытое поле, где выделяют часть для цитаты.
+    picking: Option<quote::Picking>,
+    link: Link,
+    /// Просили закрыться, а отправленное ещё не ушло: спрашиваем.
+    leaving: Option<leave::Leave>,
+    /// Чаты, чьи сообщения ждут связи.
+    waiting: std::collections::HashSet<i64>,
     groups: groups::Groups,
     manage: manage::ManageUi,
     /// Устройства, приватность и чёрный список, см. `ui/account.rs`.
@@ -489,7 +502,14 @@ impl Cielgram {
         let clicks = crate::tray::clicks();
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(chat) = clicks.recv().await {
-                if this.update_in(cx, |this, window, cx| this.open_notified(chat, window, cx)).is_err() {
+                let asked = this.update_in(cx, |this, window, cx| {
+                    if chat == crate::tray::QUIT_ASKED {
+                        this.may_leave(leave::Leave::Close, cx);
+                    } else {
+                        this.open_notified(chat, window, cx);
+                    }
+                });
+                if asked.is_err() {
                     break;
                 }
             }
@@ -513,6 +533,12 @@ impl Cielgram {
             contacts_error: None,
             voice: None,
             unsent_voice: None,
+            uploading: None,
+            quote: None,
+            picking: None,
+            link: Link::Online,
+            leaving: None,
+            waiting: Default::default(),
             groups: groups::Groups::new(window, cx),
             manage: manage::ManageUi::new(window, cx),
             account: account::Account::new(window, cx),
@@ -655,7 +681,8 @@ impl Cielgram {
                         self.end_edit(window, cx);
                     } else {
                         let reply_to = self.take_reply();
-                        let _ = self.tg.cmds.send(Cmd::Send { chat, text, reply_to });
+                        let quote = self.take_quote(reply_to);
+                        let _ = self.dispatch(Cmd::Send { chat, text, reply_to, quote });
                         // Отправленное больше не черновик и на других устройствах.
                         if !self.threaded(chat) {
                             self.sync_draft(chat, "");
@@ -679,6 +706,26 @@ impl Cielgram {
                 self.phase = p;
                 self.error = None;
             }
+            Event::Waiting { chat, on } => {
+                if on {
+                    self.waiting.insert(chat);
+                } else {
+                    self.waiting.remove(&chat);
+                }
+            }
+            Event::Resync(chat) => self.reload_open(chat),
+            Event::Net(link) => {
+                // После обрыва открытая переписка дочитывается заново.
+                if std::mem::replace(&mut self.link, link) == Link::Updating && link == Link::Online {
+                    if let Some(chat) = self.selected {
+                        self.reload_open(chat);
+                    }
+                    if self.error.as_deref().is_some_and(crate::errors::stale_offline) {
+                        self.error = None;
+                    }
+                }
+            }
+            Event::Uploading { chat, percent } => self.uploading = percent.map(|p| (chat, p)),
             Event::VoiceFailed { chat, voice, reply_to, error } => {
                 self.error = Some(tf!("Не отправлено: {error}", "Not sent: {error}"));
                 self.unsent_voice = Some(voice::Unsent { chat, reply_to, voice });
@@ -1217,6 +1264,10 @@ impl Cielgram {
                 }
             }
             Event::New(mut m) => {
+                // Сообщения идут — связь вернулась, старая жалоба на неё не нужна.
+                if self.error.as_deref().is_some_and(crate::errors::stale_offline) {
+                    self.error = None;
+                }
                 self.tidy_comment(&mut m);
                 let chat = m.chat_id;
                 self.live.insert((chat, m.id));
@@ -1883,10 +1934,10 @@ impl Cielgram {
                             }
                             let many = std::mem::take(&mut this.selection.borrow_mut().forward);
                             if many.is_empty() {
-                                let _ = this.tg.cmds.send(Cmd::Forward { from, to, id });
+                                let _ = this.dispatch(Cmd::Forward { from, to, id });
                             } else {
                                 this.end_selection(cx);
-                                let _ = this.tg.cmds.send(Cmd::ForwardMany { from, to, ids: many });
+                                let _ = this.dispatch(Cmd::ForwardMany { from, to, ids: many });
                             }
                             this.open_chat(to, window, cx);
                         }))
@@ -2327,6 +2378,7 @@ impl Cielgram {
     /// Декодирует файл в фоне и включает его.
     fn play_file(&mut self, key: audio::Key, path: PathBuf, cx: &mut Context<Self>) {
         let length = self.media_info(key).map_or(0, |mi| mi.duration.max(0) as u64);
+        let voice = self.media_info(key).is_some_and(|mi| mi.kind == MediaKind::Voice);
         self.media.borrow_mut().busy.insert(key);
         cx.spawn(async move |this, cx| {
             let file = path.clone();
@@ -2334,7 +2386,8 @@ impl Cielgram {
             this.update(cx, |this, cx| {
                 this.media.borrow_mut().busy.remove(&key);
                 let wanted = this.audio.is_wanted(key);
-                let started = clip.and_then(|c| this.audio.start(key, c, std::time::Duration::from_secs(length)));
+                let speed = voice.then(crate::settings::voice_speed);
+                let started = clip.and_then(|c| this.audio.start(key, c, std::time::Duration::from_secs(length), speed));
                 // Не смогли проиграть сами (формат, нет устройства вывода): отдаём системному плееру.
                 if started.is_err() && wanted {
                     this.audio.forget(key);
@@ -2347,11 +2400,36 @@ impl Cielgram {
         .detach();
     }
 
+    /// Голосовое доиграло само: включаем следующее в этом чате.
+    fn play_next_voice(&mut self, cx: &mut Context<Self>) {
+        let Some((chat, id)) = self.audio.take_finished() else { return };
+        // Во время записи, звонка, видео или историй звук сам собой не начинается.
+        if self.voice.is_some() || self.call.on() || self.video.is_some() || self.stories.open() {
+            return;
+        }
+        if self.media_info((chat, id)).is_none_or(|mi| mi.kind != MediaKind::Voice) {
+            return;
+        }
+        if let Some(next) = self.msgs.get(&chat).and_then(|l| audio::next_voice(l, id)) {
+            self.audio_click((chat, next), cx);
+        }
+    }
+
+    /// Кнопка на карточке голосового: 1×, 1,5×, 2×; выбор запоминается.
+    fn cycle_voice_speed(&mut self, cx: &mut Context<Self>) {
+        let next = audio::next_speed(crate::settings::voice_speed());
+        crate::settings::set_voice_speed(next);
+        crate::settings::save();
+        self.audio.set_speed(next);
+        cx.notify();
+    }
+
     /// Переносит состояние плеера в ячейки ленты и, пока играет, обновляет его по таймеру.
     fn sync_audio(&mut self, cx: &mut Context<Self>) {
         let state = self.audio.snapshot();
         self.media.borrow_mut().playback = state;
         cx.notify();
+        self.play_next_voice(cx);
         if self.audio_ticking || !state.is_some_and(|s| s.playing) {
             return;
         }
@@ -2363,6 +2441,7 @@ impl Cielgram {
                 this.media.borrow_mut().playback = state;
                 this.audio_ticking = state.is_some_and(|s| s.playing);
                 cx.notify();
+                this.play_next_voice(cx);
                 this.audio_ticking
             });
             if !more.unwrap_or(false) {
@@ -2391,8 +2470,35 @@ impl Cielgram {
         }
         let paths = std::mem::take(&mut self.staged);
         let reply_to = self.take_reply();
-        let _ = self.tg.cmds.send(Cmd::SendFiles { chat, paths, caption, reply_to, root: self.topic_root() });
+        let _ = self.dispatch(Cmd::SendFiles { chat, paths, caption, reply_to, root: self.topic_root() });
         cx.notify();
+    }
+
+    /// Переспрашивает переписку, если она открыта целиком.
+    fn reload_open(&mut self, chat: i64) {
+        if self.selected == Some(chat) && !self.threaded(chat) && !self.detached.contains(&chat) {
+            let _ = self.tg.cmds.send(Cmd::OpenChat(chat));
+        }
+    }
+
+    fn upload_strip(&self, chat: i64, cx: &mut Context<Self>) -> Option<Div> {
+        let (_, percent) = self.uploading.filter(|u| u.0 == chat)?;
+        Some(
+            div()
+                .mx_3()
+                .py_1()
+                .flex()
+                .items_center()
+                .gap_3()
+                .text_sm()
+                .child(div().flex_1().min_w_0().truncate().text_color(c(theme::SUB)).child(tf!("Отправка файлов… {percent}%", "Sending files… {percent}%")))
+                // На последнем шаге сообщение уже уходит: отменять нечего.
+                .children((percent < 99).then(|| {
+                    mac::link("upload-cancel", tr("Отменить", "Cancel")).on_click(cx.listener(|this, _, _, _| {
+                        let _ = this.tg.cmds.send(Cmd::CancelUpload);
+                    }))
+                })),
+        )
     }
 
     fn staged_view(&self, cx: &mut Context<Self>) -> Div {
@@ -2745,6 +2851,15 @@ impl Cielgram {
 
     // ---- отрисовка ----
 
+    /// Ошиблись номером или аккаунтом: вернуться к первому шагу без перезапуска.
+    fn change_number(&self, cx: &mut Context<Self>) -> AnyElement {
+        mac::link("login-back", tr("Изменить номер", "Change the number"))
+            .on_click(cx.listener(|this, _, _, _| {
+                let _ = this.tg.cmds.send(Cmd::QrCancel);
+            }))
+            .into_any_element()
+    }
+
     fn login_view(&self, title: &str, input: &Entity<InputState>, kind: u8, extra: Option<AnyElement>, cx: &mut Context<Self>) -> Div {
         div().size_full().flex().items_center().justify_center().child(
             div()
@@ -2760,7 +2875,7 @@ impl Cielgram {
                     .on_click(cx.listener(move |this, _, window, cx| this.submit(kind, window, cx))))
                 .children(extra)
                 .children(
-                    self.error.as_deref().map(|e| div().w_full().text_center().text_sm().text_color(c(theme::RED)).child(friendly_error(e))),
+                    self.error.as_deref().map(|e| div().w_full().text_center().text_sm().text_color(c(theme::RED)).child(crate::errors::friendly(e))),
                 ),
         )
     }
@@ -2847,6 +2962,12 @@ impl Cielgram {
             )
     }
 
+    /// Отправка, которую нельзя молча потерять при закрытии.
+    fn dispatch(&mut self, cmd: Cmd) {
+        crate::tg::unsent::queued(&cmd);
+        let _ = self.tg.cmds.send(cmd);
+    }
+
     fn pill(&self, id: &'static str, label: &str, cx: &mut Context<Self>,
             on: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Stateful<Div> {
         div()
@@ -2924,7 +3045,7 @@ impl Cielgram {
     fn send_sticker(&mut self, id: i64, cx: &mut Context<Self>) {
         let Some(chat) = self.selected else { return };
         let reply_to = self.take_reply();
-        let _ = self.tg.cmds.send(Cmd::SendSticker { chat, id, reply_to });
+        let _ = self.dispatch(Cmd::SendSticker { chat, id, reply_to });
         cx.notify();
     }
 
@@ -2987,6 +3108,8 @@ impl Cielgram {
                 div().absolute().inset_0().flex().items_center().justify_center().gap_2().font_weight(FontWeight::SEMIBOLD).children(story_stack).child(
                     if in_settings {
                         tr("Настройки", "Settings")
+                    } else if let Some(state) = link_title(self.link) {
+                        state
                     } else if self.contacts_open {
                         tr("Контакты", "Contacts")
                     } else if self.folder == ARCHIVE {
@@ -3207,6 +3330,7 @@ impl Cielgram {
             privacy::message(privacy::on(), &mut m);
             // Комментарии альбома числятся за одним из его сообщений.
             let discussed = members.iter().chain([&m]).find_map(|x| Some((x.chat_id, x.id, x.replies?)));
+            let part = m.quote.as_ref().map(|q| format!("«{}»", privacy::preview(privacy::on(), short(&q.replace('\n', " "), 60))));
             let quote = m.reply_to.map(|rid| {
                 let text = all.iter().find(|x| x.id == rid).map(|x| {
                     if filter_list.borrow().hides(x.chat_id, x.id, x.outgoing, &x.text) {
@@ -3217,7 +3341,7 @@ impl Cielgram {
                         if !in_group || privacy::on() || who.is_empty() { line } else { format!("{who}: {line}") }
                     }
                 });
-                (rid, text.unwrap_or_else(|| tr("Ответ на сообщение", "Reply to a message").to_string()))
+                (rid, part.or(text).unwrap_or_else(|| tr("Ответ на сообщение", "Reply to a message").to_string()))
             });
             drop(all);
             let id = m.id;
@@ -3302,7 +3426,10 @@ impl Cielgram {
         let mut context = None;
         if let Some(rid) = self.reply {
             let t = self.shown.borrow().iter().find(|x| x.id == rid).map(|x| short(&x.line(), 80));
-            context = Some(tf!("Ответ: {}", "Reply: {}", privacy::preview(privacy::on(), t.unwrap_or_default())));
+            context = Some(match self.quoted_part() {
+                Some(part) => tf!("Цитата: «{}»", "Quote: “{}”", privacy::preview(privacy::on(), short(&part.replace('\n', " "), 80))),
+                None => tf!("Ответ: {}", "Reply: {}", privacy::preview(privacy::on(), t.unwrap_or_default())),
+            });
         } else if self.editing.is_some() {
             context = Some(tr("Изменение сообщения", "Editing a message").to_string());
         }
@@ -3310,6 +3437,7 @@ impl Cielgram {
             has_strip = true;
             strip = strip
                 .child(div().flex_1().truncate().text_sm().text_color(c(theme::SUB)).child(text))
+                .children(self.quote_link(cx))
                 .child(self.pill("act-cancel", tr("Отмена", "Cancel"), cx, |this, window, cx| {
                     this.cancel_edit(window, cx);
                     this.reply = None;
@@ -3410,7 +3538,7 @@ impl Cielgram {
                             .gap_3()
                             .rounded(px(theme::R_BUTTON))
                             .bg(c(theme::COMPOSE))
-                            .child(div().flex_1().min_w_0().text_sm().text_color(c(theme::RED)).child(e))
+                            .child(div().flex_1().min_w_0().text_sm().text_color(c(theme::RED)).child(crate::errors::friendly(&e)))
                             .child(self.pill("error-close", "✕", cx, |this, _, cx| {
                                 this.error = None;
                                 cx.notify();
@@ -3423,6 +3551,12 @@ impl Cielgram {
                     .children((!self.staged.is_empty()).then(|| self.staged_view(cx)))
                     .children(self.emoji_open.then(|| self.emoji_view(cx)))
                     .children(self.unsent_voice_strip(id, cx))
+                    // При запуске без сети очередь ещё не разбирается, а отправленное уже ждёт.
+                    .children((self.waiting.contains(&id) || (self.link == Link::Waiting && crate::tg::unsent::count() > 0)).then(|| {
+                        div().mx_3().py_1().text_sm().text_color(c(theme::SUB)).child(tr("Нет связи: сообщения уйдут сами, когда она вернётся", "No connection: messages will be sent once it is back"))
+                    }))
+                    .children(self.upload_strip(id, cx))
+                    .children(self.quote_panel(cx))
                     .child(match (&self.voice, self.start_bar(id, cx)) {
                         _ if self.selecting() => self.selection_bar(cx),
                         _ if self.outside.contains(&id) => self.join_bar(id, cx).unwrap_or_else(div),
@@ -3662,16 +3796,6 @@ impl Cielgram {
 }
 
 /// Ошибка связи словами вместо внутреннего «request error…». Отказы Telegram (`rpc error`) не трогаем.
-fn friendly_error(error: &str) -> String {
-    if error.contains("request error") && !error.contains("rpc error") {
-        tr("Нет связи с Telegram. Проверьте интернет или прокси.", "No connection to Telegram. Check your internet or proxy.").to_string()
-    } else if error.contains("CHAT_GUEST_SEND_FORBIDDEN") {
-        tr("Чтобы писать здесь, нужно вступить в группу обсуждения", "Join the discussion group to write here").to_string()
-    } else {
-        error.to_string()
-    }
-}
-
 /// Текст сообщения вместе с картинками кастомных эмодзи.
 fn message_text(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> AnyElement {
     let open = st.revealed.contains(&(m.chat_id, m.id));
@@ -3820,6 +3944,16 @@ fn save_pasted(item: &ClipboardItem) -> Option<PathBuf> {
 }
 
 /// Картинка для демо-режима, чтобы не трогать настоящий буфер обмена.
+/// Заголовок списка, пока связь не в порядке.
+fn link_title(link: Link) -> Option<&'static str> {
+    match link {
+        Link::Waiting => Some(tr("Ожидание сети…", "Waiting for network…")),
+        Link::Connecting => Some(tr("Соединение…", "Connecting…")),
+        Link::Updating => Some(tr("Обновление…", "Updating…")),
+        Link::Online => None,
+    }
+}
+
 fn demo_paste() -> Option<PathBuf> {
     let path = std::env::temp_dir().join("cielgram-rs-demo-paste.png");
     let pic = image::RgbImage::from_fn(192, 128, |x, y| image::Rgb([(x % 255) as u8, (y * 2 % 255) as u8, 160]));
@@ -3914,6 +4048,13 @@ fn sticker_timer(cx: &mut Context<Cielgram>) {
     .detach();
 }
 
+fn speed_button(weak: WeakEntity<Cielgram>) -> audio::SpeedButton {
+    let press = move |_: &mut Window, cx: &mut App| {
+        weak.update(cx, |this, cx| this.cycle_voice_speed(cx)).ok();
+    };
+    (crate::settings::voice_speed(), Box::new(press))
+}
+
 /// Вложение внутри пузыря: картинка с нужными пропорциями или карточка файла.
 fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<AnyElement> {
     let mi = m.media.as_ref()?;
@@ -3969,13 +4110,14 @@ fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<
                 sub.join(" · ")
             };
             let seek = weak.clone();
+            let speed = (mi.kind == MediaKind::Voice).then(|| speed_button(weak.clone()));
             audio::card(id, title, note, state, click, move |part, _, cx| {
                 seek.update(cx, |this, cx| {
                     this.audio.seek(key, part);
                     this.sync_audio(cx);
                 })
                 .ok();
-            })
+            }, speed)
         }
         MediaKind::Video => {
             if let Some(frame) = mi.animated.then(|| st.gifs.show(key)).flatten() {
@@ -4283,12 +4425,11 @@ impl Render for Cielgram {
                 .text_color(c(theme::SUB))
                 .flex_col()
                 .gap_3()
-                .child(self.error.as_deref().map_or_else(|| tr("Подключение…", "Connecting…").to_string(), friendly_error))
+                .child(self.error.as_deref().map_or_else(|| link_title(self.link).unwrap_or(tr("Подключение…", "Connecting…")).to_string(), crate::errors::friendly))
                 // Поток Telegram после такой ошибки уже не работает: начинаем заново.
-                .children(self.error.is_some().then(|| {
-                    self.pill("retry", tr("Повторить", "Retry"), cx, |_, _, cx| {
-                        crate::RESTART.store(true, std::sync::atomic::Ordering::Relaxed);
-                        cx.quit();
+                .children((self.error.is_some() || self.link == Link::Waiting).then(|| {
+                    self.pill("retry", tr("Повторить", "Retry"), cx, |this, _, cx| {
+                        this.may_leave(leave::Leave::Restart, cx);
                     })
                 })),
             Phase::NeedKeys => div().size_full().flex().items_center().justify_center().child(
@@ -4319,14 +4460,18 @@ impl Render for Cielgram {
                 self.login_view(tr("Введите номер телефона", "Enter your phone number"), &self.phone, 0, Some(qr), cx)
             }
             Phase::NeedQr(code) => self.qr_view(&code, cx),
-            Phase::NeedCode => self.login_view(tr("Введите код из Telegram", "Enter the code from Telegram"), &self.code, 1, None, cx),
+            Phase::NeedCode => {
+                let back = self.change_number(cx);
+                self.login_view(tr("Введите код из Telegram", "Enter the code from Telegram"), &self.code, 1, Some(back), cx)
+            }
             Phase::NeedPassword { hint } => {
                 let t = if hint.is_empty() {
                     tr("Введите облачный пароль", "Enter your cloud password").to_string()
                 } else {
                     tf!("Облачный пароль (подсказка: {hint})", "Cloud password (hint: {hint})")
                 };
-                self.login_view(&t, &self.password, 2, None, cx)
+                let back = self.change_number(cx);
+                self.login_view(&t, &self.password, 2, Some(back), cx)
             }
             Phase::Ready { .. } => self.main_view(window, cx),
         };
@@ -4378,6 +4523,7 @@ impl Render for Cielgram {
         .children(photo)
         .children(story)
         .children(self.call_view(cx))
+        .children(self.leave_view(cx))
         .children(proxy_button)
         .children(settings)
         .child(self.updates.clone())
