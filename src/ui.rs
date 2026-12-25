@@ -277,6 +277,8 @@ pub struct Cielgram {
     mentions: std::collections::HashSet<i64>,
     /// Последнее сообщение с упоминанием: о нём сообщаем и в чате без звука.
     pinged: Option<(i64, i32)>,
+    /// Чаты без звука, которых ещё нет в списке.
+    quiet: std::collections::HashSet<i64>,
     avatars: HashMap<i64, PathBuf>,
     /// Имена тех, чьи аватарки стоят у комментариев.
     face_names: HashMap<i64, String>,
@@ -637,6 +639,7 @@ impl Cielgram {
             invite: None,
             mentions: Default::default(),
             pinged: None,
+            quiet: Default::default(),
             avatars: HashMap::new(),
             face_names: HashMap::new(),
             replied: HashMap::new(),
@@ -1344,6 +1347,20 @@ impl Cielgram {
                     }
                 }
             }
+            Event::Muted(list) => {
+                for (chat, muted) in list {
+                    match self.chats.iter_mut().find(|c| c.id == chat) {
+                        Some(c) => c.muted = muted,
+                        // Чата в списке ещё нет: запоминаем до его первого сообщения.
+                        None if muted => {
+                            self.quiet.insert(chat);
+                        }
+                        None => {
+                            self.quiet.remove(&chat);
+                        }
+                    }
+                }
+            }
             Event::ChatFlags { chat, muted, archived, unread_mark } => {
                 if let Some(ch) = self.chats.iter_mut().find(|c| c.id == chat) {
                     ch.muted = muted.unwrap_or(ch.muted);
@@ -1399,7 +1416,7 @@ impl Cielgram {
                     let seen = self.is_forum(chat) && self.selected == Some(chat) && window_focused() && self.topic_shows(&m);
                     crate::model::bump_chat(&mut self.chats, chat, m.id, &text, m.date, m.outgoing, seen);
                 }
-                let muted = self.chats.iter().any(|c| c.id == chat && c.muted) && self.pinged != Some((chat, m.id));
+                let muted = self.chats.iter().find(|c| c.id == chat).map_or_else(|| self.quiet.contains(&chat), |c| c.muted) && self.pinged != Some((chat, m.id));
                 // Скрытое фильтром не должно напоминать о себе.
                 let filtered = !m.outgoing && self.filters.list.borrow().matches(chat, &m.text);
                 if !m.outgoing {

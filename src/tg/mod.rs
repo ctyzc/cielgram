@@ -25,6 +25,7 @@ mod outbox;
 mod cleanup;
 mod kinds;
 mod live;
+pub use live::forget_notify;
 mod download;
 mod emoji;
 mod faces;
@@ -64,7 +65,6 @@ pub struct Handle {
 
 /// Останавливает поток Telegram перед переключением аккаунта.
 pub mod background;
-pub use live::forget_mutes;
 
 pub struct Stopper {
     stop: tokio::sync::oneshot::Sender<()>,
@@ -1085,7 +1085,6 @@ async fn run(
     // старые сообщения приходят заново.
     let mut save_state = tokio::time::interval(std::time::Duration::from_secs(3));
     save_state.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    live::rearm(&tx, &dir);
     // Правки, удаления, реакции, отметки прочтения и черновики: их, как и очередь текстов,
     // дожидаемся, прежде чем отпустить аккаунт.
     let mut farewell = tokio::task::JoinSet::new();
@@ -1204,6 +1203,16 @@ async fn run(
                             if let Some(p) = previews() {
                                 p.want(&client, &tx, id, &m);
                             }
+                            // Ещё не встречавшийся чат живёт по общей настройке своего вида.
+                            let kind = match m.peer() {
+                                Some(grammers_client::peer::Peer::Channel(_)) => ChatKind::Channel,
+                                Some(grammers_client::peer::Peer::Group(_)) => ChatKind::Group,
+                                _ if peer.id.kind() == grammers_session::types::PeerKind::User => ChatKind::NonContact,
+                                _ => ChatKind::Group,
+                            };
+                            if let Some(muted) = live::newcomer(id, kind) {
+                                let _ = tx.send(Event::Muted(vec![(id, muted)])).await;
+                            }
                             // Чата ещё нет в списке: перечитаем список.
                             let new = refs.lock().map(|mut r| {
                                 let new = !r.contains_key(&id);
@@ -1241,12 +1250,12 @@ async fn run(
                         let _ = tx.send(Event::Deleted { chat, ids: d.messages().to_vec() }).await;
                     }
                     Ok(Update::Raw(r)) => {
-                        if let Some(u) = calls::update(&r.raw) {
+                        if let Some(changed) = live::notify_update(&r.raw) {
+                            let _ = tx.send(Event::Muted(changed)).await;
+                            live::save_notify();
+                        } else if let Some(u) = calls::update(&r.raw) {
                             calls.update(u);
                         } else if let Some(ev) = raw_event(&r.raw).or_else(|| live::event(&r.raw)) {
-                            if let Some((chat, until)) = mute_of(&r.raw) {
-                                live::mute_changed(chat, until);
-                            }
                             if let (Event::Reactions { list, .. }, Some(p)) = (&ev, previews()) {
                                 emoji::want_ids(p, &client, &tx, list.iter().filter_map(|r| crate::reactions::custom_id(&r.emoji)).collect());
                             }
@@ -1260,6 +1269,11 @@ async fn run(
                 }
             }
             _ = save_state.tick() => {
+                let over = live::expired_mutes();
+                if !over.is_empty() {
+                    let _ = tx.send(Event::Muted(over)).await;
+                }
+                live::save_notify();
                 if let Err(e) = stream.sync_update_state().await {
                     let _ = tx.send(Event::Error(format!("{e}"))).await;
                 }
@@ -1632,6 +1646,8 @@ async fn send_dialogs(
     first: bool,
 ) -> anyhow::Result<()> {
     let started = std::time::Instant::now();
+    // До списка: чат без своей настройки считается по общей.
+    live::load_shared(client).await;
     let mut it = client.iter_dialogs().limit(MAX_DIALOGS);
     let mut chats = Vec::new();
     // Список из прошлого запуска уже на экране: неполным его не заменяем.
@@ -1700,7 +1716,7 @@ async fn send_dialogs(
             _ => 0,
         };
         let (muted, unread_mark) = match &d.raw {
-            grammers_client::tl::enums::Dialog::Dialog(x) => (is_muted(&x.notify_settings), x.unread_mark),
+            grammers_client::tl::enums::Dialog::Dialog(x) => (live::listed(id, kind, &x.notify_settings), x.unread_mark),
             _ => (false, false),
         };
         chats.push(Chat {
@@ -1744,6 +1760,7 @@ async fn send_dialogs(
     if let Some(d) = data() {
         save_json(&d.join("chats.json"), &chats);
     }
+    live::save_notify();
     let _ = tx.send(Event::ReadOnly(readonly)).await;
     let _ = tx.send(Event::Mentioned(mentioned)).await;
     let _ = tx.send(Event::ReadMarks(marks)).await;
@@ -1793,12 +1810,6 @@ pub(crate) fn list_line(raw: &grammers_client::tl::enums::Message, who: &str) ->
             preview_text(&Msg { media, ..demo_msg(0, m.id) })
         }
     }
-}
-
-fn is_muted(s: &grammers_client::tl::enums::PeerNotifySettings) -> bool {
-    let grammers_client::tl::enums::PeerNotifySettings::Settings(s) = s;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    s.mute_until.is_some_and(|t| i64::from(t) > now)
 }
 
 /// Складывает архив с общим списком: `order` — номера чатов архива по порядку сервера и закреплены ли они.
@@ -1945,7 +1956,7 @@ fn read_dialogs(answer: Answer, refs: &Refs, known: &mut HashSet<i64>, found: &m
             read_outbox: d.read_outbox_max_id,
             username,
             pinned: d.pinned,
-            muted: is_muted(&d.notify_settings),
+            muted: live::listed(id, kind, &d.notify_settings),
             archived: d.folder_id == Some(1),
             forum: forums.contains(&id),
             unread_mark: d.unread_mark,
@@ -2047,12 +2058,6 @@ fn raw_event(u: &grammers_client::tl::enums::Update) -> Option<Event> {
         e::Update::ChannelUserTyping(x) => Some(Event::Typing { chat: id(PeerId::channel_unchecked(x.channel_id)), on: typing(&x.action) }),
         e::Update::ReadHistoryInbox(x) => Some(Event::ReadInbox { chat: peer(&x.peer), unread: x.still_unread_count, max: x.max_id }),
         e::Update::ReadChannelInbox(x) => Some(Event::ReadInbox { chat: id(PeerId::channel_unchecked(x.channel_id)), unread: x.still_unread_count, max: x.max_id }),
-        e::Update::NotifySettings(x) => match &x.peer {
-            e::NotifyPeer::Peer(p) => {
-                Some(Event::ChatFlags { chat: peer(&p.peer), muted: Some(is_muted(&x.notify_settings)), archived: None, unread_mark: None })
-            }
-            _ => None,
-        },
         e::Update::DialogUnreadMark(x) => match &x.peer {
             e::DialogPeer::Peer(p) => Some(Event::ChatFlags { chat: peer(&p.peer), muted: None, archived: None, unread_mark: Some(x.unread) }),
             _ => None,
@@ -2076,16 +2081,6 @@ fn peer_chat(p: &grammers_client::tl::enums::Peer) -> i64 {
         P::Channel(x) => PeerId::channel_unchecked(x.channel_id),
     }
     .bot_api_dialog_id_unchecked()
-}
-
-/// Чат и срок отключения звука из обновления настроек. `raw_event` сам ничего не меняет: им
-/// пользуются и фоновые аккаунты.
-fn mute_of(u: &grammers_client::tl::enums::Update) -> Option<(i64, Option<i32>)> {
-    use grammers_client::tl::enums as e;
-    let e::Update::NotifySettings(x) = u else { return None };
-    let e::NotifyPeer::Peer(p) = &x.peer else { return None };
-    let e::PeerNotifySettings::Settings(s) = &x.notify_settings;
-    Some((peer_chat(&p.peer), s.mute_until))
 }
 
 fn safe_name(s: &str) -> String {
@@ -2124,6 +2119,7 @@ async fn load_folders(client: &Client) -> anyhow::Result<Vec<Folder>> {
                 broadcasts: x.broadcasts,
                 bots: x.bots,
                 exclude_read: x.exclude_read,
+                exclude_muted: x.exclude_muted,
                 exclude_archived: x.exclude_archived,
             }),
             tl::enums::DialogFilter::Chatlist(x) => out.push(Folder {
@@ -2528,7 +2524,6 @@ async fn handle_cmd(
         }
         Cmd::MuteFor { chat, seconds } => live::mute_for(client, tx, refs, chat, seconds).await?,
         Cmd::Mute { chat, on } => {
-            live::forget_mute(chat);
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
             client
                 .invoke(&tl::functions::account::UpdateNotifySettings {
@@ -2544,6 +2539,7 @@ async fn handle_cmd(
                     }),
                 })
                 .await?;
+            live::set_mute(chat, if on { i32::MAX } else { 0 });
             let _ = tx.send(Event::ChatFlags { chat, muted: Some(on), archived: None, unread_mark: None }).await;
         }
         Cmd::Archive { chat, on } => {
@@ -3427,10 +3423,13 @@ pub fn demo() -> Handle {
                     }
                     Cmd::MuteFor { chat, seconds } => {
                         let _ = ev_tx.send(Event::ChatFlags { chat, muted: Some(true), archived: None, unread_mark: None }).await;
-                        live::unmute_later(ev_tx.clone(), chat, seconds, seconds);
+                        let later = ev_tx.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_secs(seconds.max(0) as u64)).await;
+                            let _ = later.send(Event::Muted(vec![(chat, false)])).await;
+                        });
                     }
                     Cmd::Mute { chat, on } => {
-                        live::forget_mute(chat);
                         let _ = ev_tx.send(Event::ChatFlags { chat, muted: Some(on), archived: None, unread_mark: None }).await;
                     }
                     Cmd::Archive { chat, on } => {

@@ -94,6 +94,8 @@ pub struct Folder {
     pub bots: bool,
     pub exclude_read: bool,
     #[serde(default)]
+    pub exclude_muted: bool,
+    #[serde(default)]
     pub exclude_archived: bool,
     /// Закреплённые в этой папке, сверху вниз. На общий список они не влияют, и наоборот.
     #[serde(default)]
@@ -106,7 +108,7 @@ impl Folder {
         if self.include.contains(&chat.id) {
             return true;
         }
-        if self.exclude.contains(&chat.id) || (self.exclude_read && chat.unread == 0) || (self.exclude_archived && chat.archived) {
+        if self.exclude.contains(&chat.id) || (self.exclude_muted && chat.muted) || (self.exclude_read && chat.unread == 0 && !chat.unread_mark) || (self.exclude_archived && chat.archived) {
             return false;
         }
         match chat.kind {
@@ -581,6 +583,8 @@ pub enum Event {
     /// Собеседник прочитал свои до `max_id`.
     /// Сколько непрочитанных осталось (прочитано здесь или на другом устройстве).
     ReadInbox { chat: i64, unread: i32, max: i32 },
+    /// Звук чатов по настройкам Telegram: чат и «без звука».
+    Muted(Vec<(i64, bool)>),
     /// Поменялись пометки чата; `None` — без изменений.
     ChatFlags { chat: i64, muted: Option<bool>, archived: Option<bool>, unread_mark: Option<bool> },
     /// Сообщение не ушло: возвращаем набранное, чтобы оно не пропало.
@@ -1107,6 +1111,8 @@ mod tests {
         assert!(!f.contains(&chat(1, ChatKind::Group, 0)), "прочитан");
         assert!(!f.contains(&chat(9, ChatKind::Group, 5)), "исключён");
         assert!(!f.contains(&chat(2, ChatKind::Bot, 1)), "другой тип");
+        let loud = Folder { groups: true, exclude_muted: true, ..Default::default() };
+        assert!(!loud.contains(&Chat { muted: true, ..chat(3, ChatKind::Group, 2) }), "без звука");
     }
 
     #[test]

@@ -366,7 +366,7 @@ impl Shell {
                 if remove {
                     let removed = if stopped { this.accounts.remove(old) } else { Err(std::io::ErrorKind::TimedOut.into()) };
                     if let (Ok(()), Some(root)) = (&removed, this.accounts.root()) {
-                        tg::forget_mutes(&accounts::dir_of(root, old));
+                        tg::forget_notify(&accounts::dir_of(root, old));
                     }
                     if let Err(e) = removed {
                         this.error = Some(tf!("Вы вышли, но файлы аккаунта стереть не удалось: {e}", "Signed out, but the account files could not be removed: {e}"));

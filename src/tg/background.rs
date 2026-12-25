@@ -15,11 +15,12 @@ use grammers_client::{Client, update::Update};
 use grammers_mtsender::{SenderPool, UpdatesConfiguration};
 use grammers_session::storages::SqliteSession;
 
-use super::{Stopper, fetch_photo, load_json, mute_of, name_of, raw_event, setting};
+use super::{Stopper, fetch_photo, load_json, name_of, raw_event, setting};
 use crate::calls::engine::Update as Call;
 use crate::filters::Filters;
 use crate::lang::tr;
-use crate::model::{Chat, Event};
+use crate::model::{Chat, ChatKind, Event};
+use crate::notify::{Rules, Scope};
 
 /// Старше этого сообщение только считается: после долгого перерыва их приходит пачка.
 const FRESH: i64 = 120;
@@ -60,21 +61,18 @@ impl Counter {
         Self(chats.into_iter().map(|c| (c.id, Info { name: c.name, muted: c.muted, archived: c.archived, unread: c.unread.max(0) as u32, top: c.top })).collect())
     }
 
-    /// Кончившиеся сроки отключения звука: Telegram о них не сообщает.
-    fn expire(&mut self, until: &mut HashMap<i64, i32>, now: i64) {
-        until.retain(|chat, t| {
-            let over = i64::from(*t) <= now;
-            if let (true, Some(c)) = (over, self.0.get_mut(chat)) {
-                c.muted = false;
+    fn mute(&mut self, changed: &[(i64, bool)]) {
+        for (chat, muted) in changed {
+            if let Some(c) = self.0.get_mut(chat) {
+                c.muted = *muted;
             }
-            !over
-        });
+        }
     }
 
     /// Входящее сообщение. Возвращает имя чата, если о нём стоит сообщить: у чата есть звук
     /// или в сообщении упомянули меня.
-    fn incoming(&mut self, chat: i64, id: i32, name: &str, mentioned: bool) -> Option<String> {
-        let info = self.0.entry(chat).or_insert_with(|| Info { name: name.to_string(), muted: false, archived: false, unread: 0, top: 0 });
+    fn incoming(&mut self, chat: i64, id: i32, name: &str, mentioned: bool, quiet: bool) -> Option<String> {
+        let info = self.0.entry(chat).or_insert_with(|| Info { name: name.to_string(), muted: quiet, archived: false, unread: 0, top: 0 });
         if id <= info.top {
             return None;
         }
@@ -134,8 +132,9 @@ async fn listen(root: PathBuf, dir: PathBuf, tx: async_channel::Sender<Watch>, m
         return;
     };
     let mut counter = Counter::new(load_json(&dir.join("chats.json")).unwrap_or_default());
-    let mut until = super::live::muted_until(&dir);
-    counter.expire(&mut until, now_secs());
+    let mut rules: Rules = load_json(&dir.join(super::live::NOTIFY_FILE)).unwrap_or_default();
+    counter.mute(&rules.all(now_secs()));
+    rules.changes(now_secs());
     let _ = tx.send(Watch::Unread(counter.total())).await;
     let Ok(session) = SqliteSession::open(&session_file).await else { return };
     let session = Arc::new(session);
@@ -182,13 +181,20 @@ async fn listen(root: PathBuf, dir: PathBuf, tx: async_channel::Sender<Watch>, m
             _ = &mut stop => break,
             update = stream.next() => {
                 let before = counter.total();
-                counter.expire(&mut until, now_secs());
+                counter.mute(&rules.changes(now_secs()));
                 match update {
                     Ok(Update::NewMessage(m)) if !m.outgoing() && m.action().is_none() => {
                         let chat = m.peer_id().bot_api_dialog_id_unchecked();
                         let name = m.peer().map(name_of).unwrap_or_default();
+                        let kind = match m.peer() {
+                            Some(grammers_client::peer::Peer::Channel(_)) => ChatKind::Channel,
+                            Some(grammers_client::peer::Peer::User(_)) => ChatKind::NonContact,
+                            _ => ChatKind::Group,
+                        };
+                        // Чата ещё нет в кэше списка: звук берём из настроек.
+                        let quiet = rules.newcomer(chat, Scope::of(kind), now_secs());
                         if !filters.matches(chat, m.text()) {
-                            if let Some(name) = counter.incoming(chat, m.id(), &name, m.mentioned()) {
+                            if let Some(name) = counter.incoming(chat, m.id(), &name, m.mentioned(), quiet.unwrap_or(false)) {
                                 if now_secs() - m.date().as_second() < FRESH {
                                     let text = if m.text().is_empty() { tr("Вложение", "Attachment").to_string() } else { m.text().chars().take(120).collect() };
                                     let _ = tx.send(Watch::Message { id: chat, chat: name, text }).await;
@@ -208,12 +214,8 @@ async fn listen(root: PathBuf, dir: PathBuf, tx: async_channel::Sender<Watch>, m
                         if let Some(news) = super::calls::update(&r.raw).and_then(|u| call_news(u, now_secs(), caller)) {
                             let _ = tx.send(news).await;
                         }
-                        // Звук поменяли с другого устройства: прежний срок этого аккаунта отменяется.
-                        if let Some((chat, mute)) = mute_of(&r.raw) {
-                            super::live::mute_changed_in(&dir, chat, mute);
-                            if until.get(&chat).is_some_and(|t| Some(*t) != mute) {
-                                until.remove(&chat);
-                            }
+                        if let Some(changed) = rules.apply(&r.raw, now_secs()) {
+                            counter.mute(&changed);
                         }
                         if let Some(event) = raw_event(&r.raw) {
                             counter.apply(&event);
@@ -228,7 +230,7 @@ async fn listen(root: PathBuf, dir: PathBuf, tx: async_channel::Sender<Watch>, m
             }
             _ = save.tick() => {
                 let before = counter.total();
-                counter.expire(&mut until, now_secs());
+                counter.mute(&rules.changes(now_secs()));
                 if counter.total() != before {
                     let _ = tx.send(Watch::Unread(counter.total())).await;
                 }
@@ -253,10 +255,10 @@ mod tests {
         let mut c = Counter::new(vec![chat(1, false, 2, 10), chat(2, true, 5, 10)]);
         assert_eq!(c.total(), 2);
         // Уже учтённое в списке не считается.
-        assert_eq!(c.incoming(1, 10, "x", false), None);
-        assert_eq!(c.incoming(1, 11, "x", false).as_deref(), Some("чат 1"));
-        assert_eq!(c.incoming(2, 11, "x", false), None);
-        assert_eq!(c.incoming(3, 1, "новый", false).as_deref(), Some("новый"));
+        assert_eq!(c.incoming(1, 10, "x", false, false), None);
+        assert_eq!(c.incoming(1, 11, "x", false, false).as_deref(), Some("чат 1"));
+        assert_eq!(c.incoming(2, 11, "x", false, false), None);
+        assert_eq!(c.incoming(3, 1, "новый", false, false).as_deref(), Some("новый"));
         assert_eq!(c.total(), 4);
         c.apply(&Event::ReadInbox { chat: 1, unread: 0, max: 0 });
         c.apply(&Event::ChatFlags { chat: 3, muted: Some(true), archived: None, unread_mark: None });
@@ -267,12 +269,10 @@ mod tests {
     fn mentions_and_expired_mutes_are_heard() {
         let chat = |id, muted| Chat { id, name: format!("чат {id}"), last_text: String::new(), last_date: 0, unread: 1, kind: crate::model::ChatKind::Group, read_outbox: 0, username: String::new(), pinned: false, muted, archived: false, unread_mark: false, forum: false, top: 1 };
         let mut c = Counter::new(vec![chat(1, true), chat(2, true)]);
-        assert_eq!(c.incoming(1, 2, "x", true).as_deref(), Some("чат 1"));
+        assert_eq!(c.incoming(1, 2, "x", true, false).as_deref(), Some("чат 1"));
         assert_eq!(c.total(), 0);
-        let mut until = HashMap::from([(1, 100), (2, 300)]);
-        c.expire(&mut until, 200);
+        c.mute(&[(1, false)]);
         assert_eq!(c.total(), 2);
-        assert_eq!(until, HashMap::from([(2, 300)]));
     }
 
     #[test]
