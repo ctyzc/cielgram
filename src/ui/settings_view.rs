@@ -13,11 +13,10 @@ use crate::{
 const TILE: u32 = 0x636366;
 
 /// Разделы настроек: значок, цвет плитки, названия.
-const SECTIONS: [(IconName, u32, &str, &str); 8] = [
+const SECTIONS: [(IconName, u32, &str, &str); 7] = [
     (IconName::Settings, TILE, "Основные", "General"),
     (IconName::Bell, TILE, "Уведомления", "Notifications"),
     (IconName::Lock, TILE, "Конфиденциальность", "Privacy"),
-    (IconName::Palette, TILE, "Оформление", "Appearance"),
     (IconName::HardDrive, TILE, "Данные и память", "Data and Storage"),
     (IconName::Globe, TILE, "Прокси", "Proxy"),
     (IconName::Sparkles, TILE, "cielgram", "cielgram"),
@@ -234,8 +233,7 @@ impl Cielgram {
                 list.extend(self.account_cards(cx));
                 list
             }
-            3 => self.look_cards(cx),
-            4 => vec![
+            3 => vec![
                 mac::card(vec![
                     self.toggle_row("set-keep", tr("Сохранять удалённые сообщения", "Keep deleted messages"), tr("Удалённые собеседником остаются у вас с пометкой корзины", "Messages deleted by others stay with you, marked with a bin"), settings::keep_deleted(), settings::set_keep_deleted, cx),
                     self.toggle_row("set-keep-edits", tr("Сохранять историю изменений", "Keep edit history"), tr("Прежние тексты открываются из меню изменённого сообщения", "Old texts open from the menu of an edited message"), settings::keep_edits(), settings::set_keep_edits, cx),
@@ -260,8 +258,8 @@ impl Cielgram {
                 ))
                 .into_any_element(),
             ],
-            6 => self.extras_cards(cx),
-            7 => self.custom_cards(cx),
+            5 => self.extras_cards(cx),
+            6 => self.custom_cards(cx),
             _ => {
                 let mut list = vec![
                     mac::section_title("SOCKS5 · MTProxy").into_any_element(),
