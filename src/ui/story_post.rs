@@ -30,7 +30,8 @@ pub(super) struct Post {
     sample_video: bool,
 }
 
-struct Form {
+#[derive(Clone)]
+pub(super) struct Form {
     draft: Draft,
     busy: bool,
     error: Option<String>,
@@ -164,7 +165,8 @@ impl Cielgram {
         if privacy::on() {
             return None;
         }
-        let form = self.stories.post.form.as_ref()?;
+        let now = self.stories.post.form.clone();
+        let (form, shown, open) = self.motion.story_post.sample("story-post", now, theme::BOX, window, cx)?;
         let draft = form.draft.clone();
         let (busy, error) = (form.busy, form.error.clone());
 
@@ -294,6 +296,6 @@ impl Cielgram {
                     .when(!ready, |d| d.opacity(0.4))
                     .on_click(cx.listener(|this, _, _, cx| this.publish_story(cx))),
             );
-        Some(deferred(mac::overlay(card)).with_priority(8).into_any_element())
+        Some(super::motion::layer(deferred(mac::overlay_at(card, shown)).with_priority(8).into_any_element(), open))
     }
 }

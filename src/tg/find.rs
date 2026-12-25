@@ -76,6 +76,11 @@ fn remember(refs: &Refs, (found, peer): (Found, PeerRef)) -> Found {
     found
 }
 
+/// Группа или канал из ответа Telegram: запись для окна и ключ доступа в общих адресах.
+pub(super) fn room(refs: &Refs, peer: &tl::enums::Peer, chats: &[tl::enums::Chat]) -> Option<Found> {
+    describe(peer, &[], chats).map(|f| remember(refs, f))
+}
+
 /// Группа обсуждения из ответа Telegram: запись для окна и ключ доступа в общих адресах.
 pub(super) fn discussion(refs: &Refs, peer: &tl::enums::Peer, chats: &[tl::enums::Chat]) -> Option<Found> {
     matches!(peer, tl::enums::Peer::Channel(_)).then(|| describe(peer, &[], chats)).flatten().map(|f| remember(refs, f))

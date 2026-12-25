@@ -33,15 +33,15 @@
 - **Native and light**: one `exe`, no browser engine. The window is drawn with GPUI (the UI engine of the Zed editor) on Direct3D 11; the protocol is [grammers](https://codeberg.org/Lonami/grammers).
 - **Its own look**: dark, monochrome with an optional accent, floating panels in a macOS manner, soft bubbles and smooth animations.
 - **Fast with big accounts**: only the visible chats, contacts and messages are built.
-- **Everyday chatting**: login by phone and code, cloud password or QR code; chat list with folders, search and contacts; groups with topics; send, reply, edit, delete; reactions; pinned messages; read marks; selecting several messages; formatting with keys and menu; suggestions for @members and :emoji.
+- **Everyday chatting**: login by phone and code, cloud password or QR code; chat list with folders, contacts, pinning and timed mute, mention marks and unread counters; archived chats; search in all chats and across Telegram; chats open at the first unread message; drafts follow your other devices; groups with topics and authors' photos; comments under channel posts; send, reply, edit, delete; every reaction the chat allows, custom emoji included; pinned messages; read marks; Saved Messages; selecting several messages; formatting with keys and menu; suggestions for @members and :emoji; invitation, sticker set and public `t.me` links open in the app, and joining always asks first.
 - **Text and media**: rich text and link previews; photos with a viewer, albums, GIFs, animated stickers, custom emoji; voice recording and playback; video in the window; shared media in profiles; sending files by 📎, drag and drop or Ctrl+V.
 - **Stories, polls and bots**: view stories with replies and reactions, post your own photo or video story and delete it; create and vote in polls and quizzes; bot buttons, keyboards, commands and mini apps (in a WebView2 window).
 - **Groups and channels**: create them; edit name, photo, link, invite links, join requests, permissions, admins, bans and topics; upgrade a basic group.
-- **Account**: your profile, active devices, privacy settings and the blocked list.
+- **Account**: several accounts in one program; your profile, active devices, privacy settings and the blocked list.
 - **Also**: silent and scheduled sending; chat export to HTML and JSON; translation by Telegram; message filters.
 - **Voice calls**: one-to-one, with echo cancellation and device choice; through a proxy only after a warning, and then over Telegram relays.
-- **Privacy**: ghost mode (no read marks, no story views) and keeping messages that others deleted or edited, both off by default; streamer mode hides names and numbers. Photos, videos, voice messages and avatars are cached encrypted and read into memory; a readable file appears only when you save or open it yourself.
-- **Desktop manners**: tray icon with notifications, taskbar flash, optional close-to-tray, local cache so the chat list appears at once.
+- **Privacy**: ghost mode (no read marks, no story views) and keeping messages that others deleted or edited (with a list of the deleted ones and the edit history), both off by default; streamer mode keeps the windows out of screen sharing and recordings. Photos, videos, voice messages and avatars are cached encrypted and read into memory; a readable file appears only when you save or open it yourself.
+- **Desktop manners**: tray icon with a red dot for unread, the unread number on the taskbar button, Telegram-style popup notifications, taskbar flash, optional close-to-tray, local cache so the chat list appears at once; a click on a notification opens its chat; keyboard shortcuts like Telegram Desktop (Ctrl+F, Ctrl+Tab, Ctrl+1…9, Ctrl+0, arrows to edit and reply).
 - **No telemetry.** Your session and cache stay in `%APPDATA%\cielgram-rs`. Optional features contact other services only for what they need: update checks ask GitHub, currency hints ask frankfurter.dev for a rate.
 
 ## Install
@@ -88,13 +88,15 @@ Pick a task from [docs/TASKS.md](docs/TASKS.md): each one says what to do, where
 
 [GPL-3.0](LICENSE). If you distribute a modified version, you must publish its source under the same license.
 
+Releases include `THIRD_PARTY_LICENSES.txt` with the licences of the libraries inside the program.
+
 ---
 
 ## По-русски
 
 **cielgram** — неофициальный клиент Telegram для Windows на Rust: один `exe` без браузерного движка, тёмная тема ciel, плавные анимации.
 
-**Что уже есть:** вход по номеру и коду, облачному паролю или QR; список чатов с папками, поиском и контактами; группы с темами; отправка, ответ, правка, удаление, реакции, закреплённые, отметки о прочтении; выделение нескольких сообщений; оформление текста и подсказки по @участникам и :эмодзи; фото с просмотрщиком, альбомы, GIF, анимированные стикеры, кастомные эмодзи; запись и проигрывание голосовых, видео в окне, общие медиа в профиле; просмотр историй; опросы и викторины; кнопки и команды ботов; создание и настройка групп и каналов; свой профиль, устройства, приватность и чёрный список; отправка без звука и по расписанию; экспорт чата; перевод; фильтры сообщений; режим призрака, режим стримера и сохранение удалённых и изменённых; значок в трее и уведомления.
+**Что уже есть:** вход по номеру и коду, облачному паролю или QR; список чатов с папками, контактами, закреплением и выключением звука на время, отметками упоминаний и счётчиками непрочитанного; поиск по всем чатам и по всему Telegram; чат открывается на первом непрочитанном; черновики общие с другими устройствами; группы с темами и фото авторов; комментарии под постами каналов; отправка, ответ, правка, удаление, все разрешённые в чате реакции, включая кастомные, закреплённые, отметки о прочтении, «Избранное»; ссылки-приглашения, наборы стикеров и публичные ссылки `t.me` открываются в программе, вступление всегда с вопросом; клавиши как в Telegram Desktop; выделение нескольких сообщений; оформление текста и подсказки по @участникам и :эмодзи; фото с просмотрщиком, альбомы, GIF, анимированные стикеры, кастомные эмодзи; запись и проигрывание голосовых, видео в окне, общие медиа в профиле; просмотр историй; опросы и викторины; кнопки и команды ботов; создание и настройка групп и каналов; свой профиль, устройства, приватность и чёрный список; отправка без звука и по расписанию; экспорт чата; перевод; фильтры сообщений; режим призрака, режим стримера и сохранение удалённых и изменённых; значок в трее и уведомления.
 
 **Чего пока нет:** видеозвонков и групповых звонков, оплаты и функций Premium, нескольких аккаунтов в одном окне. Самые новые функции мало проверялись на настоящих аккаунтах.
 

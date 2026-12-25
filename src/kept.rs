@@ -202,6 +202,20 @@ mod tests {
         Kept::new(Some(data.to_path_buf())).chat(7).values().map(|m| (m.id, m.text.clone(), m.history.clone())).collect()
     }
 
+    #[test]
+    fn each_account_keeps_its_own_deleted_messages() {
+        let (one, two) = (data("account-one"), data("account-two"));
+        // Номера чатов и сообщений у двух аккаунтов совпадают.
+        Kept::new(Some(one.clone())).put(&msg(3, "из первого"));
+        assert!(texts(&two).is_empty());
+        Kept::new(Some(two.clone())).put(&msg(3, "из второго"));
+        Kept::new(Some(two.clone())).clear_deleted(7);
+        assert_eq!(texts(&one)[0].1, "из первого");
+        assert!(texts(&two).is_empty());
+        let _ = std::fs::remove_dir_all(one);
+        let _ = std::fs::remove_dir_all(two);
+    }
+
     fn hidden(path: &Path) -> bool {
         let word = "тайна".as_bytes();
         !std::fs::read(path).unwrap().windows(word.len()).any(|w| w == word)

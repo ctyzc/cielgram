@@ -17,6 +17,7 @@ src/
   migrated.rs        basic group upgraded to a supergroup: one history, two sets of message numbers
   markup.rs          formatting marks in the input field and drafts
   audio.rs, voice.rs, video.rs, photo.rs, outgoing.rs       media
+  stream.rs          a video that plays while it downloads: chunks in any order into the sealed cache file (CIEL_DEMO_STREAM=ms per chunk)
   sticker*.rs, vp9.rs        animated stickers, with limits for files from strangers
   export/            chat export: engine, journal, HTML and JSON
   account.rs, me.rs          devices, privacy, blocked list; own profile
@@ -25,6 +26,9 @@ src/
   mtproxy.rs         MTProxy behind a local SOCKS5, so the Telegram library does not change
   miniapp/           bot mini apps: the page protocol and a separate window with two WebView2
   update.rs, update_view.rs  new releases
+  accounts.rs        several accounts: the list, their folders, what sign-out erases
+  ui/accounts.rs     the switcher in the settings sidebar and the window shell that changes the open account
+  tg/background.rs   listens to the other accounts (through the same proxy): notifications and unread counts only
   tg/mod.rs          the network thread: tokio + grammers; handles Cmd, produces Event; demo mode
   tg/                one file per feature: account, bots, cleanup, download, emoji, export, forum, groups,
                      manage, me, migrated, polls, qr, schedule, shared, stickers, stories, translate;
@@ -79,7 +83,9 @@ GPUI window (ui.rs)  --Cmd-->  network thread (tg/mod.rs)  --Telegram-->  server
 
 | What | Where |
 |---|---|
-| Session, chat cache, avatars, settings | `%APPDATA%\cielgram-rs` |
+| Settings, filters, `config.txt`, the account list (`accounts.json`, encrypted) | `%APPDATA%\cielgram-rs`, shared by all accounts |
+| Session, chat cache, avatars, kept messages of the first account | `%APPDATA%\cielgram-rs`, the same place as before there were several accounts |
+| The same for every other account | `%APPDATA%\cielgram-rs\accounts\<n>` |
 | Photo previews (auto-cleaned after 2 days) | `%TEMP%\cielgram-rs\media` |
 | Voice messages (played in the window) | `%TEMP%\cielgram-rs\media`, cleaned with the previews |
 | Videos (played in the window; "Save" copies to Downloads) | `%TEMP%\cielgram-rs\media`, cleaned with the previews |

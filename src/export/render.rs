@@ -175,7 +175,8 @@ fn message_html(r: &Record, firsts: &[i32], page: usize, offset: i64, out: &mut 
         let who = if from.is_empty() { tr("неизвестно", "unknown").to_string() } else { from.clone() };
         let _ = write!(out, "<blockquote class=meta>{} {}</blockquote>\n", tr("Переслано от", "Forwarded from"), escape(&who));
     }
-    if let Some(to) = m.reply_to {
+    // 0: отвечали на сообщение из другого чата, ссылаться в выгрузке не на что.
+    if let Some(to) = m.reply_to.filter(|to| *to != 0) {
         let target = page_of(firsts, to);
         let file = if target == page { String::new() } else { page_name(target) };
         let _ = write!(out, "<div class=meta><a href=\"{file}#m{to}\">{}</a></div>\n", tr("В ответ на сообщение", "In reply to a message"));

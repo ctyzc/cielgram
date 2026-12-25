@@ -14,6 +14,12 @@ fn asked(change: impl FnOnce(&mut HashSet<i64>) -> bool) -> bool {
     ASKED.lock().map(|mut a| change(a.get_or_insert_default())).unwrap_or(false)
 }
 
+pub(super) fn reset() {
+    if let Ok(mut a) = ASKED.lock() {
+        *a = None;
+    }
+}
+
 /// Номера кастомных эмодзи в тексте, без повторов.
 fn ids(entities: &[tl::enums::MessageEntity]) -> Vec<i64> {
     let mut seen = HashSet::new();

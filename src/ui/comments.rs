@@ -3,7 +3,9 @@
 //! Пока открыто обсуждение, выбранный чат — группа обсуждения, а не канал: всё набранное и
 //! отправленное получает её номер и начало ветки (`topic_root`).
 
-use gpui_kit::{assets::IconName, *};
+use std::path::PathBuf;
+
+use gpui_kit::{assets::IconName, prelude::FluentBuilder as _, *};
 
 use super::Cielgram;
 use crate::comments::{Opened, Replies, Reply, Request, Thread};
@@ -40,29 +42,34 @@ impl State {
 }
 
 /// Строка под постом: сколько комментариев и есть ли непрочитанные.
-pub(super) fn bar(channel: i64, post: i32, replies: Replies, weak: &WeakEntity<Cielgram>) -> AnyElement {
+pub(super) fn bar(channel: i64, post: i32, replies: Replies, faces: Vec<(i64, String, Option<PathBuf>)>, weak: &WeakEntity<Cielgram>) -> AnyElement {
     let weak = weak.clone();
     div()
         .id(("comments", post as usize))
-        .mt(px(2.))
         .px_3()
-        .py(px(5.))
+        .py(px(7.))
         .flex()
         .items_center()
         .gap_2()
-        .rounded(px(theme::R_BUTTON))
-        .bg(c(theme::IN_BG))
+        .border_t_1()
+        .border_color(hsla(0., 0., 0.5, 0.25))
         .text_sm()
-        .text_color(c(theme::DIALOG_TEXT))
+        .font_weight(FontWeight::SEMIBOLD)
         .cursor_pointer()
-        .hover(|s| s.bg(c(theme::DIALOG_OVER)))
+        .hover(|s| s.opacity(0.75))
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             cx.stop_propagation();
             weak.update(cx, |this, cx| this.open_comments(channel, post, window, cx)).ok();
         })
+        // Кружки последних комментаторов, чуть заходящие друг на друга.
+        .children((!faces.is_empty()).then(|| {
+            div().flex().flex_none().children(faces.into_iter().enumerate().map(|(i, (id, name, picture))| {
+                div().when(i > 0, |d| d.ml(px(-8.))).child(super::mac::avatar(id, &name, picture, 24.))
+            }))
+        }))
         .child(div().flex_1().child(replies.label()))
         .children(replies.unread.then(|| div().size(px(8.)).flex_none().rounded_full().bg(c(theme::FG))))
-        .child(super::mac::icon(IconName::ChevronRight, 14., theme::DIALOG_TEXT))
+        .child(super::mac::icon(IconName::ChevronRight, 16., theme::SUB))
         .into_any_element()
 }
 

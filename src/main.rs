@@ -2,6 +2,7 @@
 // Первым: макрос `tf!` нужен всем модулям ниже.
 #[macro_use]
 mod lang;
+mod accounts;
 mod miniapp;
 mod account;
 mod me;
@@ -21,6 +22,7 @@ mod find;
 mod extras;
 mod rates;
 mod reactions;
+mod replies;
 mod seen;
 mod groups;
 mod history_cache;
@@ -49,8 +51,10 @@ mod sticker_check;
 mod sticker_fix;
 mod sticker_lottie;
 mod stories;
+mod stream;
 mod tg;
 mod tray;
+mod taskbar;
 mod theme;
 mod ui;
 mod update;
@@ -92,14 +96,21 @@ fn main() {
         vault::init(&data_dir());
         vault::sweep(&outgoing::temp_media());
         vault::sweep(&data_dir().join("avatars"));
+        vault::sweep(&data_dir().join(accounts::PHOTO));
         history_cache::seal_old(&data_dir());
         kept::seal_old(&data_dir());
+        // Аватарки и переписки других аккаунтов. Файлы входа в их папках не трогаем.
+        for account in std::fs::read_dir(data_dir().join("accounts")).into_iter().flatten().flatten() {
+            vault::sweep(&account.path().join("avatars"));
+            vault::sweep(&account.path().join(accounts::PHOTO));
+            history_cache::seal_old(&account.path());
+            kept::seal_old(&account.path());
+        }
     }
     vault::clear_opened();
     // Кэш переписок. В демо только по просьбе и в своей временной папке.
-    if std::env::var_os("CIEL_DEMO").is_none() {
-        history_cache::init(data_dir().join("cache"));
-    } else if std::env::var_os("CIEL_DEMO_CACHE").is_some() {
+    // Настоящим аккаунтам папку задаёт `ui::accounts::Shell`, у каждого свою.
+    if std::env::var_os("CIEL_DEMO").is_some() && std::env::var_os("CIEL_DEMO_CACHE").is_some() {
         history_cache::init(std::env::temp_dir().join("cielgram-rs-demo-cache"));
     }
     // CIEL_DEMO_LOOK=1: английский и голубой акцент в демо, на диск не пишется.
@@ -108,10 +119,10 @@ fn main() {
         settings::set_accent(1);
         settings::set_font_size(18);
     }
-    let handle = if std::env::var_os("CIEL_DEMO").is_some() {
-        tg::demo()
+    let accounts = if std::env::var_os("CIEL_DEMO").is_some() {
+        accounts::Accounts::demo()
     } else {
-        tg::spawn(data_dir())
+        accounts::Accounts::load(data_dir())
     };
     tray::start();
     // Без набора значков кнопки компонентов (например «вниз») выходят пустыми кружками.
@@ -122,7 +133,8 @@ fn main() {
         apply_font(cx);
         ui::bind_keys(cx);
         // Демо-окна открываются на втором мониторе и не забирают фокус, чтобы не мешать.
-        let aside = std::env::var_os("CIEL_DEMO").and_then(|_| {
+        // CIEL_ASIDE=1 — то же самое для проверки обычного запуска на выдуманной папке данных.
+        let aside = std::env::var_os("CIEL_DEMO").or_else(|| std::env::var_os("CIEL_ASIDE")).and_then(|_| {
             let main = cx.primary_display()?.id();
             cx.displays().into_iter().find(|d| d.id() != main)
         });
@@ -152,8 +164,16 @@ fn main() {
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, move |window, cx| {
-            let view = cx.new(|cx| ui::Cielgram::new(handle, window, cx));
+            let view = cx.new(|cx| ui::accounts::Shell::new(accounts, window, cx));
             let asked = view.downgrade();
+            // Окошки уведомлений — отдельные окна: без этого они держали бы программу после закрытия.
+            let main_window = window.window_handle().window_id();
+            cx.on_window_closed(move |cx, closed| {
+                if closed == main_window {
+                    cx.quit();
+                }
+            })
+            .detach();
             window.on_window_should_close(cx, move |_, cx| {
                 if settings::close_to_tray() {
                     tray::hide_main();

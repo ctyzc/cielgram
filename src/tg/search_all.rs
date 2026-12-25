@@ -10,6 +10,14 @@ use crate::{
 
 static LAST: tokio::sync::Mutex<Option<(String, GlobalSearchIter)>> = tokio::sync::Mutex::const_new(None);
 
+/// Перебор держит клиента прошлого аккаунта: следующий поиск начинаем заново.
+pub(super) fn reset() {
+    // Прежний поток уже остановлен, замок свободен.
+    if let Ok(mut last) = LAST.try_lock() {
+        *last = None;
+    }
+}
+
 async fn page(client: &Client, refs: &Refs, query: &str, more: bool) -> anyhow::Result<(Vec<Hit>, bool)> {
     let mut last = LAST.lock().await;
     if !more || last.as_ref().is_none_or(|(q, _)| q != query) {

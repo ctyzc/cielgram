@@ -191,6 +191,7 @@ unsafe fn create_window(spec: &Spec) -> HWND {
         if hwnd.is_null() {
             return hwnd;
         }
+        crate::privacy::cover(hwnd);
         let dpi = GetDpiForWindow(hwnd).max(96) as i32;
         SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 420 * dpi / 96, 680 * dpi / 96, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         let dark = 1i32;

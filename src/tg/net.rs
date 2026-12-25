@@ -23,6 +23,18 @@ fn millis() -> u64 {
     START.elapsed().as_millis() as u64
 }
 
+/// Есть ли связь у открытого аккаунта.
+static UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn up() -> bool {
+    UP.load(Ordering::SeqCst)
+}
+
+/// Новый поток ещё ни до кого не достучался.
+pub(super) fn reset() {
+    UP.store(false, Ordering::SeqCst);
+}
+
 /// Идущая передача файла. На медленной связи ответ на пинг стоит в очереди за её частями,
 /// и по двум промахам соединение рвать нельзя: загрузка начиналась бы заново без конца.
 pub(super) struct Transfer;
@@ -105,6 +117,7 @@ pub(super) async fn wait_for_server(client: &Client, tx: &Tx) {
         let _ = tx.send(Event::Net(Link::Waiting)).await;
         tokio::time::sleep(Duration::from_secs(3)).await;
     }
+    UP.store(true, Ordering::SeqCst);
     let _ = tx.send(Event::Net(Link::Online)).await;
 }
 
@@ -122,10 +135,12 @@ pub(super) async fn watch(client: Client, tx: Tx, drop_connection: impl Fn() + S
         match watch.step(answered) {
             Step::Nothing => {}
             Step::Lost => {
+                UP.store(false, Ordering::SeqCst);
                 let _ = tx.send(Event::Net(Link::Waiting)).await;
                 drop_connection();
             }
             Step::Back => {
+                UP.store(true, Ordering::SeqCst);
                 let _ = tx.send(Event::Net(Link::Updating)).await;
                 // Этим запросом новое соединение подписывается на обновления.
                 let _ = tokio::time::timeout(ANSWER, client.invoke(&tl::functions::updates::GetState {})).await;

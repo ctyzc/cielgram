@@ -91,6 +91,21 @@ mod tests {
     use grammers_client::tl;
 
     #[test]
+    fn the_chat_list_names_events_and_bare_attachments() {
+        let peer = tl::enums::Peer::User(tl::types::PeerUser { user_id: 1 });
+        let call = A::PhoneCall(tl::types::MessageActionPhoneCall { video: false, call_id: 1, reason: None, duration: Some(65) });
+        let added = A::ChatAddUser(tl::types::MessageActionChatAddUser { users: vec![2] });
+        let event = |action| {
+            tl::enums::Message::Service(tl::types::MessageService {
+                out: false, mentioned: false, media_unread: false, reactions_are_possible: false, silent: false, post: false, legacy: false,
+                id: 7, from_id: None, peer_id: peer.clone(), saved_peer_id: None, reply_to: None, date: 1, action, reactions: None, ttl_period: None,
+            })
+        };
+        assert!(super::super::list_line(&event(call), "Анна").contains("1:05"));
+        assert!(super::super::list_line(&event(added), "Анна").starts_with("Анна"));
+    }
+
+    #[test]
     fn unknown_things_still_have_a_line() {
         let text = unsupported(&M::Unsupported).unwrap();
         assert!(text.lines().count() == 2, "{text}");

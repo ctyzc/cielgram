@@ -278,28 +278,39 @@ impl Cielgram {
         if idle {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
-                this.update(cx, |this, _| {
-                    for (chat, max_id) in this.reading.queued.drain() {
-                        let _ = this.tg.cmds.send(Cmd::ReadUpTo { chat, max_id });
-                    }
-                })
-                .ok();
+                this.update(cx, |this, _| this.flush_read()).ok();
             })
             .detach();
         }
         cx.notify();
     }
 
+    /// Отправляет накопленные отметки прочтения.
+    pub(super) fn flush_read(&mut self) {
+        for (chat, max_id) in self.reading.queued.drain() {
+            let _ = self.tg.cmds.send(Cmd::ReadUpTo { chat, max_id });
+        }
+    }
+
     /// Лента с круглой кнопкой вниз, когда внизу что-то осталось.
     pub(super) fn with_down_button(&self, chat: i64, list: AnyElement, cx: &mut Context<Self>) -> AnyElement {
         let away = self.detached.contains(&chat) || self.scroller.read(cx).is_scrolled_up();
         let unread = self.chats.iter().find(|c| c.id == chat && !self.comments.on(chat)).map_or(0, |c| c.unread);
-        let button = away.then(|| {
-            mac::capsule()
+        let button = motion::Fade::new("to-bottom-shown", away, {
+            let click = cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
+                if this.detached.contains(&chat) {
+                    this.back_to_latest(chat, cx);
+                } else {
+                    this.scroller.update(cx, |s, cx| s.scroll_to_end(cx));
+                }
+                cx.notify();
+            });
+            move |shown| mac::capsule()
                 .id("to-bottom")
                 .absolute()
                 .right(px(16.))
-                .bottom(px(10.))
+                .bottom(px(10. - (1. - shown) * 12.))
+                .opacity(shown.clamp(0., 1.))
                 .size(px(42.))
                 .rounded_full()
                 .flex()
@@ -308,14 +319,7 @@ impl Cielgram {
                 .cursor_pointer()
                 .occlude()
                 .hover(|s| s.bg(c(theme::DIALOG_OVER)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.detached.contains(&chat) {
-                        this.back_to_latest(chat, cx);
-                    } else {
-                        this.scroller.update(cx, |s, cx| s.scroll_to_end(cx));
-                    }
-                    cx.notify();
-                }))
+                .on_click(move |event, window, cx| click(event, window, cx))
                 .child(Icon::new(IconName::ArrowDown).size_5())
                 .children((unread > 0).then(|| {
                     div()
@@ -335,8 +339,9 @@ impl Cielgram {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(unread.to_string())
                 }))
+                .into_any_element()
         });
-        div().relative().size_full().child(list).children(button).into_any_element()
+        div().relative().size_full().child(list).child(button).into_any_element()
     }
 }
 

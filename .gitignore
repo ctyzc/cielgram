@@ -7,3 +7,4 @@ config.txt
 .env
 *.part
 shot_*.png
+/THIRD_PARTY_LICENSES.txt

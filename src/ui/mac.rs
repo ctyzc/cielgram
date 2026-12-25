@@ -104,11 +104,35 @@ pub(super) fn colors(id: i64) -> (u32, u32) {
     COLORS[id.unsigned_abs() as usize % COLORS.len()]
 }
 
+/// Что написать в кружке без фото: первая буква или цифра имени, иначе значок-эмодзи.
+/// `None`: в имени только знаки, которые по одному не читаются (вышел бы пунктирный кружок).
+fn initial(name: &str) -> Option<String> {
+    let pictograph = |c: &char| matches!(u32::from(*c), 0x2600..=0x27bf | 0x1f000..=0x1faff);
+    let ch = name.chars().find(|c| c.is_alphanumeric()).or_else(|| name.chars().find(pictograph))?;
+    Some(ch.to_uppercase().to_string())
+}
+
+#[cfg(test)]
+mod initial_tests {
+    #[::core::prelude::v1::test]
+    fn a_circle_without_a_photo_shows_something_readable() {
+        assert_eq!(super::initial("i'm").as_deref(), Some("I"));
+        assert_eq!(super::initial("  «Анна»").as_deref(), Some("А"));
+        assert_eq!(super::initial("🔥").as_deref(), Some("🔥"));
+        // Одиночный комбинируемый знак и пустое имя.
+        assert_eq!(super::initial("\u{323}"), None);
+        assert_eq!(super::initial(""), None);
+    }
+}
+
 /// Кружок чата: фото или первая буква на цветном фоне (цвет постоянный для чата).
 pub(super) fn avatar(id: i64, name: &str, picture: Option<std::path::PathBuf>, size: f32) -> Div {
     let (top, bottom) = colors(id);
-    let initial = name.chars().next().map(|ch| ch.to_uppercase().to_string()).unwrap_or_default();
+    let initial = initial(name);
     let radius = crate::extras::avatar_shape().radius(size);
+    // У «Ответов» вместо фото стрелка.
+    let replies = id == crate::replies::CHAT;
+    let picture = picture.filter(|_| !replies);
     div()
         .size(px(size))
         .flex_none()
@@ -123,7 +147,11 @@ pub(super) fn avatar(id: i64, name: &str, picture: Option<std::path::PathBuf>, s
                 .bg(linear_gradient(180., linear_color_stop(c(top), 0.), linear_color_stop(c(bottom), 1.)))
                 .text_size(px(size * 0.4))
                 .text_color(c(0xffffff))
-                .child(initial),
+                .map(|d| match initial {
+                    _ if replies => d.child(icon(IconName::Reply, size * 0.55, 0xffffff)),
+                    Some(letter) => d.child(letter),
+                    None => d.child(icon(IconName::User, size * 0.55, 0xffffff)),
+                }),
         })
 }
 

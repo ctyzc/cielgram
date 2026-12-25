@@ -18,17 +18,36 @@ jobs:
           "VERSION=$v" >> $env:GITHUB_ENV
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # The calls library is a prebuilt download: take it ourselves and check it, instead of
+      # letting the build script fetch it unchecked. Update both values with the ntgcalls crate.
+      - name: Calls library
+        shell: pwsh
+        env:
+          NTGCALLS_VERSION: 4.0.0-rc02
+          NTGCALLS_SHA256: 22f6c3df4bf8c6b046d4ad637b29c30f0ce6849915287c12f0179cae3d9b9cb7
+        run: |
+          if (-not (Select-String -Path Cargo.toml -SimpleMatch "ntgcalls = `"=$env:NTGCALLS_VERSION`"")) { throw "update NTGCALLS_VERSION and NTGCALLS_SHA256" }
+          $zip = "$env:RUNNER_TEMP\ntgcalls.zip"
+          Invoke-WebRequest "https://github.com/pytgcalls/ntgcalls/releases/download/v$env:NTGCALLS_VERSION/ntgcalls.windows-x86_64-static_libs.zip" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:NTGCALLS_SHA256) { throw "ntgcalls download does not match its checksum" }
+          Expand-Archive $zip "$env:RUNNER_TEMP\ntgcalls"
+          "NTGCALLS_LIB_DIR=$env:RUNNER_TEMP\ntgcalls\lib" >> $env:GITHUB_ENV
       - name: Build
-        run: cargo build --release
+        run: cargo build --release --locked
         env:
           CIEL_API_ID: ${{ secrets.CIEL_API_ID }}
           CIEL_API_HASH: ${{ secrets.CIEL_API_HASH }}
+      - name: Third-party licences
+        shell: pwsh
+        run: |
+          python -I tools/third_party.py
+          if ($LASTEXITCODE) { throw "third-party licences failed" }
       - name: Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item target/release/cielgram.exe dist/
-          Copy-Item README.md, LICENSE dist/
+          Copy-Item README.md, LICENSE, THIRD_PARTY_LICENSES.txt dist/
           Compress-Archive -Path dist/* -DestinationPath "cielgram-${{ github.ref_name }}-windows-x64.zip"
       - name: Installer
         shell: pwsh

@@ -76,12 +76,29 @@ async fn topics(client: &Client, peer: PeerRef) -> anyhow::Result<Vec<Topic>> {
             limit: 100,
         })
         .await?;
-    let last: HashMap<i32, &str> = answer
+    // Последние сообщения тем: у события и у вложения без подписи своего текста нет.
+    let names: HashMap<i64, String> = answer
+        .users
+        .iter()
+        .filter_map(|u| match u {
+            tl::enums::User::User(u) => Some((u.id, [u.first_name.as_deref(), u.last_name.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" "))),
+            _ => None,
+        })
+        .collect();
+    let last: HashMap<i32, String> = answer
         .messages
         .iter()
-        .filter_map(|m| match m {
-            tl::enums::Message::Message(m) => Some((m.id, m.message.as_str())),
-            _ => None,
+        .filter_map(|m| {
+            let (id, from) = match m {
+                tl::enums::Message::Message(m) => (m.id, &m.from_id),
+                tl::enums::Message::Service(m) => (m.id, &m.from_id),
+                tl::enums::Message::Empty(_) => return None,
+            };
+            let who = match from {
+                Some(tl::enums::Peer::User(u)) => names.get(&u.user_id).map_or("", String::as_str),
+                _ => "",
+            };
+            Some((id, super::list_line(m, who)))
         })
         .collect();
     Ok(answer
@@ -92,7 +109,7 @@ async fn topics(client: &Client, peer: PeerRef) -> anyhow::Result<Vec<Topic>> {
             (!t.hidden).then(|| Topic {
                 id: t.id,
                 title: t.title.clone(),
-                last_text: last.get(&t.top_message).map(|s| s.to_string()).unwrap_or_default(),
+                last_text: last.get(&t.top_message).cloned().unwrap_or_default(),
                 unread: t.unread_count,
                 read_outbox: t.read_outbox_max_id,
                 color: t.icon_color as u32,

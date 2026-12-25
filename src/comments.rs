@@ -11,6 +11,9 @@ pub struct Replies {
     pub count: i32,
     /// Есть комментарии новее прочитанных.
     pub unread: bool,
+    /// Кто комментировал последним: до трёх номеров, 0 — пусто.
+    #[serde(default)]
+    pub repliers: [i64; 3],
 }
 
 impl Replies {
@@ -168,7 +171,7 @@ mod tests {
         if crate::settings::english() {
             return;
         }
-        let label = |count| Replies { count, unread: false }.label();
+        let label = |count| Replies { count, unread: false, repliers: [0; 3] }.label();
         assert_eq!(label(0), "Прокомментировать");
         assert_eq!(label(1), "1 комментарий");
         assert_eq!(label(3), "3 комментария");

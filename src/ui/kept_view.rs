@@ -82,8 +82,9 @@ impl Cielgram {
         cx.notify();
     }
 
-    pub(super) fn kept_sheet_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let sheet = self.kept_sheet?;
+    pub(super) fn kept_sheet_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let now = self.kept_sheet;
+        let (sheet, shown, open) = self.motion.kept.sample("kept-sheet", now, theme::BOX, window, cx)?;
         let (title, rows) = match sheet {
             Sheet::History { chat, id } => {
                 let m = self.msgs.get(&chat).filter(|_| self.selected == Some(chat)).and_then(|l| l.iter().find(|m| m.id == id));
@@ -149,11 +150,11 @@ impl Cielgram {
                 .child(mac::primary("kept-clear-yes", tr("Очистить", "Clear")).on_click(cx.listener(move |this, _, _, cx| this.clear_deleted(chat, cx)))),
             Sheet::History { .. } => card,
         };
-        let shade = mac::overlay(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(card))
+        let shade = mac::overlay_at(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(card), shown)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 this.kept_sheet = None;
                 cx.notify();
             }));
-        Some(deferred(shade).with_priority(12).into_any_element())
+        Some(super::motion::layer(deferred(shade).with_priority(12).into_any_element(), open))
     }
 }

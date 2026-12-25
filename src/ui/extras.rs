@@ -8,7 +8,7 @@ use gpui_kit::{assets::IconName, prelude::FluentBuilder as _, *};
 use super::{Cielgram, mac};
 use crate::{
     calc::{self, Found},
-    extras::{self, AvatarShape, DoubleClick, IconSet},
+    extras::{self, AvatarShape, Density, DoubleClick, IconSet, Tone, Wallpaper},
     lang::tr,
     model::{ChatKind, Cmd, Msg},
     rates,
@@ -64,6 +64,35 @@ pub(super) fn tick(cx: &mut Context<Cielgram>) {
         }
     })
     .detach();
+}
+
+/// Цвета градиента фона переписки: сверху и снизу.
+fn gradient(w: Wallpaper) -> Option<(u32, u32)> {
+    match w {
+        Wallpaper::Plain | Wallpaper::Picture => None,
+        Wallpaper::Blue => Some((0x10233d, 0x0b1220)),
+        Wallpaper::Green => Some((0x13301f, 0x0b150f)),
+        Wallpaper::Violet => Some((0x2a1b45, 0x120c1f)),
+        Wallpaper::Sunset => Some((0x3d1d2e, 0x1c130d)),
+    }
+}
+
+/// Слой под перепиской; `None` — обычный фон окна.
+pub(super) fn wallpaper() -> Option<Div> {
+    let now = extras::get();
+    let layer = div().absolute().top_0().left_0().size_full().rounded(px(theme::R_PANEL)).overflow_hidden();
+    if let Some((top, bottom)) = gradient(now.wallpaper) {
+        return Some(layer.bg(linear_gradient(180., linear_color_stop(c(top), 0.), linear_color_stop(c(bottom), 1.))));
+    }
+    if now.wallpaper != Wallpaper::Picture || now.picture.is_empty() {
+        return None;
+    }
+    Some(
+        layer
+            .child(img(std::path::PathBuf::from(&now.picture)).size_full().rounded(px(theme::R_PANEL)).object_fit(ObjectFit::Cover))
+            // Притемнение, чтобы на светлой картинке читались подписи.
+            .child(div().absolute().top_0().left_0().size_full().rounded(px(theme::R_PANEL)).bg(hsla(0., 0., 0., 0.35))),
+    )
 }
 
 /// Кнопка выбора одного из вариантов.
@@ -214,38 +243,65 @@ impl Cielgram {
         ]
     }
 
+    /// Одна настройка из нескольких вариантов: выбор сразу виден и записан.
+    fn options<T: Copy + PartialEq + 'static>(&self, key: &'static str, chosen: T, list: &[(T, &str)], set: fn(&mut extras::Extras, T), cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        list.iter()
+            .enumerate()
+            .map(|(i, (value, name))| {
+                let value = *value;
+                pill((key, i), name, chosen == value).on_click(cx.listener(move |this, _, window, cx| {
+                    extras::change(|e| set(e, value));
+                    this.extras_changed(cx);
+                    window.refresh();
+                }))
+            })
+            .collect()
+    }
+
+    fn pick_wallpaper(&mut self, cx: &mut Context<Self>) {
+        let asked = crate::desktop::pick(cx, PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+        cx.spawn(async move |this, cx| {
+            let Some(path) = asked.await.and_then(|mut p| p.pop()) else { return };
+            this.update(cx, |this, cx| {
+                extras::change(|e| {
+                    e.picture = path.to_string_lossy().into_owned();
+                    e.wallpaper = Wallpaper::Picture;
+                });
+                this.extras_changed(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub(super) fn custom_cards(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let now = extras::get();
-        let shapes = [(AvatarShape::Circle, tr("Круг", "Circle")), (AvatarShape::Rounded, tr("Скруглённые", "Rounded")), (AvatarShape::Square, tr("Квадрат", "Square"))]
-            .into_iter()
-            .enumerate()
-            .map(|(i, (shape, name))| {
-                pill(("x-shape", i), name, now.avatar_shape == shape).on_click(cx.listener(move |this, _, _, cx| {
-                    extras::change(|e| e.avatar_shape = shape);
-                    this.extras_changed(cx);
-                }))
-            })
-            .collect();
-        let radii = extras::BUBBLE_RADII
-            .into_iter()
-            .enumerate()
-            .map(|(i, radius)| {
-                pill(("x-radius", i), &radius.to_string(), now.bubble_radius == radius).on_click(cx.listener(move |this, _, _, cx| {
-                    extras::change(|e| e.bubble_radius = radius);
-                    this.extras_changed(cx);
-                }))
-            })
-            .collect();
-        let sets = [(IconSet::Thin, tr("Тонкие", "Thin")), (IconSet::Regular, tr("Обычные", "Regular")), (IconSet::Bold, tr("Жирные", "Bold"))]
-            .into_iter()
-            .enumerate()
-            .map(|(i, (set, name))| {
-                pill(("x-icons", i), name, now.icons == set).on_click(cx.listener(move |this, _, _, cx| {
-                    extras::change(|e| e.icons = set);
-                    this.extras_changed(cx);
-                }))
-            })
-            .collect();
+        let shapes = self.options("x-shape", now.avatar_shape, &[(AvatarShape::Circle, tr("Круг", "Circle")), (AvatarShape::Rounded, tr("Скруглённые", "Rounded")), (AvatarShape::Square, tr("Квадрат", "Square"))], |e, v| e.avatar_shape = v, cx);
+        let labels = extras::BUBBLE_RADII.map(|r| r.to_string());
+        let radii: Vec<(u8, &str)> = extras::BUBBLE_RADII.into_iter().zip(labels.iter().map(String::as_str)).collect();
+        let radii = self.options("x-radius", now.bubble_radius, &radii, |e, v| e.bubble_radius = v, cx);
+        let sets = self.options("x-icons", now.icons, &[(IconSet::Thin, tr("Тонкие", "Thin")), (IconSet::Regular, tr("Обычные", "Regular")), (IconSet::Bold, tr("Жирные", "Bold"))], |e, v| e.icons = v, cx);
+        let tones = self.options("x-tone", now.tone, &[(Tone::Graphite, tr("Графит", "Graphite")), (Tone::Black, tr("Чёрный", "Black")), (Tone::Navy, tr("Тёмно-синий", "Navy"))], |e, v| e.tone = v, cx);
+        let mut papers = self.options(
+            "x-paper",
+            now.wallpaper,
+            &[(Wallpaper::Plain, tr("Без фона", "None")), (Wallpaper::Blue, tr("Синий", "Blue")), (Wallpaper::Green, tr("Зелёный", "Green")), (Wallpaper::Violet, tr("Фиолетовый", "Violet")), (Wallpaper::Sunset, tr("Закат", "Sunset"))],
+            |e, v| e.wallpaper = v,
+            cx,
+        );
+        papers.push(pill(("x-picture", 0), tr("Своя картинка…", "Your picture…"), now.wallpaper == Wallpaper::Picture).on_click(cx.listener(|this, _, _, cx| this.pick_wallpaper(cx))));
+        let densities = self.options("x-density", now.density, &[(Density::Compact, tr("Плотно", "Compact")), (Density::Normal, tr("Обычно", "Normal")), (Density::Roomy, tr("Просторно", "Roomy"))], |e, v| e.density = v, cx);
+        // Размер текста и цвет своих сообщений живут в «Оформлении»: туда и ведём.
+        let to_look = mac::row()
+            .id("x-to-look")
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.settings_section = 3;
+                cx.notify();
+            }))
+            .child(mac::label(tr("Размер текста и цвет своих сообщений", "Text size and your message colour"), tr("В разделе «Оформление»", "In Appearance")))
+            .child(mac::icon(IconName::ChevronRight, 15., theme::SUB))
+            .into_any_element();
         // Образец: аватарка, пузырь и несколько значков с выбранными настройками.
         let sample = div()
             .px_3()
@@ -254,21 +310,32 @@ impl Cielgram {
             .items_center()
             .gap_3()
             .child(mac::avatar(3, "Анна", None, 44.))
-            .child(div().px_3().py(px(6.)).rounded(px(extras::bubble_radius())).bg(c(theme::IN_BG)).child(tr("Привет!", "Hello!")))
+            .child(div().px_3().py(px(6.)).rounded(px(extras::bubble_radius())).rounded_bl(px(extras::tail())).bg(c(theme::IN_BG)).child(tr("Привет!", "Hello!")))
             .child(div().flex_1())
             .children([IconName::Bell, IconName::Search, IconName::Send, IconName::Settings].map(|name| mac::icon(name, 20., theme::FG)))
             .into_any_element();
         vec![
             mac::card(vec![sample]).into_any_element(),
+            mac::section_title(tr("Цвета и текст", "Colours and text")).into_any_element(),
+            mac::card(vec![choice(tr("Цвет окна", "Window colour"), tones), to_look]).into_any_element(),
+            mac::section_title(tr("Фон переписки", "Chat background")).into_any_element(),
+            mac::card(vec![choice(tr("Фон", "Background"), papers)]).into_any_element(),
+            mac::section_title(tr("Список чатов", "Chat list")).into_any_element(),
+            mac::card(vec![choice(tr("Плотность", "Density"), densities)]).into_any_element(),
             mac::section_title(tr("Форма", "Shape")).into_any_element(),
-            mac::card(vec![choice(tr("Аватарки", "Avatars"), shapes), choice(tr("Скругление сообщений", "Message corners"), radii)]).into_any_element(),
+            mac::card(vec![
+                choice(tr("Аватарки", "Avatars"), shapes),
+                choice(tr("Скругление сообщений", "Message corners"), radii),
+                self.extra_toggle("x-tail", tr("Хвостик у сообщений", "Message tail"), tr("Острый угол со стороны отправителя", "A sharper corner on the sender's side"), now.tail, |e, v| e.tail = v, cx),
+            ])
+            .into_any_element(),
             mac::section_title(tr("Значки", "Icons")).into_any_element(),
             mac::card(vec![choice(tr("Набор", "Set"), sets)]).into_any_element(),
             mac::section_title(tr("Движение", "Motion")).into_any_element(),
             mac::card(vec![self.extra_toggle(
                 "x-springs",
                 tr("Пружинные анимации", "Spring animations"),
-                tr("Заработают вместе с плавными анимациями", "Take effect together with the smooth animations"),
+                tr("Лёгкий отскок в конце движения", "A light bounce at the end of a movement"),
                 now.springs,
                 |e, v| e.springs = v,
                 cx,

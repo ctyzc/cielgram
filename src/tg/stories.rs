@@ -157,8 +157,24 @@ fn person(found: &tl::enums::PeerStories, known: &HashMap<i64, peer::Peer>) -> P
     }
 }
 
+/// Номера людей и историй у аккаунтов пересекаются, а ключи доступа у каждого свои.
+pub(super) fn reset() {
+    if let Ok(mut p) = PEERS.lock() {
+        p.clear();
+    }
+    if let Ok(mut f) = FILES.lock() {
+        f.clear();
+    }
+    if let Ok(mut o) = OWN.lock() {
+        *o = None;
+    }
+    if let Ok(mut b) = BUSY.lock() {
+        b.clear();
+    }
+}
+
 fn avatar_dir() -> Option<PathBuf> {
-    super::DATA.get().map(|d| d.join("avatars"))
+    super::data().map(|d| d.join("avatars"))
 }
 
 /// Фото авторов: уже скачанные подставляются сразу, остальные придут позже.

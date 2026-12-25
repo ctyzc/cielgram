@@ -81,12 +81,15 @@ impl Links {
     }
 
     /// `reply_chat` — чат, на сообщение из которого отвечают, если это не тот же самый.
+    /// Ответ на сообщение из постороннего чата получает номер 0: номера там свои, и под тем же
+    /// номером здесь лежит чужой текст.
     pub fn shown(&self, chat: i64, id: i32, reply_to: Option<i32>, reply_chat: Option<i64>) -> Shown {
+        let foreign = reply_chat.is_some_and(|r| r != chat);
         if let Some(new) = self.new_of(chat) {
-            return Shown { chat: new, id: old_id(id), reply_to: reply_to.map(old_id) };
+            return Shown { chat: new, id: old_id(id), reply_to: reply_to.map(|r| if foreign { 0 } else { old_id(r) }) };
         }
         let into_old = reply_chat.is_some() && reply_chat == self.old_of(chat).map(|o| o.chat);
-        Shown { chat, id, reply_to: reply_to.map(|r| if into_old { old_id(r) } else { r }) }
+        Shown { chat, id, reply_to: reply_to.map(|r| if into_old { old_id(r) } else if foreign { 0 } else { r }) }
     }
 }
 
@@ -141,9 +144,10 @@ mod tests {
         // Тот же номер в новой и в старой группе — разные сообщения.
         assert_eq!(l.shown(-100, 40, Some(5), None).reply_to, Some(5));
         assert_eq!(l.shown(-100, 40, Some(5), Some(-7)).reply_to, Some(old_id(5)));
-        // Ответ на сообщение из постороннего чата не трогается.
-        assert_eq!(l.shown(-100, 40, Some(5), Some(-8)).reply_to, Some(5));
-        assert_eq!(l.shown(-200, 40, Some(5), Some(-7)).reply_to, Some(5));
+        // Ответ на сообщение из постороннего чата не указывает ни на одно здешнее.
+        assert_eq!(l.shown(-100, 40, Some(5), Some(-8)).reply_to, Some(0));
+        assert_eq!(l.shown(-200, 40, Some(5), Some(-7)).reply_to, Some(0));
+        assert_eq!(l.shown(-200, 40, Some(5), Some(-200)).reply_to, Some(5));
     }
 
     #[test]

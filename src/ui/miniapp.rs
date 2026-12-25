@@ -81,7 +81,8 @@ impl Cielgram {
             let scale = window.scale_factor();
             ((f32::from(at.x) * scale) as i32 + 40, (f32::from(at.y) * scale) as i32 + 40)
         });
-        let data = match crate::settings::dir() {
+        // У каждого аккаунта свои входы на сайтах.
+        let data = match crate::accounts::current_dir().or_else(crate::settings::dir) {
             Some(dir) => dir.join("webview"),
             None => std::env::temp_dir().join("cielgram-rs").join("webview"),
         };
@@ -119,6 +120,14 @@ impl Cielgram {
             }
         })
         .detach();
+    }
+
+    /// Перед сменой аккаунта: окно принадлежит прежнему.
+    pub(super) fn close_mini_app(&mut self) {
+        self.apps.window = None;
+        self.apps.page = None;
+        self.apps.launch = None;
+        self.apps.run += 1;
     }
 
     fn mini_event(&mut self, out: Out, window: &mut Window, cx: &mut Context<Self>) {

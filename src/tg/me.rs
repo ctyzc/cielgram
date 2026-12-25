@@ -16,6 +16,9 @@ pub(super) async fn run(client: Client, tx: Tx, request: Request) {
     if let Err(e) = &result {
         let _ = tx.send(Event::Me(Reply::Failed(explain(&e.to_string())))).await;
     }
+    if let Some(dir) = super::data() {
+        let _ = keep_photo(&client, &dir).await;
+    }
     match load(&client).await {
         Ok((mut profile, photo)) => {
             // Сначала слова, фото — как скачается.
@@ -29,6 +32,37 @@ pub(super) async fn run(client: Client, tx: Tx, request: Request) {
             let _ = tx.send(Event::Me(Reply::Failed(explain(&e.to_string())))).await;
         }
     }
+}
+
+/// Своё фото в папке аккаунта: оно нужно списку аккаунтов, в том числе когда открыт другой.
+/// Имя файла — номер фото, так что скачивается оно только после замены.
+pub(super) async fn keep_photo(client: &Client, account: &std::path::Path) -> anyhow::Result<()> {
+    let me = client.get_me().await?;
+    let id = match &me.raw {
+        tl::enums::User::User(u) => match &u.photo {
+            Some(tl::enums::UserProfilePhoto::Photo(p)) => Some(p.photo_id),
+            _ => None,
+        },
+        _ => None,
+    };
+    let dir = account.join(crate::accounts::PHOTO);
+    let Some(id) = id else {
+        let _ = std::fs::remove_dir_all(dir);
+        return Ok(());
+    };
+    let path = dir.join(format!("{id}.jpg"));
+    if path.is_file() {
+        return Ok(());
+    }
+    let Some(photo) = grammers_client::peer::Peer::User(me).photo(false).await? else { return Ok(()) };
+    std::fs::create_dir_all(&dir)?;
+    let part = path.with_extension("part");
+    super::save_sealed(client, &photo, &part).await?;
+    for old in std::fs::read_dir(&dir).into_iter().flatten().flatten().filter(|e| e.path() != part) {
+        let _ = std::fs::remove_file(old.path());
+    }
+    std::fs::rename(&part, &path)?;
+    Ok(())
 }
 
 async fn full(client: &Client) -> anyhow::Result<(tl::types::User, tl::types::UserFull)> {

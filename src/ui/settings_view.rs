@@ -70,9 +70,22 @@ impl Cielgram {
                 )
                 .child(div().flex_1().min_w_0().truncate().child(tr(ru, en)))
                 .child(mac::icon(IconName::ChevronRight, 15., if on { theme::OUT_FG } else { theme::SUB }))
-        });
-        // В низком окне разделы не помещаются: листаются и не прячутся под нижней панелью.
-        div().id("settings-side").flex_1().min_h_0().flex().flex_col().gap_1().pt_2().pb(px(70.)).overflow_y_scroll().children(me).children(rows)
+        }).collect::<Vec<_>>();
+        div()
+            .id("settings-sections")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .pt_2()
+            // Отступ внизу, чтобы последняя строка не пряталась под панелью.
+            .pb(px(70.))
+            .child(self.account_profile(cx))
+            .children(me)
+            .children(rows)
+            .child(self.account_leave(cx))
     }
 
     /// Правая часть: кнопка назад, заголовок и карточки раздела.
@@ -205,7 +218,7 @@ impl Cielgram {
             2 => {
                 let mut list = vec![mac::card(vec![
                     self.toggle_row("set-ghost", tr("Режим призрака", "Ghost mode"), tr("Собеседник не видит, что вы прочитали", "Others do not see that you have read their messages"), settings::ghost(), settings::set_ghost, cx),
-                    self.toggle_row("set-streamer", tr("Режим стримера", "Streamer mode"), tr("Прячет имена, номера, аватарки и превью и убирает окно из захвата экрана", "Hides names, numbers, avatars and previews and removes the window from screen capture"), privacy::on(), settings::set_streamer, cx),
+                    self.toggle_row("set-streamer", tr("Режим стримера", "Streamer mode"), tr("Окно не видно в демонстрации экрана, записи и на снимках. На самом экране всё остаётся как есть", "The window is not visible in screen sharing, recordings and screenshots. On your screen nothing changes"), settings::streamer(), settings::set_streamer, cx),
                     mac::row()
                         .id("open-filters")
                         .cursor_pointer()
