@@ -815,6 +815,10 @@ impl Viewer {
         self.image.replace(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
     }
 
+    pub fn paused(&self) -> bool {
+        self.paused
+    }
+
     pub fn set_paused(&mut self, paused: bool) {
         if self.paused != paused {
             self.toggle();

@@ -38,6 +38,7 @@ mod markup;
 mod days;
 mod model;
 mod msg_search;
+mod notify;
 mod outgoing;
 mod phone;
 mod photo;

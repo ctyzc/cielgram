@@ -25,6 +25,7 @@ mod outbox;
 mod cleanup;
 mod kinds;
 mod live;
+pub use live::forget_notify;
 mod download;
 mod emoji;
 mod faces;
@@ -64,7 +65,6 @@ pub struct Handle {
 
 /// Останавливает поток Telegram перед переключением аккаунта.
 pub mod background;
-pub use live::forget_mutes;
 
 pub struct Stopper {
     stop: tokio::sync::oneshot::Sender<()>,
@@ -369,7 +369,7 @@ fn media_info(m: &grammers_client::message::Message) -> Option<MediaInfo> {
 fn raw_media(message: &grammers_client::tl::enums::Message) -> Option<MediaInfo> {
     use grammers_client::media::Media;
     use grammers_client::tl::enums as e;
-    let mk = |kind, label: String, size: u64, w, h, duration, animated| MediaInfo { kind, label, size, w, h, duration, animated, poll: None, waveform: Vec::new(), unplayed: false };
+    let mk = |kind, label: String, size: u64, w, h, duration, animated| MediaInfo { kind, label, size, w, h, duration, animated, poll: None, waveform: Vec::new(), round: false, unplayed: false };
     let e::Message::Message(raw) = message else { return None };
     let Some(media) = raw.media.clone().and_then(Media::from_raw) else {
         // То, чего библиотека не разбирает: пузырь не должен остаться пустым.
@@ -402,33 +402,9 @@ fn raw_media(message: &grammers_client::tl::enums::Message) -> Option<MediaInfo>
             let Some(e::Document::Document(doc)) = &d.raw.document else {
                 return Some(mk(MediaKind::File, tr("Файл", "File").into(), 0, 0, 0, 0, false));
             };
-            let mut kind = MediaKind::File;
-            let mut waveform = Vec::new();
-            let (mut name, mut w, mut h, mut dur) = (String::new(), 0, 0, 0);
-            let mut gif = false;
-            for a in &doc.attributes {
-                match a {
-                    e::DocumentAttribute::Filename(x) => name = x.file_name.clone(),
-                    e::DocumentAttribute::Video(x) => {
-                        kind = MediaKind::Video;
-                        (w, h, dur) = (x.w, x.h, x.duration as i32);
-                    }
-                    e::DocumentAttribute::Animated => gif = true,
-                    e::DocumentAttribute::Audio(x) => {
-                        waveform = x.waveform.clone().filter(|_| x.voice).unwrap_or_default();
-                        kind = if x.voice { MediaKind::Voice } else { MediaKind::Audio };
-                        dur = x.duration;
-                        if name.is_empty() {
-                            name = [x.performer.clone(), x.title.clone()]
-                                .into_iter()
-                                .flatten()
-                                .collect::<Vec<_>>()
-                                .join(" — ");
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            // Кружок помечен в атрибуте видео или в самом вложении; хватает любого.
+            let flag = matches!(&raw.media, Some(e::MessageMedia::Document(x)) if x.round);
+            let Attributes { mut kind, name, mut w, mut h, dur, gif, round, waveform } = attributes(&doc.attributes, flag);
             // Картинка, присланная файлом, показывается как фото: иначе её видно только после скачивания.
             if kind == MediaKind::File && image_ext(&doc.mime_type).is_some_and(is_inline) && doc.size <= INLINE_IMAGE {
                 let size = doc.attributes.iter().find_map(|a| match a {
@@ -439,7 +415,7 @@ fn raw_media(message: &grammers_client::tl::enums::Message) -> Option<MediaInfo>
                     (kind, (w, h)) = (MediaKind::Photo, size);
                 }
             }
-            MediaInfo { waveform, unplayed: kind == MediaKind::Voice && raw.media_unread, ..mk(kind, name, doc.size.max(0) as u64, w, h, dur, gif && kind == MediaKind::Video) }
+            MediaInfo { waveform, round, unplayed: (round || kind == MediaKind::Voice) && raw.media_unread, ..mk(kind, name, doc.size.max(0) as u64, w, h, dur, gif && kind == MediaKind::Video) }
         }
         Media::Contact(_) => mk(MediaKind::Other, tr("Контакт", "Contact").into(), 0, 0, 0, 0, false),
         Media::Poll(p) => poll_media(polls::from_media(&p)),
@@ -451,9 +427,62 @@ fn raw_media(message: &grammers_client::tl::enums::Message) -> Option<MediaInfo>
     })
 }
 
+/// Что говорят о файле его атрибуты.
+struct Attributes {
+    kind: MediaKind,
+    name: String,
+    w: i32,
+    h: i32,
+    dur: i32,
+    gif: bool,
+    round: bool,
+    waveform: Vec<u8>,
+}
+
+/// `flag` — пометка кружка на самом вложении.
+fn attributes(list: &[grammers_client::tl::enums::DocumentAttribute], flag: bool) -> Attributes {
+    use grammers_client::tl::enums as e;
+    let mut kind = MediaKind::File;
+    let mut waveform = Vec::new();
+    let (mut name, mut w, mut h, mut dur) = (String::new(), 0, 0, 0);
+    let mut gif = false;
+    let mut round = flag;
+    for a in list {
+        match a {
+            e::DocumentAttribute::Filename(x) => name = x.file_name.clone(),
+            e::DocumentAttribute::Video(x) => {
+                kind = MediaKind::Video;
+                round |= x.round_message;
+                (w, h, dur) = (x.w, x.h, x.duration as i32);
+            }
+            e::DocumentAttribute::Animated => gif = true,
+            e::DocumentAttribute::Audio(x) => {
+                waveform = x.waveform.clone().filter(|_| x.voice).unwrap_or_default();
+                kind = if x.voice { MediaKind::Voice } else { MediaKind::Audio };
+                dur = x.duration;
+                if name.is_empty() {
+                    name = [x.performer.clone(), x.title.clone()]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join(" — ");
+                }
+            }
+            _ => {}
+        }
+    }
+    // У части кружков есть ещё и атрибут звука: это всё равно кружок, а не аудиофайл.
+    if round {
+        kind = MediaKind::Video;
+        waveform.clear();
+        gif = false;
+    }
+    Attributes { kind, name, w, h, dur, gif, round, waveform }
+}
+
 /// Опрос как вложение: подпись идёт в список чатов, сам опрос рисуется в пузыре.
 fn poll_media(poll: crate::poll::Poll) -> MediaInfo {
-    MediaInfo { kind: MediaKind::Other, label: poll.preview(), size: 0, w: 0, h: 0, duration: 0, animated: false, poll: Some(Box::new(poll)), waveform: Vec::new(), unplayed: false }
+    MediaInfo { kind: MediaKind::Other, label: poll.preview(), size: 0, w: 0, h: 0, duration: 0, animated: false, poll: Some(Box::new(poll)), waveform: Vec::new(), round: false, unplayed: false }
 }
 
 /// Пустое демо-сообщение.
@@ -1056,7 +1085,6 @@ async fn run(
     // старые сообщения приходят заново.
     let mut save_state = tokio::time::interval(std::time::Duration::from_secs(3));
     save_state.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    live::rearm(&tx, &dir);
     // Правки, удаления, реакции, отметки прочтения и черновики: их, как и очередь текстов,
     // дожидаемся, прежде чем отпустить аккаунт.
     let mut farewell = tokio::task::JoinSet::new();
@@ -1175,6 +1203,16 @@ async fn run(
                             if let Some(p) = previews() {
                                 p.want(&client, &tx, id, &m);
                             }
+                            // Ещё не встречавшийся чат живёт по общей настройке своего вида.
+                            let kind = match m.peer() {
+                                Some(grammers_client::peer::Peer::Channel(_)) => ChatKind::Channel,
+                                Some(grammers_client::peer::Peer::Group(_)) => ChatKind::Group,
+                                _ if peer.id.kind() == grammers_session::types::PeerKind::User => ChatKind::NonContact,
+                                _ => ChatKind::Group,
+                            };
+                            if let Some(muted) = live::newcomer(id, kind) {
+                                let _ = tx.send(Event::Muted(vec![(id, muted)])).await;
+                            }
                             // Чата ещё нет в списке: перечитаем список.
                             let new = refs.lock().map(|mut r| {
                                 let new = !r.contains_key(&id);
@@ -1212,12 +1250,12 @@ async fn run(
                         let _ = tx.send(Event::Deleted { chat, ids: d.messages().to_vec() }).await;
                     }
                     Ok(Update::Raw(r)) => {
-                        if let Some(u) = calls::update(&r.raw) {
+                        if let Some(changed) = live::notify_update(&r.raw) {
+                            let _ = tx.send(Event::Muted(changed)).await;
+                            live::save_notify();
+                        } else if let Some(u) = calls::update(&r.raw) {
                             calls.update(u);
                         } else if let Some(ev) = raw_event(&r.raw).or_else(|| live::event(&r.raw)) {
-                            if let Some((chat, until)) = mute_of(&r.raw) {
-                                live::mute_changed(chat, until);
-                            }
                             if let (Event::Reactions { list, .. }, Some(p)) = (&ev, previews()) {
                                 emoji::want_ids(p, &client, &tx, list.iter().filter_map(|r| crate::reactions::custom_id(&r.emoji)).collect());
                             }
@@ -1231,6 +1269,11 @@ async fn run(
                 }
             }
             _ = save_state.tick() => {
+                let over = live::expired_mutes();
+                if !over.is_empty() {
+                    let _ = tx.send(Event::Muted(over)).await;
+                }
+                live::save_notify();
                 if let Err(e) = stream.sync_update_state().await {
                     let _ = tx.send(Event::Error(format!("{e}"))).await;
                 }
@@ -1603,6 +1646,8 @@ async fn send_dialogs(
     first: bool,
 ) -> anyhow::Result<()> {
     let started = std::time::Instant::now();
+    // До списка: чат без своей настройки считается по общей.
+    live::load_shared(client).await;
     let mut it = client.iter_dialogs().limit(MAX_DIALOGS);
     let mut chats = Vec::new();
     // Список из прошлого запуска уже на экране: неполным его не заменяем.
@@ -1671,7 +1716,7 @@ async fn send_dialogs(
             _ => 0,
         };
         let (muted, unread_mark) = match &d.raw {
-            grammers_client::tl::enums::Dialog::Dialog(x) => (is_muted(&x.notify_settings), x.unread_mark),
+            grammers_client::tl::enums::Dialog::Dialog(x) => (live::listed(id, kind, &x.notify_settings), x.unread_mark),
             _ => (false, false),
         };
         chats.push(Chat {
@@ -1715,6 +1760,7 @@ async fn send_dialogs(
     if let Some(d) = data() {
         save_json(&d.join("chats.json"), &chats);
     }
+    live::save_notify();
     let _ = tx.send(Event::ReadOnly(readonly)).await;
     let _ = tx.send(Event::Mentioned(mentioned)).await;
     let _ = tx.send(Event::ReadMarks(marks)).await;
@@ -1764,12 +1810,6 @@ pub(crate) fn list_line(raw: &grammers_client::tl::enums::Message, who: &str) ->
             preview_text(&Msg { media, ..demo_msg(0, m.id) })
         }
     }
-}
-
-fn is_muted(s: &grammers_client::tl::enums::PeerNotifySettings) -> bool {
-    let grammers_client::tl::enums::PeerNotifySettings::Settings(s) = s;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    s.mute_until.is_some_and(|t| i64::from(t) > now)
 }
 
 /// Складывает архив с общим списком: `order` — номера чатов архива по порядку сервера и закреплены ли они.
@@ -1916,7 +1956,7 @@ fn read_dialogs(answer: Answer, refs: &Refs, known: &mut HashSet<i64>, found: &m
             read_outbox: d.read_outbox_max_id,
             username,
             pinned: d.pinned,
-            muted: is_muted(&d.notify_settings),
+            muted: live::listed(id, kind, &d.notify_settings),
             archived: d.folder_id == Some(1),
             forum: forums.contains(&id),
             unread_mark: d.unread_mark,
@@ -2018,12 +2058,6 @@ fn raw_event(u: &grammers_client::tl::enums::Update) -> Option<Event> {
         e::Update::ChannelUserTyping(x) => Some(Event::Typing { chat: id(PeerId::channel_unchecked(x.channel_id)), on: typing(&x.action) }),
         e::Update::ReadHistoryInbox(x) => Some(Event::ReadInbox { chat: peer(&x.peer), unread: x.still_unread_count, max: x.max_id }),
         e::Update::ReadChannelInbox(x) => Some(Event::ReadInbox { chat: id(PeerId::channel_unchecked(x.channel_id)), unread: x.still_unread_count, max: x.max_id }),
-        e::Update::NotifySettings(x) => match &x.peer {
-            e::NotifyPeer::Peer(p) => {
-                Some(Event::ChatFlags { chat: peer(&p.peer), muted: Some(is_muted(&x.notify_settings)), archived: None, unread_mark: None })
-            }
-            _ => None,
-        },
         e::Update::DialogUnreadMark(x) => match &x.peer {
             e::DialogPeer::Peer(p) => Some(Event::ChatFlags { chat: peer(&p.peer), muted: None, archived: None, unread_mark: Some(x.unread) }),
             _ => None,
@@ -2047,16 +2081,6 @@ fn peer_chat(p: &grammers_client::tl::enums::Peer) -> i64 {
         P::Channel(x) => PeerId::channel_unchecked(x.channel_id),
     }
     .bot_api_dialog_id_unchecked()
-}
-
-/// Чат и срок отключения звука из обновления настроек. `raw_event` сам ничего не меняет: им
-/// пользуются и фоновые аккаунты.
-fn mute_of(u: &grammers_client::tl::enums::Update) -> Option<(i64, Option<i32>)> {
-    use grammers_client::tl::enums as e;
-    let e::Update::NotifySettings(x) = u else { return None };
-    let e::NotifyPeer::Peer(p) = &x.peer else { return None };
-    let e::PeerNotifySettings::Settings(s) = &x.notify_settings;
-    Some((peer_chat(&p.peer), s.mute_until))
 }
 
 fn safe_name(s: &str) -> String {
@@ -2095,6 +2119,7 @@ async fn load_folders(client: &Client) -> anyhow::Result<Vec<Folder>> {
                 broadcasts: x.broadcasts,
                 bots: x.bots,
                 exclude_read: x.exclude_read,
+                exclude_muted: x.exclude_muted,
                 exclude_archived: x.exclude_archived,
             }),
             tl::enums::DialogFilter::Chatlist(x) => out.push(Folder {
@@ -2499,7 +2524,6 @@ async fn handle_cmd(
         }
         Cmd::MuteFor { chat, seconds } => live::mute_for(client, tx, refs, chat, seconds).await?,
         Cmd::Mute { chat, on } => {
-            live::forget_mute(chat);
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
             client
                 .invoke(&tl::functions::account::UpdateNotifySettings {
@@ -2515,6 +2539,7 @@ async fn handle_cmd(
                     }),
                 })
                 .await?;
+            live::set_mute(chat, if on { i32::MAX } else { 0 });
             let _ = tx.send(Event::ChatFlags { chat, muted: Some(on), archived: None, unread_mark: None }).await;
         }
         Cmd::Archive { chat, on } => {
@@ -2664,11 +2689,11 @@ async fn history(
 
 fn demo_media(i: i32) -> Option<MediaInfo> {
     let mk = |kind, label: &str, size, w, h, duration, animated| {
-        Some(MediaInfo { kind, label: label.into(), size, w, h, duration, animated, poll: None, waveform: Vec::new(), unplayed: false })
+        Some(MediaInfo { kind, label: label.into(), size, w, h, duration, animated, poll: None, waveform: Vec::new(), round: false, unplayed: false })
     };
     match i {
         9 => mk(MediaKind::File, "отчёт-за-квартал.pdf", 1_300_000, 0, 0, 0, false),
-        10 => mk(MediaKind::Voice, "", 48_000, 0, 0, 12, false).map(|i| MediaInfo { waveform: demo_wave(10), unplayed: true, ..i }),
+        10 => mk(MediaKind::Voice, "", 48_000, 0, 0, 12, false).map(|i| MediaInfo { waveform: demo_wave(10), round: false, unplayed: true, ..i }),
         11 => mk(MediaKind::Photo, "", 240_000, 1280, 960, 0, false),
         27 => mk(MediaKind::Sticker, "🔵", 0, 0, 0, 0, false),
         28 => mk(MediaKind::Sticker, "🙂", 0, 0, 0, 0, true),
@@ -2790,6 +2815,17 @@ fn demo_offer(chat: i64) -> crate::reactions::Offer {
     crate::reactions::offer(&allowed, &standard, &[], false, false, crate::reactions::UNIQUE)
 }
 
+/// Где стоят кружки при CIEL_DEMO_CIRCLES=файл.mp4: входящие и свои.
+const DEMO_CIRCLES: [i32; 4] = [23, 24, 25, 30];
+
+/// Квадратный ролик из переменной среды как кружок: сам файл и первый кадр для миниатюры.
+fn demo_circle() -> Option<(PathBuf, PathBuf)> {
+    let path = PathBuf::from(std::env::var_os("CIEL_DEMO_CIRCLES")?);
+    let cover = std::env::temp_dir().join("cielgram-rs-demo-circle.png");
+    crate::video::poster(&path, &cover).ok()?;
+    Some((path, cover))
+}
+
 /// Демо без аккаунта: фальшивые чаты, чтобы проверить окно (CIEL_DEMO=1).
 pub fn demo() -> Handle {
     DEMO.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -2802,6 +2838,7 @@ pub fn demo() -> Handle {
             if std::env::var_os("CIEL_DEMO_QR").is_some() {
                 qr::demo(&mut cmd_rx, &ev_tx).await;
             }
+            let circle = demo_circle();
             let now = 1_790_000_000;
             let names = ["Анна", "Рабочий чат", "Мама", "ciel dev", "Саша"];
             let chats: Vec<Chat> = names
@@ -3165,7 +3202,7 @@ pub fn demo() -> Handle {
                                 m.reactions.clear();
                                 m.service = Some(tr("Звонок", "Call").into());
                                 let label = if out { "" } else { "missed" };
-                                m.media = Some(MediaInfo { kind: MediaKind::Call, label: label.into(), size: 0, w: 0, h: 0, duration: if out { 3 } else { 0 }, animated: false, poll: None, waveform: Vec::new(), unplayed: false });
+                                m.media = Some(MediaInfo { kind: MediaKind::Call, label: label.into(), size: 0, w: 0, h: 0, duration: if out { 3 } else { 0 }, animated: false, poll: None, waveform: Vec::new(), round: false, unplayed: false });
                             }
                             for m in msgs.iter_mut().filter(|m| matches!(m.id, 29 | 30)) {
                                 let out = m.id == 30;
@@ -3196,6 +3233,23 @@ pub fn demo() -> Handle {
                                 m.reactions.clear();
                                 m.media = Some(poll_media(demo_polls.poll(id, m.id)));
                             }
+                        }
+                        // CIEL_DEMO_CIRCLES: кружки в конце переписки и голосовое между ними.
+                        if circle.is_some() {
+                            for m in msgs.iter_mut().filter(|m| DEMO_CIRCLES.contains(&m.id) || m.id == 26) {
+                                (m.reply_to, m.forwarded, m.link, m.service, m.edited) = (None, None, None, None, false);
+                                m.text.clear();
+                                m.spans.clear();
+                                m.reactions.clear();
+                                m.media = demo_media(if m.id == 26 { 10 } else { 14 });
+                                if let Some(mi) = m.media.as_mut().filter(|_| m.id != 26) {
+                                    (mi.w, mi.h, mi.duration, mi.round, mi.unplayed) = (384, 384, 4, true, m.id != 24);
+                                }
+                            }
+                        }
+                        // Живые стикеры рядом мешали бы смотреть на нагрузку от самих кружков.
+                        for m in msgs.iter_mut().filter(|m| circle.is_some() && (27..=29).contains(&m.id)) {
+                            (m.media, m.link, m.forwarded) = (None, None, None);
                         }
                         // CIEL_DEMO_ALBUM=1: сообщения 24–27 становятся альбомом из трёх фото и видео.
                         let album = std::env::var_os("CIEL_DEMO_ALBUM").is_some();
@@ -3267,6 +3321,11 @@ pub fn demo() -> Handle {
                         if image::RgbImage::from_fn(128, 128, |x, y| image::Rgb([90, x as u8, (y * 2) as u8])).save(&pic).is_ok() && !photos && !many {
                             let _ = ev_tx.send(Event::MediaReady { chat: id, id: 29, path: pic }).await;
                         }
+                        if let Some((_, cover)) = &circle {
+                            for n in DEMO_CIRCLES {
+                                let _ = ev_tx.send(Event::MediaReady { chat: id, id: n, path: cover.clone() }).await;
+                            }
+                        }
                         if let Some(video) = demo_video() {
                             let path = video.with_extension("png");
                             if crate::video::poster(&video, &path).is_ok() {
@@ -3305,6 +3364,9 @@ pub fn demo() -> Handle {
                         if id == 9 {
                             let _ = ev_tx.send(Event::Progress { chat, id, percent: 37 }).await;
                         }
+                        if let Some((path, _)) = circle.as_ref().filter(|_| DEMO_CIRCLES.contains(&id)) {
+                            let _ = ev_tx.send(Event::Downloaded { chat, id, path: path.clone() }).await;
+                        }
                         if demo_media(id).is_some_and(|m| m.kind == MediaKind::Video) {
                             if let Some(path) = demo_video() {
                                 let _ = ev_tx.send(Event::Downloaded { chat, id, path }).await;
@@ -3315,6 +3377,8 @@ pub fn demo() -> Handle {
                         let like = match id {
                             29 if std::env::var_os("CIEL_DEMO_CALLS").is_some() => 10,
                             30 if std::env::var_os("CIEL_DEMO_CALLS").is_some() => 15,
+                            // Между кружками стоит голосовое.
+                            26 if circle.is_some() => 10,
                             _ => id,
                         };
                         if let Some(mi) = demo_media(like).filter(|m| matches!(m.kind, MediaKind::Voice | MediaKind::Audio)) {
@@ -3359,10 +3423,13 @@ pub fn demo() -> Handle {
                     }
                     Cmd::MuteFor { chat, seconds } => {
                         let _ = ev_tx.send(Event::ChatFlags { chat, muted: Some(true), archived: None, unread_mark: None }).await;
-                        live::unmute_later(ev_tx.clone(), chat, seconds, seconds);
+                        let later = ev_tx.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_secs(seconds.max(0) as u64)).await;
+                            let _ = later.send(Event::Muted(vec![(chat, false)])).await;
+                        });
                     }
                     Cmd::Mute { chat, on } => {
-                        live::forget_mute(chat);
                         let _ = ev_tx.send(Event::ChatFlags { chat, muted: Some(on), archived: None, unread_mark: None }).await;
                     }
                     Cmd::Archive { chat, on } => {
@@ -3506,5 +3573,38 @@ mod archive_tests {
         merge_archive(&mut chats, vec![chat(5, true)], &[(4, true), (5, false), (2, false)]);
         assert_eq!(chats.iter().map(|c| c.id).collect::<Vec<_>>(), [1, 3, 4, 5, 2]);
         assert!(chats[2].pinned && !chats[3].pinned);
+    }
+}
+
+#[cfg(test)]
+mod round_tests {
+    use grammers_client::tl::{enums::DocumentAttribute as A, types};
+
+    use super::{MediaKind, attributes};
+
+    fn video(round_message: bool) -> A {
+        A::Video(types::DocumentAttributeVideo { round_message, supports_streaming: true, nosound: false, duration: 6.0, w: 384, h: 384, preload_prefix_size: None, video_start_ts: None, video_codec: None })
+    }
+
+    fn sound() -> A {
+        A::Audio(types::DocumentAttributeAudio { voice: false, duration: 6, title: None, performer: None, waveform: None })
+    }
+
+    #[test]
+    fn a_video_message_stays_one_next_to_a_sound_attribute() {
+        for list in [vec![video(true), sound()], vec![sound(), video(true)]] {
+            let found = attributes(&list, false);
+            assert!(found.round && found.kind == MediaKind::Video);
+        }
+        // Пометка только на самом вложении.
+        let found = attributes(&[video(false), sound()], true);
+        assert!(found.round && found.kind == MediaKind::Video && found.w == 384);
+    }
+
+    #[test]
+    fn ordinary_files_are_not_video_messages() {
+        let found = attributes(&[video(false)], false);
+        assert!(!found.round && found.kind == MediaKind::Video);
+        assert!(attributes(&[sound()], false).kind == MediaKind::Audio);
     }
 }

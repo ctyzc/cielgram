@@ -9,6 +9,7 @@ use super::{Refs, Tx, latest_pinned, load_folders, reaction_list};
 use crate::{
     lang::tr,
     model::{Chat, ChatKind, Event},
+    notify::{Rules, Scope},
 };
 
 fn peer_id(p: &tl::enums::Peer) -> i64 {
@@ -142,57 +143,99 @@ pub(super) fn saved_chat(id: i64) -> Chat {
     Chat { id, name: saved_name().into(), last_text: String::new(), last_date: 0, unread: 0, kind: ChatKind::Contact, read_outbox: 0, username: String::new(), pinned: false, muted: false, archived: false, unread_mark: false, forum: false, top: 0 }
 }
 
-/// Временные отключения звука, взведённые в этом запуске: аккаунт (его папка) и чат — и до
-/// какого времени. Переключение аккаунта их не стирает: вернувшись, взводим таймеры заново.
-static MUTES: std::sync::LazyLock<std::sync::Mutex<HashMap<(PathBuf, i64), i32>>> = std::sync::LazyLock::new(Default::default);
+/// Настройки звука открытого аккаунта: папка, сами настройки и надо ли их записать.
+static NOTIFY: std::sync::LazyLock<std::sync::Mutex<(PathBuf, Rules, bool)>> = std::sync::LazyLock::new(Default::default);
 
-fn here(chat: i64) -> (PathBuf, i64) {
-    (super::data().unwrap_or_default(), chat)
-}
+/// Где в папке аккаунта лежат настройки звука.
+pub(super) const NOTIFY_FILE: &str = "notify.json";
 
-/// Звук поменяли по-другому: прежний срок больше не действует.
-pub(super) fn forget_mute(chat: i64) {
-    if let Ok(mut m) = MUTES.lock() {
-        m.remove(&here(chat));
-    }
+fn now() -> i64 {
+    crate::days::now()
 }
 
 /// Из аккаунта вышли: в его папке может оказаться другой.
-pub fn forget_mutes(dir: &Path) {
-    if let Ok(mut m) = MUTES.lock() {
-        m.retain(|(d, _), _| d != dir);
+pub fn forget_notify(dir: &Path) {
+    let mut state = NOTIFY.lock().unwrap_or_else(|e| e.into_inner());
+    if state.0 == dir {
+        *state = Default::default();
     }
 }
 
-/// Сроки отключённых на время чатов этого аккаунта.
-pub(super) fn muted_until(dir: &Path) -> HashMap<i64, i32> {
-    MUTES.lock().map(|m| m.iter().filter(|((d, _), _)| d == dir).map(|((_, c), t)| (*c, *t)).collect()).unwrap_or_default()
+/// Работает с настройками звука открытого аккаунта; при смене аккаунта читает их из его папки.
+fn rules<T>(f: impl FnOnce(&mut Rules, &mut bool) -> T) -> T {
+    let dir = super::data().unwrap_or_default();
+    let mut state = NOTIFY.lock().unwrap_or_else(|e| e.into_inner());
+    if state.0 != dir {
+        let saved = super::load_json(&dir.join(NOTIFY_FILE)).unwrap_or_default();
+        *state = (dir, saved, false);
+    }
+    let (_, rules, dirty) = &mut *state;
+    f(rules, dirty)
 }
 
-/// Снова открыли аккаунт: таймеры пропали вместе с его прошлым потоком.
-pub(super) fn rearm(tx: &Tx, dir: &Path) {
-    let now = crate::days::now() as i32;
-    for (chat, until) in muted_until(dir) {
-        unmute_later(tx.clone(), chat, until, until.saturating_sub(now));
+pub(super) fn listed(chat: i64, kind: ChatKind, settings: &tl::enums::PeerNotifySettings) -> bool {
+    let tl::enums::PeerNotifySettings::Settings(s) = settings;
+    rules(|r, dirty| {
+        *dirty = true;
+        r.listed(chat, Scope::of(kind), s.mute_until, now())
+    })
+}
+
+/// Общие настройки для личных чатов, групп и каналов. Не ответил — остаются прежние.
+pub(super) async fn load_shared(client: &Client) {
+    use tl::enums::InputNotifyPeer as P;
+    for (scope, peer) in [(Scope::Users, P::InputNotifyUsers), (Scope::Groups, P::InputNotifyChats), (Scope::Channels, P::InputNotifyBroadcasts)] {
+        let Ok(tl::enums::PeerNotifySettings::Settings(s)) = client.invoke(&tl::functions::account::GetNotifySettings { peer }).await else { continue };
+        rules(|r, dirty| {
+            *dirty = true;
+            r.set_shared(scope, s.mute_until);
+        });
     }
 }
 
-/// Звук поменяли на другом устройстве: свой срок снимаем, если он там уже не тот.
-pub(super) fn mute_changed(chat: i64, until: Option<i32>) {
-    drop_mute(here(chat), until);
-}
-
-/// То же для аккаунта из папки `dir`, который сейчас не открыт.
-pub(super) fn mute_changed_in(dir: &Path, chat: i64, until: Option<i32>) {
-    drop_mute((dir.to_path_buf(), chat), until);
-}
-
-fn drop_mute(key: (PathBuf, i64), until: Option<i32>) {
-    if let Ok(mut m) = MUTES.lock() {
-        if m.get(&key).is_some_and(|t| Some(*t) != until) {
-            m.remove(&key);
-        }
+/// Записывает настройки, если они менялись: по ним считает звук и неоткрытый аккаунт.
+pub(super) fn save_notify() {
+    let Some(dir) = super::data() else { return };
+    let changed = rules(|r, dirty| std::mem::take(dirty).then(|| r.clone()));
+    if let Some(r) = changed {
+        super::save_json(&dir.join(NOTIFY_FILE), &r);
     }
+}
+
+/// Обновление о настройках звука с другого устройства.
+pub(super) fn notify_update(u: &tl::enums::Update) -> Option<Vec<(i64, bool)>> {
+    rules(|r, dirty| {
+        let changed = r.apply(u, now());
+        *dirty |= changed.is_some();
+        changed
+    })
+}
+
+/// Кончившиеся сроки «без звука на час».
+pub(super) fn expired_mutes() -> Vec<(i64, bool)> {
+    rules(|r, dirty| {
+        let changed = r.changes(now());
+        *dirty |= !changed.is_empty();
+        changed
+    })
+}
+
+/// Сообщение из чата, которого ещё не было в списке: без звука ли он по общей настройке.
+pub(super) fn newcomer(chat: i64, kind: ChatKind) -> Option<bool> {
+    rules(|r, dirty| {
+        let new = r.newcomer(chat, Scope::of(kind), now());
+        *dirty |= new.is_some();
+        new
+    })
+}
+
+/// Звук поменяли здесь: срок, 0 — включён.
+pub(super) fn set_mute(chat: i64, until: i32) {
+    rules(|r, dirty| {
+        *dirty = true;
+        r.set_own(chat, Some(until), now());
+    });
+    save_notify();
 }
 
 /// Выключает звук на время. Telegram вернёт его сам, а окно узнаёт об этом по своим часам.
@@ -213,50 +256,15 @@ pub(super) async fn mute_for(client: &Client, tx: &Tx, refs: &HashMap<i64, PeerR
             }),
         })
         .await?;
+    set_mute(chat, until);
     let _ = tx.send(Event::ChatFlags { chat, muted: Some(true), archived: None, unread_mark: None }).await;
-    unmute_later(tx.clone(), chat, until, seconds);
     Ok(())
-}
-
-pub(super) fn unmute_later(tx: Tx, chat: i64, until: i32, seconds: i32) {
-    let key = here(chat);
-    if let Ok(mut m) = MUTES.lock() {
-        m.insert(key.clone(), until);
-    }
-    tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_secs(seconds.max(0) as u64)).await;
-        let mine = MUTES.lock().is_ok_and(|mut m| {
-            let mine = m.get(&key) == Some(&until);
-            if mine {
-                m.remove(&key);
-            }
-            mine
-        });
-        if mine {
-            let _ = tx.send(Event::ChatFlags { chat, muted: Some(false), archived: None, unread_mark: None }).await;
-        }
-    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::{event, tl};
     use crate::model::Event;
-
-    #[test]
-    fn mute_times_belong_to_their_account() {
-        let (one, two) = (std::path::Path::new("mute-test-1"), std::path::Path::new("mute-test-2"));
-        super::MUTES.lock().unwrap().extend([((one.to_path_buf(), 5), 100), ((two.to_path_buf(), 5), 200)]);
-        assert_eq!(super::muted_until(one), [(5, 100)].into());
-        // Обновление неоткрытого аккаунта не задевает тот же номер чата у другого.
-        super::mute_changed_in(one, 5, None);
-        assert!(super::muted_until(one).is_empty());
-        assert_eq!(super::muted_until(two), [(5, 200)].into());
-        super::forget_mutes(one);
-        assert!(super::muted_until(one).is_empty());
-        assert_eq!(super::muted_until(two), [(5, 200)].into());
-        super::forget_mutes(two);
-    }
 
     #[test]
     fn other_devices() {

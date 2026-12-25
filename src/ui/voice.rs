@@ -35,6 +35,7 @@ impl Cielgram {
         let Some(chat) = self.selected else { return };
         self.error = None;
         self.emoji_open = false;
+        self.stop_circle(cx);
         // В демо-режиме настоящий микрофон не открывается никогда.
         let recorder = Recorder::start(std::env::var_os("CIEL_DEMO").is_some());
         self.voice = Some(Recording { chat, topic: self.topic_root(), recorder, held: Some(Instant::now()) });

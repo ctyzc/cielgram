@@ -291,17 +291,7 @@ impl Cielgram {
         );
         papers.push(pill(("x-picture", 0), tr("Своя картинка…", "Your picture…"), now.wallpaper == Wallpaper::Picture).on_click(cx.listener(|this, _, _, cx| this.pick_wallpaper(cx))));
         let densities = self.options("x-density", now.density, &[(Density::Compact, tr("Плотно", "Compact")), (Density::Normal, tr("Обычно", "Normal")), (Density::Roomy, tr("Просторно", "Roomy"))], |e, v| e.density = v, cx);
-        // Размер текста и цвет своих сообщений живут в «Оформлении»: туда и ведём.
-        let to_look = mac::row()
-            .id("x-to-look")
-            .cursor_pointer()
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.settings_section = 3;
-                cx.notify();
-            }))
-            .child(mac::label(tr("Размер текста и цвет своих сообщений", "Text size and your message colour"), tr("В разделе «Оформление»", "In Appearance")))
-            .child(mac::icon(IconName::ChevronRight, 15., theme::SUB))
-            .into_any_element();
+        let [font_size, accent] = self.text_rows(cx);
         // Образец: аватарка, пузырь и несколько значков с выбранными настройками.
         let sample = div()
             .px_3()
@@ -317,7 +307,7 @@ impl Cielgram {
         vec![
             mac::card(vec![sample]).into_any_element(),
             mac::section_title(tr("Цвета и текст", "Colours and text")).into_any_element(),
-            mac::card(vec![choice(tr("Цвет окна", "Window colour"), tones), to_look]).into_any_element(),
+            mac::card(vec![choice(tr("Цвет окна", "Window colour"), tones), accent, font_size]).into_any_element(),
             mac::section_title(tr("Фон переписки", "Chat background")).into_any_element(),
             mac::card(vec![choice(tr("Фон", "Background"), papers)]).into_any_element(),
             mac::section_title(tr("Список чатов", "Chat list")).into_any_element(),

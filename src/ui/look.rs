@@ -1,4 +1,4 @@
-//! Настройки внешнего вида: язык, размер шрифта, цвет акцента.
+//! Настройки внешнего вида: язык, размер шрифта, цвет акцента. Шрифт и акцент показаны в «Кастомизации».
 
 use gpui_kit::{prelude::FluentBuilder as _, *};
 
@@ -34,7 +34,8 @@ impl Cielgram {
             .into_any_element()
     }
 
-    pub(super) fn look_cards(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// Строки карточки: размер шрифта и цвет акцента.
+    pub(super) fn text_rows(&self, cx: &mut Context<Self>) -> [AnyElement; 2] {
         let sizes: Vec<_> = settings::FONT_SIZES
             .into_iter()
             .enumerate()
@@ -71,12 +72,10 @@ impl Cielgram {
                     }))
             })
             .collect();
-        let line = || div().px_3().py_3().flex().gap_2();
-        vec![
-            mac::section_title(tr("Размер шрифта", "Font size")).into_any_element(),
-            mac::card(vec![line().children(sizes).into_any_element()]).into_any_element(),
-            mac::section_title(tr("Цвет акцента", "Accent colour")).into_any_element(),
-            mac::card(vec![line().children(accents).into_any_element()]).into_any_element(),
+        let row = |title: &str, line: Div| div().px_3().py_2().child(div().child(title.to_string())).child(line).into_any_element();
+        [
+            row(tr("Размер шрифта", "Font size"), div().flex().flex_wrap().gap_1().children(sizes)),
+            row(tr("Цвет акцента", "Accent colour"), div().flex().flex_wrap().gap_2().pt_1().children(accents)),
         ]
     }
 }
