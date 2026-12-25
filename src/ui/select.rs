@@ -182,61 +182,50 @@ impl Cielgram {
         cx.notify();
     }
 
-    /// Панель на месте поля ввода.
+    /// Панель на месте поля ввода: корзина, сколько выбрано, копировать и переслать.
     pub(super) fn selection_bar(&self, cx: &mut Context<Self>) -> Div {
         let count = self.selected_msgs().len();
-        let button = |id: &'static str, name: IconName, label: &str, color: u32| {
-            div()
-                .id(id)
-                .h(px(34.))
-                .px_3()
-                .flex()
-                .items_center()
-                .gap_2()
-                .rounded_full()
-                .cursor_pointer()
-                .text_sm()
-                .text_color(c(color))
-                .hover(|s| s.bg(c(theme::DIALOG_OVER)))
-                .child(mac::icon(name, 16., color))
-                .child(label.to_string())
-        };
-        div().flex_none().px_3().pt_1().pb_2().child(
-            mac::capsule()
-                .min_h(px(44.))
-                .px_2()
-                .flex()
-                .items_center()
-                // В узком окне кнопки уходят на вторую строку, а не выдавливают счётчик.
-                .flex_wrap()
-                .justify_end()
-                .gap_1()
-                .child(mac::icon_button("sel-close", IconName::Close).on_click(cx.listener(|this, _, _, cx| {
-                    this.end_selection(cx);
-                })))
-                .child(div().flex_1().whitespace_nowrap().text_sm().font_weight(FontWeight::SEMIBOLD).child(tf!("Выбрано: {count}", "Selected: {count}")))
-                .child(button("sel-forward", IconName::Forward, tr("Переслать", "Forward"), theme::FG)
-                    .on_click(cx.listener(|this, _, window, cx| this.forward_selection(window, cx))))
-                .child(button("sel-copy", IconName::Copy, tr("Копировать", "Copy"), theme::FG)
-                    .on_click(cx.listener(|this, _, _, cx| this.copy_selection(cx))))
-                .child(button("sel-delete", IconName::Trash, tr("Удалить", "Delete"), theme::RED)
-                    .on_click(cx.listener(|this, _, _, cx| this.ask_delete_selected(cx)))),
-        )
+        let button = |id: &'static str, name: IconName| mac::round_button(id, name, false).size(px(theme::CAPSULE));
+        div()
+            .flex_none()
+            .px_3()
+            .pt_1()
+            .pb_3()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(button("sel-delete", IconName::Trash).on_click(cx.listener(|this, _, _, cx| this.ask_delete_selected(cx))))
+            .child(div().flex_1().min_w_0().flex().justify_center().child(
+                mac::capsule()
+                    .h(px(theme::CAPSULE))
+                    .min_w(px(160.))
+                    .px_4()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .whitespace_nowrap()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tf!("Выбрано: {count}", "Selected: {count}")),
+            ))
+            .child(button("sel-copy", IconName::Copy).on_click(cx.listener(|this, _, _, cx| this.copy_selection(cx))))
+            .child(button("sel-forward", IconName::Forward).on_click(cx.listener(|this, _, window, cx| this.forward_selection(window, cx))))
     }
 }
 
-/// Строка ленты в режиме выделения: кружок слева и слой, который забирает все нажатия.
-pub(super) fn selectable(row: AnyElement, id: i32, on: bool, weak: &WeakEntity<Cielgram>) -> AnyElement {
+/// Строка ленты в режиме выделения: кружок справа и слой, который забирает все нажатия.
+/// `t` — насколько выделение уже выехало (0..1).
+pub(super) fn selectable(row: AnyElement, id: i32, on: bool, t: f32, weak: &WeakEntity<Cielgram>) -> AnyElement {
     let (press, drag) = (weak.clone(), weak.clone());
     div()
         .w_full()
         .relative()
         .when(on, |d| d.bg(hsla(0., 0., 1., 0.07)))
-        .child(div().w_full().pl(px(28.)).child(row))
+        .child(div().w_full().pr(px(27. * t)).child(row))
         .child(
-            div().absolute().left(px(10.)).bottom(px(6.)).size(px(20.)).flex().items_center().justify_center().rounded_full().border_1()
+            div().absolute().right(px(12.)).bottom(px(6.)).size(px(22.)).opacity(t).flex().items_center().justify_center().rounded_full().border_1()
                 .border_color(c(theme::SUB))
-                .when(on, |d| d.bg(c(theme::FG)).border_color(c(theme::FG)).child(mac::icon(IconName::Check, 13., theme::BACKDROP))),
+                .when(on, |d| d.bg(c(theme::ACCENT)).border_color(c(theme::ACCENT)).child(mac::icon(IconName::Check, 13., theme::OUT_FG))),
         )
         .child(
             div()

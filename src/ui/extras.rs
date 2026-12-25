@@ -203,10 +203,12 @@ impl Cielgram {
             .into_iter()
             .enumerate()
             .map(|(i, (action, name))| {
-                pill(("x-double", i), name, now.double_click == action).on_click(cx.listener(move |_, _, _, cx| {
-                    extras::change(|e| e.double_click = action);
-                    cx.notify();
-                }))
+                mac::check_row(("x-double", i), name, now.double_click == action)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        extras::change(|e| e.double_click = action);
+                        cx.notify();
+                    }))
+                    .into_any_element()
             })
             .collect();
 
@@ -225,9 +227,10 @@ impl Cielgram {
                 "Telegram does the translating: the typed text goes to Telegram when you press the button.",
             ))
             .into_any_element(),
+            mac::section_title(tr("Двойной щелчок по сообщению", "Double click on a message")).into_any_element(),
+            mac::card(actions).into_any_element(),
             mac::section_title(tr("Сообщения и профиль", "Messages and profile")).into_any_element(),
             mac::card(vec![
-                choice(tr("Двойной щелчок по сообщению", "Double click on a message"), actions),
                 self.extra_toggle("x-seconds", tr("Время с секундами", "Time with seconds"), "", now.seconds, |e, v| e.seconds = v, cx),
                 self.extra_toggle("x-id", tr("ID в профиле", "ID in the profile"), tr("Щелчок по нему копирует", "Click it to copy"), now.show_id, |e, v| e.show_id = v, cx),
                 self.extra_toggle(

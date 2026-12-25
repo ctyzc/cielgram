@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use gpui_kit::{assets::IconName, *};
+use gpui_kit::{assets::IconName, prelude::FluentBuilder as _, *};
 
 use super::{Cielgram, MediaState, mac};
 use crate::lang::tr;
@@ -52,7 +52,7 @@ pub(super) fn quote(q: Quoted, outgoing: bool, weak: &WeakEntity<Cielgram>) -> D
         .gap_2()
         .rounded(px(6.))
         .overflow_hidden()
-        .bg(c(ink).opacity(0.13))
+        .map(|d| if outgoing && theme::out_dark() { d.bg(c(theme::OUT_QUOTE)) } else { d.bg(c(ink).opacity(0.13)) })
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
             // 0: сообщение из другого чата, прокручивать не к чему.
@@ -104,16 +104,16 @@ pub(super) fn pinned(text: String, thumb: Option<PathBuf>) -> Div {
         .flex()
         .items_center()
         .gap_2()
-        .child(div().flex_none().w(px(2.)).h(px(34.)).rounded_full().bg(c(theme::FG)))
-        .children(thumb.map(|path| square(path, 34.)))
+        .child(div().flex_none().w(px(2.)).h(px(28.)).rounded_full().bg(c(theme::FG)))
+        .children(thumb.map(|path| square(path, 28.)))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c(theme::FG)).child(tr("Закреплённое сообщение", "Pinned message")))
+                .child(div().truncate().font_weight(FontWeight::SEMIBOLD).text_color(c(theme::FG)).child(tr("Закреплённое сообщение", "Pinned message")))
                 .child(div().truncate().child(text)),
         )
-        .child(mac::icon(IconName::Pin, 16., theme::DIALOG_TEXT).flex_none())
+        .child(mac::icon(IconName::Pin, 16., theme::FG).flex_none())
 }
 
 impl Cielgram {

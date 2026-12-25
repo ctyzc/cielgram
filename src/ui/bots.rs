@@ -484,13 +484,13 @@ impl Cielgram {
             cx.notify();
         };
         let sheet = match dialog {
-            Dialog::Alert(text) => mac::sheet(340.)
+            Dialog::Alert(text) => mac::sheet(theme::DIALOG_SMALL)
                 .child(div().id("bot-alert-text").max_h(px(320.)).overflow_y_scroll().child(text))
                 .child(mac::primary("bot-ok", "OK").on_click(cx.listener(move |this, _, _, cx| close(this, cx)))),
             Dialog::App(who, launch) => {
                 let (title, text) = Self::mini_question(&who);
-                mac::sheet(380.)
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                mac::sheet(theme::DIALOG)
+                    .child(div().text_center().font_weight(FontWeight::SEMIBOLD).child(title))
                     .child(div().text_sm().child(text))
                     .child(mac::primary("app-open", tr("Запустить", "Launch")).on_click(cx.listener(move |this, _, _, cx| {
                         this.bots.dialog = None;
@@ -500,8 +500,8 @@ impl Cielgram {
             }
             Dialog::Link(url) => {
                 let open = url.clone();
-                mac::sheet(380.)
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(tr("Открыть ссылку?", "Open this link?")))
+                mac::sheet(theme::DIALOG)
+                    .child(div().text_center().font_weight(FontWeight::SEMIBOLD).child(tr("Открыть ссылку?", "Open this link?")))
                     .child(div().id("bot-link-text").max_h(px(200.)).overflow_y_scroll().text_sm().text_color(c(theme::SUB)).child(url))
                     .child(mac::primary("bot-open", tr("Открыть", "Open")).on_click(cx.listener(move |this, _, window, cx| {
                         this.bots.dialog = None;

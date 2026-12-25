@@ -81,17 +81,37 @@ async fn sources(client: &Client, refs: &Refs, ids: &[i32]) -> anyhow::Result<Ve
     Ok(out)
 }
 
+/// Канал и пост, под которым лежит ветка `root` группы. `None` — это обычная переписка.
+async fn post_of(client: &Client, refs: &Refs, group: PeerRef, root: i32) -> Option<(Box<Found>, i32)> {
+    let id = vec![tl::types::InputMessageId { id: root }.into()];
+    let answer = client.invoke(&tl::functions::channels::GetMessages { channel: group.into(), id }).await.ok()?;
+    use tl::enums::messages::Messages as M;
+    let (messages, chats) = match answer {
+        M::Messages(x) => (x.messages, x.chats),
+        M::Slice(x) => (x.messages, x.chats),
+        M::ChannelMessages(x) => (x.messages, x.chats),
+        M::NotModified(_) => return None,
+    };
+    let tl::enums::Message::Message(m) = messages.into_iter().next()? else { return None };
+    let tl::enums::MessageFwdHeader::Header(f) = m.fwd_from?;
+    // Такую пометку несёт только копия поста, которую Telegram сам положил в группу.
+    let (Some(peer @ tl::enums::Peer::Channel(_)), Some(post)) = (f.saved_from_peer, f.saved_from_msg_id) else { return None };
+    Some((Box::new(find::room(refs, &peer, &chats)?), post))
+}
+
 async fn view(client: &Client, refs: &Refs, id: i32) -> anyhow::Result<Reply> {
     let origin = origins(client, refs, &[id])
         .await?
         .pop()
         .ok_or_else(|| anyhow::anyhow!(tr("Это сообщение больше не открыть", "This message can no longer be opened")))?;
-    // Тема нужна только форуму: без неё не открыть нужную ленту.
-    let topic = match origin.found.chat.forum {
-        true => load(client, origin.peer, &[origin.msg]).await.get(&origin.msg).map_or(0, |m| m.topic),
-        false => 0,
+    // Тема и ветка видны только по самому ответу.
+    let thread = load(client, origin.peer, &[origin.msg]).await.remove(&origin.msg);
+    let topic = thread.as_ref().filter(|_| origin.found.chat.forum).map_or(0, |m| m.topic);
+    let post = match thread.map_or(0, |m| m.thread) {
+        0 => None,
+        root => post_of(client, refs, origin.peer, root).await,
     };
-    Ok(Reply::Open { found: Box::new(origin.found), msg: origin.msg, topic })
+    Ok(Reply::Open { found: Box::new(origin.found), msg: origin.msg, topic, post })
 }
 
 pub(super) async fn run(client: Client, tx: Tx, refs: Refs, request: Request) {
@@ -162,8 +182,13 @@ pub(super) mod demo {
                 Event::Replies(Reply::Sources(found.collect()))
             }
             Cmd::Replies(Request::View { id }) => {
-                let found = Found { chat: group(), outside: false, readonly: false };
-                Event::Replies(Reply::Open { found: Box::new(found), msg: 100 + id, topic: 0 })
+                use super::super::comments::demo as posts;
+                let found = |chat| Box::new(Found { chat, outside: false, readonly: false });
+                // Вместе с `CIEL_DEMO_COMMENTS=1` первый ответ — давний комментарий под первым постом.
+                match posts::on() && *id == 1 {
+                    true => Event::Replies(Reply::Open { found: found(group()), msg: 1005, topic: 0, post: Some((found(posts::chat()), 1)) }),
+                    false => Event::Replies(Reply::Open { found: found(group()), msg: 100 + id, topic: 0, post: None }),
+                }
             }
             _ => return false,
         };

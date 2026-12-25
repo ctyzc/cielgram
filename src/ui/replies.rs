@@ -78,7 +78,12 @@ impl Cielgram {
                     self.scroller.update(cx, |s, cx| s.remeasure(cx));
                 }
             }
-            Reply::Open { found, msg, topic } => {
+            Reply::Open { found, msg, topic, post } => {
+                // Комментарий открывается под постом канала, остальное — в самой группе.
+                let (found, post) = match post {
+                    Some((channel, post)) => (channel, Some(post)),
+                    None => (found, None),
+                };
                 let id = found.chat.id;
                 self.add_found(*found);
                 // Ответ мог опоздать: пока его ждали, ушли в другой чат или открыли окно.
@@ -87,7 +92,10 @@ impl Cielgram {
                     return;
                 }
                 self.contacts_open = false;
-                if self.is_forum(id) {
+                if let Some(post) = post {
+                    self.open_chat(id, window, cx);
+                    self.open_comment(id, post, msg, window, cx);
+                } else if self.is_forum(id) {
                     self.open_chat(id, window, cx);
                     self.jump_to_topic(id, topic, msg, window, cx);
                 } else {

@@ -20,7 +20,7 @@ static ENGLISH: AtomicBool = AtomicBool::new(false);
 static FONT: AtomicU8 = AtomicU8::new(16);
 static ACCENT: AtomicU8 = AtomicU8::new(0);
 static STORIES: AtomicBool = AtomicBool::new(true);
-static ARCHIVE_COLLAPSED: AtomicBool = AtomicBool::new(false);
+static ARCHIVE_EXPANDED: AtomicBool = AtomicBool::new(false);
 /// Скорость голосовых в десятых долях.
 static VOICE_SPEED: AtomicU8 = AtomicU8::new(10);
 /// Микрофон и динамики для звонков; пусто — какие по умолчанию.
@@ -67,7 +67,7 @@ struct Stored {
     #[serde(default)]
     voice_speed: u8,
     #[serde(default)]
-    archive_collapsed: bool,
+    archive_expanded: bool,
 }
 
 fn normal_font() -> u8 {
@@ -99,14 +99,14 @@ pub fn load(dir: &Path) {
         set_call_mic(s.call_mic);
         set_call_speaker(s.call_speaker);
         set_voice_speed(s.voice_speed);
-        set_archive_collapsed(s.archive_collapsed);
+        set_archive_expanded(s.archive_expanded);
     }
     let _ = FILE.set(file);
 }
 
 pub fn save() {
     let Some(file) = FILE.get() else { return };
-    let s = Stored { notify: notify(), flash: flash(), close_to_tray: close_to_tray(), ghost: ghost(), keep_deleted: keep_deleted(), keep_edits: Some(keep_edits()), fade_deleted: fade_deleted(), proxy: proxy(), check_updates: check_updates(), streamer: streamer(), language: language().into(), english: english(), font_size: FONT.load(Ordering::Relaxed), accent: accent(), stories: stories(), call_mic: call_mic(), call_speaker: call_speaker(), voice_speed: voice_speed(), archive_collapsed: archive_collapsed() };
+    let s = Stored { notify: notify(), flash: flash(), close_to_tray: close_to_tray(), ghost: ghost(), keep_deleted: keep_deleted(), keep_edits: Some(keep_edits()), fade_deleted: fade_deleted(), proxy: proxy(), check_updates: check_updates(), streamer: streamer(), language: language().into(), english: english(), font_size: FONT.load(Ordering::Relaxed), accent: accent(), stories: stories(), call_mic: call_mic(), call_speaker: call_speaker(), voice_speed: voice_speed(), archive_expanded: archive_expanded() };
     if let Ok(bytes) = serde_json::to_vec_pretty(&s) {
         if let Some(parent) = file.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -201,11 +201,11 @@ pub fn set_accent(v: u8) {
 }
 
 /// Строка архива в списке свёрнута в узкую.
-pub fn archive_collapsed() -> bool {
-    ARCHIVE_COLLAPSED.load(Ordering::Relaxed)
+pub fn archive_expanded() -> bool {
+    ARCHIVE_EXPANDED.load(Ordering::Relaxed)
 }
-pub fn set_archive_collapsed(v: bool) {
-    ARCHIVE_COLLAPSED.store(v, Ordering::Relaxed);
+pub fn set_archive_expanded(v: bool) {
+    ARCHIVE_EXPANDED.store(v, Ordering::Relaxed);
 }
 
 pub fn voice_speed() -> u8 {

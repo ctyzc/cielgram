@@ -18,8 +18,8 @@ impl Cielgram {
         let line = |name: &str, value: String| {
             div().flex().justify_between().gap_3().text_sm().child(div().text_color(c(theme::SUB)).child(name.to_string())).child(div().min_w_0().truncate().child(value))
         };
-        let sheet = mac::sheet(380.)
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(tr("Подключить этот прокси?", "Use this proxy?")))
+        let sheet = mac::sheet(theme::DIALOG)
+            .child(div().text_center().font_weight(FontWeight::SEMIBOLD).child(tr("Подключить этот прокси?", "Use this proxy?")))
             .child(line(tr("Сервер", "Server"), server.host.clone()))
             .child(line(tr("Порт", "Port"), server.port.to_string()))
             .child(line(tr("Вид", "Type"), kind))

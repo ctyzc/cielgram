@@ -311,7 +311,7 @@ pub(super) fn new_chat(id: i64, name: String, channel: bool) -> Chat {
         unread: 0,
         top: 0,
         kind: if channel { ChatKind::Channel } else { ChatKind::Group },
-        read_outbox: 0,
+        last_out: false, read_outbox: 0,
         username: String::new(),
         pinned: false,
         muted: false,

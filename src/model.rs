@@ -23,6 +23,9 @@ pub struct Chat {
     /// Последнее своё сообщение, которое собеседник уже прочитал.
     #[serde(default)]
     pub read_outbox: i32,
+    /// Последнее сообщение своё: в списке у него галочки.
+    #[serde(default)]
+    pub last_out: bool,
     /// Имя пользователя без `@`, если есть: по нему открывается чат из упоминания.
     #[serde(default)]
     pub username: String,
@@ -101,6 +104,32 @@ pub struct Folder {
 }
 
 impl Folder {
+    /// Добавляет чат или убирает. Убранный, но подходящий под правило по типу, идёт в исключения.
+    pub fn set_member(&mut self, chat: i64, on: bool) {
+        self.include.retain(|id| *id != chat);
+        self.exclude.retain(|id| *id != chat);
+        if on {
+            self.include.push(chat);
+        } else {
+            self.pinned.retain(|id| *id != chat);
+            if self.contacts || self.non_contacts || self.groups || self.broadcasts || self.bots {
+                self.exclude.push(chat);
+            }
+        }
+    }
+
+    /// Закреплённый чат встаёт первым и принадлежит папке; открепили — остаётся в ней.
+    pub fn set_pin(&mut self, chat: i64, on: bool) {
+        self.pinned.retain(|id| *id != chat);
+        if on {
+            self.pinned.insert(0, chat);
+            self.exclude.retain(|id| *id != chat);
+            if !self.include.contains(&chat) {
+                self.include.push(chat);
+            }
+        }
+    }
+
     pub fn contains(&self, chat: &Chat) -> bool {
         // Как в Telegram: явно добавленный чат остаётся всегда, потом исключения, потом правила по типу.
         if self.include.contains(&chat.id) {
@@ -372,7 +401,7 @@ pub enum Cmd {
     /// Сообщения до `max_id` побывали на экране.
     ReadUpTo { chat: i64, max_id: i32 },
     /// Поиск сообщений по всем чатам; `more` — следующая порция.
-    SearchAll { query: String, more: bool },
+    SearchAll { query: String, more: bool, kind: crate::msg_search::Kind },
     Phone(String),
     Code(String),
     Password(String),
@@ -413,6 +442,14 @@ pub enum Cmd {
     MuteFor { chat: i64, seconds: i32 },
     /// Закрепить чат вверху списка или открепить.
     PinChat { chat: i64, on: bool },
+    /// Закрепить или открепить чат внутри папки.
+    PinInFolder { folder: i32, chat: i64, on: bool },
+    /// Добавить чат в папку или убрать из неё.
+    FolderChat { folder: i32, chat: i64, on: bool },
+    /// Когда собеседник прочитал своё сообщение в личном чате.
+    ReadDate { chat: i64, id: i32 },
+    /// Новый порядок закреплённых: в папке `folder`, без неё — в общем списке или в архиве.
+    ReorderPins { folder: Option<i32>, archived: bool, order: Vec<i64> },
     /// Открыть «Избранное».
     OpenSaved,
     /// Найти людей, группы и каналы по всему Telegram.
@@ -530,7 +567,7 @@ pub enum Event {
     ReadMarks(Vec<(i64, i32)>),
     UnreadAt { chat: i64, msgs: Vec<Msg>, mark: i32, end: bool },
     Newer { chat: i64, after: i32, msgs: Vec<Msg>, end: bool },
-    SearchedAll { query: String, result: Result<(Vec<crate::msg_search::Hit>, bool), String> },
+    SearchedAll { query: String, kind: crate::msg_search::Kind, result: Result<(Vec<crate::msg_search::Hit>, bool), String> },
     Phase(Phase),
     /// Выход выполнен, данные аккаунта можно стирать.
     SignedOut,
@@ -550,6 +587,7 @@ pub enum Event {
     Reactions { chat: i64, id: i32, list: Vec<Reaction>, min: bool },
     ReactionsFor { chat: i64, offer: crate::reactions::Offer },
     PinnedChat { chat: i64, on: bool },
+    ReadDate { chat: i64, id: i32, date: i64 },
     /// Открыть чат, которого в списке может не быть.
     Open { found: Box<crate::find::Found>, msg: Option<i32> },
     Found { query: String, list: Vec<crate::find::Found> },
@@ -618,7 +656,7 @@ pub enum Event {
     /// Переписка стёрта.
     Cleared { chat: i64 },
     /// Последнее сообщение чата, каким его видит сервер после удаления.
-    Preview { chat: i64, top: i32, text: String, date: i64 },
+    Preview { chat: i64, top: i32, text: String, date: i64, out: bool },
     /// Чат удалён или покинут.
     ChatGone { chat: i64 },
     Manage { chat: i64, reply: crate::manage::Reply },
@@ -748,6 +786,7 @@ pub fn bump_chat(chats: &mut Vec<Chat>, chat: i64, id: i32, text: &str, date: i6
     let mut c = chats.remove(at);
     c.top = id;
     c.last_text = text.to_string();
+    c.last_out = outgoing;
     c.last_date = c.last_date.max(date);
     c.unread = if outgoing || seen { 0 } else { c.unread + 1 };
     // Закреплённые остаются на своих местах, остальные поднимаются сразу под них.
@@ -799,6 +838,19 @@ pub fn pin_order(chats: &mut Vec<Chat>, order: &[i64], archived: bool) {
     }
 }
 
+/// Перетащили закреплённый `from` на закреплённый `onto`: он встаёт на его место.
+pub fn move_pin(order: &[i64], from: i64, onto: i64) -> Option<Vec<i64>> {
+    let at = order.iter().position(|id| *id == from)?;
+    let to = order.iter().position(|id| *id == onto)?;
+    if at == to {
+        return None;
+    }
+    let mut order = order.to_vec();
+    let moved = order.remove(at);
+    order.insert(to, moved);
+    Some(order)
+}
+
 /// В урезанном обновлении нет пометок «моя»: берём их из того, что уже знаем.
 pub fn keep_mine(old: &[Reaction], new: &mut [Reaction]) {
     for r in new {
@@ -825,10 +877,11 @@ pub fn lost_previews(chats: &[Chat], chat: Option<i64>, ids: &[i32]) -> Vec<i64>
 
 /// Новое последнее сообщение после удаления (`top` 0 — переписка пуста). Место в списке
 /// не меняется: его поправит следующее перечитывание.
-pub fn set_preview(chats: &mut [Chat], chat: i64, top: i32, text: &str, date: i64) {
+pub fn set_preview(chats: &mut [Chat], chat: i64, top: i32, text: &str, date: i64, out: bool) {
     let Some(c) = chats.iter_mut().find(|c| c.id == chat) else { return };
     c.top = top;
     c.last_text = text.to_string();
+    c.last_out = out;
     if top != 0 {
         c.last_date = date;
     }
@@ -965,7 +1018,7 @@ mod tests {
 
     #[test]
     fn the_chat_list_follows_edits_and_deletions_of_the_last_message() {
-        let chat = |id, top| super::Chat { id, name: String::new(), last_text: "было".into(), last_date: 50, unread: 0, kind: super::ChatKind::Contact, read_outbox: 0, username: String::new(), pinned: false, muted: false, archived: false, unread_mark: false, forum: false, top };
+        let chat = |id, top| super::Chat { id, name: String::new(), last_text: "было".into(), last_date: 50, unread: 0, kind: super::ChatKind::Contact, last_out: false, read_outbox: 0, username: String::new(), pinned: false, muted: false, archived: false, unread_mark: false, forum: false, top };
         let mut chats = vec![chat(1, 10), chat(-1_000_000_000_005, 10), chat(2, 11)];
         super::edit_preview(&mut chats, 1, 9, "не то");
         super::edit_preview(&mut chats, 2, 11, "стало");
@@ -973,9 +1026,9 @@ mod tests {
         assert_eq!(super::lost_previews(&chats, None, &[10]), [1]);
         assert_eq!(super::lost_previews(&chats, Some(-1_000_000_000_005), &[10]), [-1_000_000_000_005]);
         assert!(super::lost_previews(&chats, Some(2), &[10]).is_empty());
-        super::set_preview(&mut chats, 1, 9, "раньше", 40);
+        super::set_preview(&mut chats, 1, 9, "раньше", 40, false);
         assert_eq!((chats[0].top, chats[0].last_text.as_str(), chats[0].last_date), (9, "раньше", 40));
-        super::set_preview(&mut chats, 1, 0, "", 0);
+        super::set_preview(&mut chats, 1, 0, "", 0, false);
         assert_eq!((chats[0].last_text.as_str(), chats[0].last_date), ("", 40));
     }
 
@@ -1004,7 +1057,7 @@ mod tests {
 
     #[test]
     fn pinning_reorders_the_list() {
-        let chat = |id, pinned, last_date| Chat { id, name: String::new(), last_text: String::new(), last_date, unread: 0, kind: ChatKind::Group, read_outbox: 0, username: String::new(), pinned, muted: false, archived: false, unread_mark: false, forum: false, top: 0 };
+        let chat = |id, pinned, last_date| Chat { id, name: String::new(), last_text: String::new(), last_date, unread: 0, kind: ChatKind::Group, last_out: false, read_outbox: 0, username: String::new(), pinned, muted: false, archived: false, unread_mark: false, forum: false, top: 0 };
         let ids = |l: &[Chat]| l.iter().map(|c| c.id).collect::<Vec<_>>();
         let mut list = vec![chat(1, true, 10), chat(2, false, 90), chat(3, false, 50)];
         super::set_pinned(&mut list, 3, true);
@@ -1023,7 +1076,7 @@ mod tests {
 
     #[test]
     fn new_message_moves_chat_under_pinned() {
-        let chat = |id, pinned| Chat { id, name: String::new(), last_text: String::new(), last_date: 0, unread: 0, kind: ChatKind::Group, read_outbox: 0, username: String::new(), pinned, muted: false, archived: false, unread_mark: false, forum: false, top: 0 };
+        let chat = |id, pinned| Chat { id, name: String::new(), last_text: String::new(), last_date: 0, unread: 0, kind: ChatKind::Group, last_out: false, read_outbox: 0, username: String::new(), pinned, muted: false, archived: false, unread_mark: false, forum: false, top: 0 };
         let mut list = vec![chat(1, true), chat(2, false), chat(3, false)];
         assert!(bump_chat(&mut list, 3, 5, "привет", 10, false, false));
         assert_eq!(list.iter().map(|c| c.id).collect::<Vec<_>>(), [1, 3, 2]);
@@ -1035,8 +1088,8 @@ mod tests {
     fn message_already_in_dialog_list_is_not_counted_again() {
         // Список чатов с сервера: два непрочитанных, последнее сообщение №20.
         let mut list = vec![
-            Chat { id: 1, name: String::new(), last_text: "другой".into(), last_date: 50, unread: 0, kind: ChatKind::Group, read_outbox: 0, username: String::new(), pinned: false, muted: false, archived: false, unread_mark: false, forum: false, top: 7 },
-            Chat { id: 2, name: String::new(), last_text: "двадцатое".into(), last_date: 40, unread: 2, kind: ChatKind::Group, read_outbox: 0, username: String::new(), pinned: false, muted: false, archived: false, unread_mark: false, forum: false, top: 20 },
+            Chat { id: 1, name: String::new(), last_text: "другой".into(), last_date: 50, unread: 0, kind: ChatKind::Group, last_out: false, read_outbox: 0, username: String::new(), pinned: false, muted: false, archived: false, unread_mark: false, forum: false, top: 7 },
+            Chat { id: 2, name: String::new(), last_text: "двадцатое".into(), last_date: 40, unread: 2, kind: ChatKind::Group, last_out: false, read_outbox: 0, username: String::new(), pinned: false, muted: false, archived: false, unread_mark: false, forum: false, top: 20 },
         ];
         // Догоняющие обновления приносят те же два сообщения.
         for id in [19, 20] {
@@ -1096,7 +1149,7 @@ mod tests {
 
     #[test]
     fn folder_rules() {
-        let chat = |id, kind, unread| Chat { id, name: String::new(), last_text: String::new(), last_date: 0, unread, kind, read_outbox: 0, username: String::new(), pinned: false, muted: false, archived: false, unread_mark: false, forum: false, top: 0 };
+        let chat = |id, kind, unread| Chat { id, name: String::new(), last_text: String::new(), last_date: 0, unread, kind, last_out: false, read_outbox: 0, username: String::new(), pinned: false, muted: false, archived: false, unread_mark: false, forum: false, top: 0 };
         let f = Folder { include: vec![7], groups: true, exclude: vec![9], exclude_read: true, ..Default::default() };
         assert!(f.contains(&chat(7, ChatKind::Contact, 0)), "явно включён");
         assert!(f.contains(&chat(1, ChatKind::Group, 2)), "по типу");
@@ -1175,7 +1228,7 @@ mod archive_tests {
     use super::*;
 
     fn chat(id: i64, date: i64, pinned: bool, archived: bool) -> Chat {
-        Chat { id, name: String::new(), last_text: String::new(), last_date: date, unread: 0, kind: ChatKind::Group, read_outbox: 0, username: String::new(), pinned, muted: false, archived, unread_mark: false, forum: false, top: 0 }
+        Chat { id, name: String::new(), last_text: String::new(), last_date: date, unread: 0, kind: ChatKind::Group, last_out: false, read_outbox: 0, username: String::new(), pinned, muted: false, archived, unread_mark: false, forum: false, top: 0 }
     }
 
     fn ids(chats: &[Chat], archived: bool) -> Vec<i64> {
@@ -1211,5 +1264,27 @@ mod archive_tests {
         assert!(!Folder { exclude_archived: true, ..all.clone() }.contains(&archived));
         // Явно добавленный чат остаётся и из архива.
         assert!(Folder { include: vec![7], exclude_archived: true, ..all }.contains(&archived));
+    }
+}
+
+#[cfg(test)]
+mod folder_pin_tests {
+    use super::*;
+
+    #[test]
+    fn pin_in_folder_adds_the_chat_to_it() {
+        let mut f = Folder { pinned: vec![1], include: vec![1], exclude: vec![2], ..Default::default() };
+        f.set_pin(2, true);
+        assert_eq!((&f.pinned[..], &f.include[..], &f.exclude[..]), (&[2, 1][..], &[1, 2][..], &[][..]));
+        f.set_pin(1, false);
+        assert_eq!((&f.pinned[..], &f.include[..]), (&[2][..], &[1, 2][..]));
+    }
+
+    #[test]
+    fn dragged_pin_takes_the_place_it_was_dropped_on() {
+        assert_eq!(move_pin(&[1, 2, 3], 1, 3), Some(vec![2, 3, 1]));
+        assert_eq!(move_pin(&[1, 2, 3], 3, 1), Some(vec![3, 1, 2]));
+        assert_eq!(move_pin(&[1, 2, 3], 2, 2), None);
+        assert_eq!(move_pin(&[1, 2, 3], 9, 1), None);
     }
 }

@@ -442,19 +442,25 @@ impl Cielgram {
 
     pub(super) fn manage_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let now = self.manage.confirm.clone();
-        let (confirm, shown, open) = self.manage.leaving.sample("manage-confirm", now, theme::BOX, window, cx)?;
-        let card = mac::sheet(320.)
-            .child(div().w_full().text_center().child(confirm.text))
-            .child(mac::primary("manage-yes", confirm.button).on_click(cx.listener(|this, _, _, cx| {
+        let (confirm, shown, open) = self.manage.leaving.sample("manage-confirm", now, theme::CONFIRM_IN, window, cx)?;
+        let destructive = matches!(
+            confirm.request,
+            Request::DeleteLink(_) | Request::RevokeLink(_) | Request::Ban { .. } | Request::SetAdmin { rights: None, .. }
+        );
+        let card = mac::confirm(
+            &confirm.text,
+            mac::answer("manage-yes", confirm.button, destructive).on_click(cx.listener(|this, _, _, cx| {
                 if let Some(confirm) = this.manage.confirm.take() {
                     this.manage_send(confirm.request);
                 }
                 cx.notify();
-            })))
-            .child(mac::link("manage-no", tr("Отмена", "Cancel")).on_click(cx.listener(|this, _, _, cx| {
+            })),
+            mac::cancel("manage-no", tr("Отмена", "Cancel")).on_click(cx.listener(|this, _, _, cx| {
                 this.manage.confirm = None;
                 cx.notify();
-            })));
+            })),
+            shown,
+        );
         let view = deferred(mac::overlay_at(card, shown)).with_priority(8).into_any_element();
         Some(motion::layer(view, open))
     }
@@ -502,9 +508,9 @@ impl Cielgram {
             .flex_col()
             .child(mac::page_header(
                 title,
-                mac::round_button("manage-back", IconName::ChevronLeft, false).occlude().on_click(cx.listener(|this, _, window, cx| this.manage_back(window, cx))),
+                mac::back_button("manage-back").on_click(cx.listener(|this, _, window, cx| this.manage_back(window, cx))),
             ))
-            .child(motion::enter(mac::page("manage-page", content), ("manage-depth", depth), theme::FADE, |el, t| el.opacity(0.4 + 0.6 * t)))
+            .child(motion::slide_in(mac::page("manage-page", content), ("manage-depth", depth)))
     }
 
     fn manage_page(&mut self, page: &Page, info: &Info, content: &mut Vec<AnyElement>, cx: &mut Context<Self>) {
@@ -535,7 +541,7 @@ impl Cielgram {
                 mac::capsule()
                     .px_3()
                     .py_1()
-                    .child(Input::new(&self.manage.about).appearance(false).bordered(false))
+                    .child(mac::plain(&self.manage.about))
                     .into_any_element(),
             );
             content.push(
@@ -754,7 +760,7 @@ impl Cielgram {
                     .flex()
                     .items_center()
                     .child(div().flex_none().text_color(c(theme::SUB)).child("t.me/"))
-                    .child(div().flex_1().child(Input::new(&self.manage.username).appearance(false).bordered(false)))
+                    .child(div().flex_1().child(mac::plain(&self.manage.username)))
                     .into_any_element(),
             );
             content.push(mac::note(tr("Найти и вступить сможет любой. От 5 знаков: латиница, цифры и подчёркивание.", "Anyone can find and join. At least 5 characters: latin letters, digits and underscores.")).into_any_element());

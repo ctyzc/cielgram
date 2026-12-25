@@ -89,6 +89,20 @@ impl Groups {
         self.form.is_some() || self.confirm.is_some()
     }
 
+    /// Esc: вопрос снимается, пустая форма закрывается. Набранное клавиша не выбрасывает,
+    /// но и дальше, к чату под окном, нажатие не уходит.
+    pub fn escape(&mut self, cx: &App) -> bool {
+        if self.confirm.take().is_some() {
+            return true;
+        }
+        let Some(form) = &self.form else { return false };
+        let typed = [&self.name, &self.find].iter().any(|input| !input.read(cx).value().is_empty());
+        if !form.busy && form.photo.is_none() && form.picked.is_empty() && !typed {
+            self.form = None;
+        }
+        true
+    }
+
     /// Панель профиля закрыта: в следующий раз участники запрашиваются заново.
     pub fn panel_closed(&mut self) {
         self.asked.clear();
@@ -107,7 +121,7 @@ fn action(id: (&'static str, usize), label: &str) -> Stateful<Div> {
         .id(id)
         .flex_none()
         .px_2()
-        .rounded(px(8.))
+        .rounded(px(theme::R_ROW))
         .text_xs()
         .text_color(c(theme::SUB))
         .cursor_pointer()
@@ -301,9 +315,9 @@ impl Cielgram {
         };
         let (busy, error, picked) = (form.busy, form.error.clone(), form.picked.len());
         let photo = form.photo.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().chars().take(28).collect::<String>());
-        let mut card = mac::sheet(400.).child(mac::sheet_header(
+        let mut card = mac::sheet(theme::DIALOG).child(mac::sheet_header(
             title,
-            mac::icon_button("form-close", IconName::Close).on_click(cx.listener(|this, _, _, cx| {
+            mac::close_button("form-close").on_click(cx.listener(|this, _, _, cx| {
                 this.groups.form = None;
                 cx.notify();
             })),
@@ -332,14 +346,10 @@ impl Cielgram {
         let count = if picked == 0 { String::new() } else { tf!("Выбрано: {picked}", "Selected: {picked}") };
         card = card
             .child(mac::field(&self.groups.find))
-            .child(
-                div()
-                    .id("contact-list")
-                    .h(px(220.))
-                    .overflow_y_scroll()
-                    .children(empty.map(mac::note))
-                    .children((!rows.is_empty()).then(|| mac::card(rows))),
-            )
+            .child(match empty {
+                Some(text) => div().h(px(220.)).flex_none().child(mac::note(text)),
+                None => mac::scroll_card("contact-list", 220., rows),
+            })
             .children(error.map(|e| div().text_sm().text_color(c(theme::RED)).child(e)))
             .children((!count.is_empty()).then(|| mac::note(&count)))
             .child(mac::primary("form-submit", if busy { tr("Подождите…", "Please wait…") } else { button })
@@ -457,20 +467,23 @@ impl Cielgram {
 
     pub(super) fn group_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let now = self.groups.confirm.clone();
-        let (confirm, shown, open) = self.motion.group_confirm.sample("group-confirm", now, theme::BOX, window, cx)?;
+        let (confirm, shown, open) = self.motion.group_confirm.sample("group-confirm", now, theme::CONFIRM_IN, window, cx)?;
         let (text, button) = (confirm.text, confirm.button);
-        let card = mac::sheet(320.)
-            .child(div().w_full().text_center().child(text))
-            .child(mac::primary("confirm-yes", button).on_click(cx.listener(|this, _, _, cx| {
+        let destructive = !matches!(confirm.request, Request::Admin { on: true, .. });
+        let card = mac::confirm(
+            &text,
+            mac::answer("confirm-yes", button, destructive).on_click(cx.listener(|this, _, _, cx| {
                 if let Some(confirm) = this.groups.confirm.take() {
                     this.group_request(confirm.request);
                 }
                 cx.notify();
-            })))
-            .child(mac::link("confirm-no", tr("Отмена", "Cancel")).on_click(cx.listener(|this, _, _, cx| {
+            })),
+            mac::cancel("confirm-no", tr("Отмена", "Cancel")).on_click(cx.listener(|this, _, _, cx| {
                 this.groups.confirm = None;
                 cx.notify();
-            })));
+            })),
+            shown,
+        );
         let window = modal(card, shown);
         Some(motion::layer(window, open))
     }

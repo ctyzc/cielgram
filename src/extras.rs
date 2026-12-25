@@ -89,7 +89,7 @@ impl Density {
     pub fn row(self) -> (f32, f32, usize) {
         match self {
             Self::Compact => (3.5, 40.0, 1),
-            Self::Normal => (4.75, 52.0, 2),
+            Self::Normal => (crate::theme::CHAT_ROW / 16.0, crate::theme::CHAT_AVATAR, 2),
             Self::Roomy => (5.5, 58.0, 2),
         }
     }

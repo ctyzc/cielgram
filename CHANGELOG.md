@@ -4,7 +4,7 @@
 
 ### Новое
 - **Установщик и обновления.** Ставится без прав администратора; установленная копия сама предлагает новые версии. Портативный zip остаётся.
-- **Все чаты**, а не только первые сто; закрепление, выключение звука на час или день, отметки упоминаний, счётчики на папках, красный кружок в трее и число на кнопке в панели задач.
+- **Все чаты**, а не только первые сто; закрепление, выключение звука на час или день, отметки упоминаний, счётчики на папках и на значке в трее.
 - **Поиск** по сообщениям во всех чатах и по людям, группам и каналам всего Telegram.
 - Чат открывается на **первом непрочитанном**; черновики общие с другими устройствами.
 - **Комментарии** под постами каналов, просмотры и подписи постов, фото и имена авторов в группах, даты в истории.
@@ -28,9 +28,7 @@
 - **Архив чатов:** строка «Архив чатов» в списке, убрать туда и вернуть можно из меню.
 - **Удалённые и изменённые сообщения** (если включить их сохранение): список удалённых в чате и история изменений.
 - Новый вид голосовых сообщений и звонков.
-- Меню сообщения открывается сбоку от него, а не поверх.
-- В списке чатов у звонков, вступлений и вложений без текста есть строка о том, что это было.
-- В списке аккаунтов видны их настоящие аватарки.
+- **Окно чата** переделано по образцу Telegram для macOS: шапка с закрепом в один ряд, пузыри с хвостиком, ответ внутри поля ввода, панель эмодзи и стикеров справа, выделение сообщений и окно отправки файлов.
 - **Стикеры** крупнее и без пузыря, как в Telegram, время рядом в плашке.
 - **Новый значок** программы, установщика и ярлыков.
 - **Истории:** просмотр, ответы, реакции, публикация своих.
@@ -44,8 +42,6 @@
 
 ### Исправлено
 - Пересланные сообщения, стикеры и опросы больше не предлагают «Изменить».
-- Аватарки, не загрузившиеся с первого раза, запрашиваются снова и видны во всех уведомлениях.
-- Esc при просмотре видео больше не закрывает чат.
 
 ### Приватность
 - Кэш фото, видео, голосовых и переписок лежит на диске зашифрованным.
@@ -57,7 +53,7 @@
 
 ### In English
 - **Installer and in-app updates**; the portable zip stays.
-- All chats load (not only the first hundred); pinning, timed mute, mention marks, unread counters on folders, a red dot in the tray and the number on the taskbar button.
+- All chats load (not only the first hundred); pinning, timed mute, mention marks, unread counters on folders and the tray icon.
 - Search in messages of all chats and across Telegram; chats open at the first unread message; drafts sync with your other devices.
 - Comments under channel posts, post views and signatures, authors in groups, dates in history.
 - Every reaction the chat allows, custom emoji included.
@@ -72,8 +68,6 @@
 - Deleted messages and edit history can be viewed, if you turned on keeping them.
 - A new look for voice messages and calls, and a new program icon.
 - Forwarded messages, stickers and polls no longer offer Edit.
-- Profile photos that failed to load are retried and shown in every notification.
-- Esc in the video viewer no longer closes the chat.
 - Several accounts, switched from settings; the ones not open still report new messages and calls.
 - Videos play while they download.
 - Telegram-style popup notifications instead of Windows ones.
@@ -81,9 +75,6 @@
 - The Replies chat works, with View in chat.
 - Customisation: window tone, chat background, list density, message tail.
 - Pinned chats are marked as pinned; smoother animations.
-- The message menu opens beside the message; stickers are larger, without a bubble.
-- The chat list has a last-message line for calls, joins, other events and bare attachments.
-- The account list shows real profile photos.
 - Streamer mode only hides the windows from screen sharing and recordings.
 - One-to-one voice calls; stories; bots and mini apps; polls and quizzes.
 - Voice recording, photo viewer, animated stickers, custom emoji, GIFs, albums.

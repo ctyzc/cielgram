@@ -1,17 +1,15 @@
-//! Просмотр фото внутри окна: тёмный фон, масштаб колесом, перетаскивание, листание по фото чата.
+//! Просмотр фото внутри окна: фото летит из пузыря, масштаб колесом, перетаскивание, листание по фото чата.
 
 use crate::lang::tr;
-use gpui_kit::{prelude::FluentBuilder as _, *};
+use gpui_kit::{assets::IconName, prelude::FluentBuilder as _, *};
 
-use super::{Cielgram, motion};
-use crate::{model::{Cmd, MediaKind}, photo, theme};
+use super::{Cielgram, viewer::{self, BOTTOM, DIM, SIDE, TOP, passed}};
+use crate::{model::{Cmd, MediaKind}, photo, theme::{self, c}};
 use std::time::{Duration, Instant};
 
-/// Поля вокруг снимка: сверху кнопки, по бокам стрелки.
-const TOP: f32 = 56.;
-const SIDE: f32 = 64.;
-const BOTTOM: f32 = 16.;
 const MAX_ZOOM: f32 = 8.;
+/// Сколько ждать снимок, прежде чем показать, что он ещё грузится.
+const LOADING_AFTER: Duration = Duration::from_millis(300);
 
 pub(super) struct Viewer {
     pub chat: i64,
@@ -30,6 +28,10 @@ pub(super) struct Viewer {
     loaded: Vec<photo::Key>,
     pub copied: bool,
     pub saved: bool,
+    /// Повороты по четверти против часовой стрелки: только на экране, файл не меняется.
+    turn: u8,
+    /// Открыто меню «…».
+    more: bool,
     /// Когда открыли: отсюда проявляется фон. `None` — листание, всё уже на месте.
     opened: Option<Instant>,
     /// Когда снимок нарисовался впервые: отсюда он разворачивается.
@@ -39,7 +41,7 @@ pub(super) struct Viewer {
 
 impl Viewer {
     pub fn new(chat: i64, id: i32, origin: Option<Bounds<Pixels>>) -> Self {
-        Self { chat, id, origin, zoom: 1., pan: Point::default(), drag: None, shown: Bounds::default(), loaded: Vec::new(), copied: false, saved: false, opened: Some(Instant::now()), appeared: None, closing: None }
+        Self { chat, id, origin, zoom: 1., pan: Point::default(), drag: None, shown: Bounds::default(), loaded: Vec::new(), copied: false, saved: false, turn: 0, more: false, opened: Some(Instant::now()), appeared: None, closing: None }
     }
 
     fn set_zoom(&mut self, zoom: f32, anchor: Point<Pixels>) {
@@ -85,6 +87,8 @@ impl Cielgram {
             if v.closing.is_none() {
                 v.closing = Some(Instant::now());
                 v.drag = None;
+                // В пузырь фото возвращается таким, каким там лежит.
+                (v.turn, v.zoom, v.more) = (0, 1., false);
                 // Лента могла подвинуться, пока смотрели.
                 v.origin = self.media.borrow().places.borrow().get(&(v.chat, v.id)).copied();
             }
@@ -180,23 +184,41 @@ impl Cielgram {
         .detach();
     }
 
+    fn zoom_photo(&mut self, by: f32, cx: &mut Context<Self>) {
+        if let Some(v) = &mut self.photo_viewer {
+            let center = v.shown.center();
+            v.set_zoom(v.zoom * by, center);
+            cx.notify();
+        }
+    }
+
+    fn turn_photo(&mut self, cx: &mut Context<Self>) {
+        if let Some(v) = &mut self.photo_viewer {
+            (v.turn, v.zoom, v.pan) = ((v.turn + 1) % 4, 1., Point::default());
+            cx.notify();
+        }
+    }
+
+    /// Закрывает просмотр и открывает выбор, кому переслать то, что смотрели.
+    fn forward_viewed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(key) = self.photo_viewer.as_ref().map(|v| (v.chat, v.id)) else { return };
+        self.drop_photo(window, cx);
+        self.forwarding = Some(key);
+        cx.notify();
+    }
+
     /// Клавиши, пока открыт просмотр.
     pub(super) fn photo_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
         let command = key.modifiers.control;
-        let center = self.photo_viewer.as_ref().map(|v| v.shown.center()).unwrap_or_default();
         match key.key.as_str() {
             "escape" => self.close_photo(window, cx),
             "left" => self.step_photo(-1, window, cx),
             "right" => self.step_photo(1, window, cx),
             "c" | "с" if command => self.copy_photo(cx),
             "s" | "ы" if command => self.save_photo(cx),
-            "=" | "+" | "-" => {
-                if let Some(v) = &mut self.photo_viewer {
-                    let k = if key.key == "-" { 1. / 1.25 } else { 1.25 };
-                    v.set_zoom(v.zoom * k, center);
-                    cx.notify();
-                }
-            }
+            "=" | "+" => self.zoom_photo(1.25, cx),
+            "-" => self.zoom_photo(1. / 1.25, cx),
+            "r" | "к" => self.turn_photo(cx),
             _ => {}
         }
     }
@@ -209,7 +231,7 @@ impl Cielgram {
             self.drop_photo(window, cx);
             return None;
         };
-        if self.photo_viewer.as_ref().and_then(|v| v.closing).is_some_and(|c| passed(c, theme::SLIDE) >= 1.) {
+        if self.photo_viewer.as_ref().and_then(|v| v.closing).is_some_and(|c| passed(c, theme::PHOTO_CLOSE) >= 1.) {
             self.drop_photo(window, cx);
             return None;
         }
@@ -225,135 +247,128 @@ impl Cielgram {
         let full = path.as_ref().and_then(|p| photo::load_full(p, window, cx));
         let still = cx.reduce_motion();
         let v = self.photo_viewer.as_mut()?;
-        // Открытие 0 → 1, закрытие 1 → 0.
-        let shut = v.closing.map(|c| theme::ease_out_cubic(passed(c, theme::SLIDE)));
-        let dim = match (shut, v.opened) {
-            (Some(s), _) => 1. - s,
-            (None, Some(at)) if !still => passed(at, theme::FADE),
+        // Открытие 0 → 1, закрытие 1 → 0. Фон темнеет вместе с полётом снимка.
+        let shut = v.closing.map(|c| theme::ease_spring(passed(c, theme::PHOTO_CLOSE)));
+        // Пока снимок разбирается, не темним: иначе фон уедет вперёд. Долгую загрузку не прячем.
+        if v.appeared.is_none() && (full.is_some() || v.opened.is_some_and(|at| at.elapsed() >= LOADING_AFTER)) {
+            v.appeared = Some(Instant::now());
+        }
+        let progress = match v.opened {
+            Some(_) if !still => v.appeared.map_or(0., |at| passed(at, theme::PHOTO_OPEN)),
             _ => 1.,
         };
-        let mut moving = dim < 1. || v.closing.is_some();
+        let dim = shut.map_or(progress, |s| 1. - s);
+        let moving = progress < 1. || v.closing.is_some();
+        let waiting = progress == 0.;
 
         let mut picture = None;
         v.shown = Bounds::default();
         if let (Some(path), Some(full)) = (&path, &full) {
             let pixels = full.size(0);
-            let (w, h) = fitted((i32::from(pixels.width) as f32, i32::from(pixels.height) as f32), scale, area);
+            let pixels = (i32::from(pixels.width) as f32, i32::from(pixels.height) as f32);
+            let odd = v.turn % 2 == 1;
+            let (w, h) = fitted(if odd { (pixels.1, pixels.0) } else { pixels }, scale, area);
             let (zw, zh) = (w * v.zoom, h * v.zoom);
             v.pan = point(px(clamp_pan(v.pan.x / px(1.), zw, area.0)), px(clamp_pan(v.pan.y / px(1.), zh, area.1)));
             let origin = point(middle.x + v.pan.x - px(zw / 2.), middle.y + v.pan.y - px(zh / 2.));
             v.shown = Bounds::new(origin, size(px(zw), px(zh)));
-            let big = photo::Key::full(path.clone());
+            let big = photo::Key::full(path.clone()).turned(v.turn);
             if !v.loaded.contains(&big) {
-                v.loaded.push(big);
+                v.loaded.push(big.clone());
             }
             // Целиком показываем заранее уменьшенную копию: она чётче. При увеличении нужен оригинал.
-            let small = (v.zoom <= 1.).then(|| {
+            let small = (v.zoom <= 1. && v.turn == 0).then(|| {
                 let key = photo::Key::fitted(path.clone(), w * scale, h * scale);
                 if !v.loaded.contains(&key) {
                     v.loaded.push(key.clone());
                 }
                 photo::load_fitted(&key, window, cx)
             });
-            let image = small.flatten().unwrap_or_else(|| full.clone());
-            let grown = match (shut, v.opened) {
-                (Some(s), _) => 1. - s,
-                (None, Some(_)) if !still => {
-                    let t = passed(*v.appeared.get_or_insert_with(Instant::now), theme::SLIDE);
-                    moving |= t < 1.;
-                    motion::ease(t)
+            // Повёрнутое готовится из оригинала отдельно; пока его нет, виден прежний кадр.
+            let turned = (v.turn != 0).then(|| {
+                if !v.loaded.contains(&big) {
+                    v.loaded.push(big.clone());
                 }
-                _ => 1.,
-            };
-            // Без места в ленте снимок просто чуть подрастает на свету.
-            let from = v.origin.filter(|o| o.size.width > px(0.) && o.size.height > px(0.));
-            let start = from.unwrap_or_else(|| {
-                let c = v.shown.center();
-                Bounds::new(point(c.x - px(zw * 0.46), c.y - px(zh * 0.46)), size(px(zw * 0.92), px(zh * 0.92)))
+                photo::load_fitted(&big, window, cx)
             });
-            let frame = if grown == 1. { v.shown } else { lerp(start, v.shown, grown) };
-            let inside = cover(frame, zw / zh);
-            picture = Some(
-                div()
-                    .absolute()
-                    .left(frame.origin.x)
-                    .top(frame.origin.y)
-                    .w(frame.size.width)
-                    .h(frame.size.height)
-                    .overflow_hidden()
-                    .when(from.is_none(), |d| d.opacity(grown.clamp(0., 1.)))
-                    .child(
-                        img(ImageSource::from(image))
-                            .absolute()
-                            .left(inside.origin.x)
-                            .top(inside.origin.y)
-                            .w(inside.size.width)
-                            .h(inside.size.height),
-                    ),
-            );
+            let image = turned.flatten().or_else(|| small.flatten()).unwrap_or_else(|| full.clone());
+            let grown = shut.map_or_else(|| theme::ease_spring(progress), |s| 1. - s);
+            picture = Some(viewer::flying(img(ImageSource::from(image)), zw / zh, v.origin, v.shown, grown));
         }
 
-        let button = |id: &'static str, label: &str| {
-            div()
-                .id(id)
-                .px_3()
-                .py_1()
-                .rounded(px(10.))
-                .bg(hsla(0., 0., 0.0, 0.6))
-                .hover(|s| s.bg(hsla(0., 0., 0.2, 0.85)))
-                .cursor_pointer()
-                .child(label.to_string())
-        };
-        let arrow = |name: &'static str, glyph: &'static str, by: isize, cx: &mut Context<Self>| {
-            div()
-                .id(name)
+        let (copied, saved, zoomed, more, zoom) = (v.copied, v.saved, v.zoom > 1., v.more, v.zoom);
+        if moving {
+            window.request_animation_frame();
+        }
+        let arrow = |name: &'static str, glyph: IconName, by: isize, cx: &mut Context<Self>| {
+            viewer::action(name, glyph)
                 .absolute()
-                .top(middle.y - px(22.))
-                .size(px(44.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(hsla(0., 0., 0.0, 0.6))
-                .hover(|s| s.bg(hsla(0., 0., 0.2, 0.85)))
-                .cursor_pointer()
-                .text_xl()
-                .child(glyph)
+                .top(middle.y - px(20.))
+                .opacity(dim)
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                    window.prevent_default();
                     cx.stop_propagation();
                     this.step_photo(by, window, cx);
                 }))
         };
-        let (copied, saved, zoomed) = (v.copied, v.saved, v.zoom > 1.);
-        if moving {
-            window.request_animation_frame();
+        macro_rules! press {
+            ($id:literal, $icon:expr, $run:expr) => {
+                viewer::action($id, $icon)
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        let run: fn(&mut Self, &mut Window, &mut Context<Self>) = $run;
+                        run(this, window, cx);
+                    }))
+                    .into_any_element()
+            };
         }
-        let bar = div()
-            .opacity(dim)
-            .absolute()
-            .top_0()
-            .left_0()
-            .w_full()
-            .h(px(TOP))
-            .px_4()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(div().flex_1().flex().child(div().px_3().py_1().rounded(px(10.)).bg(hsla(0., 0., 0.0, 0.6)).child(tf!("{} из {}", "{} of {}", at + 1, list.len()))))
-            .child(button("photo-copy", if copied { tr("Скопировано", "Copied") } else { tr("Копировать", "Copy") })
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+        let actions = vec![
+            press!("photo-zoom-out", IconName::ZoomOut, |this, _, cx| this.zoom_photo(1. / 1.25, cx)),
+            press!("photo-zoom-in", IconName::ZoomIn, |this, _, cx| this.zoom_photo(1.25, cx)),
+            press!("photo-turn", IconName::RotateCcwSquare, |this, _, cx| this.turn_photo(cx)),
+            div().w(px(28.)).flex_none().into_any_element(),
+            press!("photo-save", if saved { IconName::Check } else { IconName::ArrowDownToLine }, |this, _, cx| this.save_photo(cx)),
+            press!("photo-forward", IconName::Forward, |this, window, cx| this.forward_viewed(window, cx)),
+            press!("photo-more", IconName::Ellipsis, |this, _, cx| {
+                if let Some(v) = &mut this.photo_viewer {
+                    v.more = !v.more;
+                    cx.notify();
+                }
+            }),
+        ];
+        let count = (list.len() > 1).then(|| tf!("{} из {}", "{} of {}", at + 1, list.len()));
+        let bar = viewer::bottom_bar(self.viewed_author(chat, id), count, actions).opacity(dim);
+        let menu = more.then(|| {
+            let item = div()
+                .id("photo-copy")
+                .px_3()
+                .py_1()
+                .rounded(px(theme::R_MENU / 2.))
+                .cursor_pointer()
+                .hover(|s| s.bg(c(theme::MENU_OVER)))
+                .child(if copied { tr("Скопировано", "Copied") } else { tr("Копировать фото", "Copy photo") })
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                    window.prevent_default();
                     cx.stop_propagation();
                     this.copy_photo(cx);
-                })))
-            .child(button("photo-save", if saved { tr("Сохранено в «Загрузки»", "Saved to Downloads") } else { tr("Сохранить", "Save") })
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.save_photo(cx);
-                })))
-            .child(button("photo-close", "✕").on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                cx.stop_propagation();
-                this.close_photo(window, cx);
-            })));
+                }));
+            div()
+                .absolute()
+                .right(px(24.))
+                .bottom(px(BOTTOM - 8.))
+                .p_1()
+                .rounded(px(theme::R_MENU))
+                .bg(c(theme::MENU_BG))
+                .border_1()
+                .border_color(c(theme::BORDER))
+                .text_size(theme::text(theme::T_MENU))
+                .occlude()
+                .child(item)
+        });
+        let percent = (zoom > 1.).then(|| {
+            div().absolute().top(px(6.)).left(px(12.)).text_size(theme::text(theme::T_TIME)).text_color(viewer::white(0.7)).child(format!("{:.0}%", zoom * 100.))
+        });
 
         Some(
             div()
@@ -363,13 +378,17 @@ impl Cielgram {
                 .inset_0()
                 .occlude()
                 .overflow_hidden()
-                .bg(hsla(0., 0., 0.0, 0.92 * dim))
-                .text_color(hsla(0., 0., 1.0, 0.95))
+                .bg(hsla(0., 0., 0.0, DIM * dim))
+                .text_color(viewer::white(0.95))
                 .when(zoomed, |d| d.cursor_pointer())
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     // Иначе щелчок заберёт фокус и клавиши уйдут мимо.
                     window.prevent_default();
                     let Some(v) = &mut this.photo_viewer else { return };
+                    if std::mem::take(&mut v.more) {
+                        cx.notify();
+                        return;
+                    }
                     let loading = v.shown == Bounds::default();
                     if loading || v.shown.contains(&ev.position) {
                         if ev.click_count == 2 {
@@ -409,34 +428,22 @@ impl Cielgram {
                 }))
                 .map(|d| match picture {
                     Some(picture) => d.child(picture),
+                    None if waiting => d,
                     None => d.child(div().size_full().flex().items_center().justify_center().child(tr("загрузка…", "loading…"))),
                 })
                 .child(bar)
-                .children((at > 0).then(|| arrow("photo-prev", "‹", -1, cx).left(px(10.)).opacity(dim)))
-                .children((at + 1 < list.len()).then(|| arrow("photo-next", "›", 1, cx).right(px(10.)).opacity(dim)))
+                .child(viewer::close_cross("photo-close").opacity(dim).on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    this.close_photo(window, cx);
+                })))
+                .children(percent)
+                .children(menu)
+                .children((at > 0).then(|| arrow("photo-prev", IconName::ChevronLeft, -1, cx).left(px(12.))))
+                .children((at + 1 < list.len()).then(|| arrow("photo-next", IconName::ChevronRight, 1, cx).right(px(12.))))
                 .into_any_element(),
         )
     }
-}
-
-fn lerp(a: Bounds<Pixels>, b: Bounds<Pixels>, t: f32) -> Bounds<Pixels> {
-    let mix = |a: Pixels, b: Pixels| a + (b - a) * t;
-    Bounds::new(
-        point(mix(a.origin.x, b.origin.x), mix(a.origin.y, b.origin.y)),
-        size(mix(a.size.width, b.size.width), mix(a.size.height, b.size.height)),
-    )
-}
-
-/// Где лежит картинка с пропорциями `ratio`, чтобы закрыть `frame` целиком: так она обрезана в ленте.
-fn cover(frame: Bounds<Pixels>, ratio: f32) -> Bounds<Pixels> {
-    let (w, h) = (frame.size.width, frame.size.height);
-    let (w, h) = if w / h > ratio { (w, w / ratio) } else { (h * ratio, h) };
-    Bounds::new(point((frame.size.width - w) / 2., (frame.size.height - h) / 2.), size(w, h))
-}
-
-/// Доля пути за время `time`, начиная с `from`.
-fn passed(from: Instant, time: Duration) -> f32 {
-    (from.elapsed().as_secs_f32() / time.as_secs_f32()).min(1.)
 }
 
 /// Отпускает крупные картинки: иначе каждая пролистанная так и осталась бы в памяти.

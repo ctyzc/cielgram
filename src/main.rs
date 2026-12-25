@@ -85,6 +85,19 @@ pub fn apply_font(cx: &mut App) {
     gpui_kit::component::Theme::global_mut(cx).font_size = px(settings::font_size());
 }
 
+/// Шрифт интерфейса — Inter (SIL OFL, лицензия рядом с файлами). Встроен в программу;
+/// не загрузился — остаётся системный.
+fn embed_font(cx: &mut App) {
+    macro_rules! faces {
+        ($($name:literal),*) => {
+            vec![$(std::borrow::Cow::Borrowed(include_bytes!(concat!("../assets/fonts/Inter-", $name, ".ttf")).as_slice())),*]
+        };
+    }
+    if cx.text_system().add_fonts(faces!("Regular", "Italic", "Medium", "SemiBold", "Bold", "BoldItalic")).is_ok() {
+        gpui_kit::component::Theme::update(cx, |theme| theme.font_family = "Inter".into());
+    }
+}
+
 fn main() {
     ui::launched();
     // Настройки нужны раньше сети: режим призрака должен действовать с первого запроса.
@@ -131,6 +144,7 @@ fn main() {
         // Окно всегда тёмное: без этого при светлой теме Windows набранный текст чёрный на чёрном.
         gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);
         apply_font(cx);
+        embed_font(cx);
         ui::bind_keys(cx);
         // Демо-окна открываются на втором мониторе и не забирают фокус, чтобы не мешать.
         // CIEL_ASIDE=1 — то же самое для проверки обычного запуска на выдуманной папке данных.

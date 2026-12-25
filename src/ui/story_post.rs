@@ -187,11 +187,11 @@ impl Cielgram {
             None => tr("Выбрать фото или видео", "Choose a photo or a video").into(),
         };
 
-        let mut card = mac::sheet(400.)
+        let mut card = mac::sheet(theme::DIALOG)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(mac::sheet_header(
                 tr("Новая история", "New story"),
-                mac::icon_button("story-post-close", IconName::Close).on_click(cx.listener(|this, _, window, cx| {
+                mac::close_button("story-post-close").on_click(cx.listener(|this, _, window, cx| {
                     this.close_story_post(window, cx);
                 })),
             ))

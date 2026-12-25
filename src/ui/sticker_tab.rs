@@ -12,8 +12,9 @@ use crate::{
     theme::{self, c},
 };
 
-const COLS: usize = 8;
-const CELL: f32 = 60.;
+const COLS: usize = 5;
+/// Ячейка; в узкой колонке ряд сжимается.
+const CELL: f32 = 62.;
 
 #[derive(Default)]
 pub(super) struct Stickers {
@@ -86,7 +87,7 @@ pub(super) fn view(
         .chain(sets.iter().enumerate().map(|(i, (set, title))| chip(i + 1, Some(*set), title.chars().take(24).collect())));
     let body = if count == 0 {
         let empty = if chosen.is_none() { tr("Недавних пока нет", "No recent ones yet") } else { tr("Загрузка…", "Loading…") };
-        div().h(px(200.)).flex().items_center().justify_center().text_sm().opacity(0.6).child(empty).into_any_element()
+        div().flex_1().flex().items_center().justify_center().text_sm().opacity(0.6).child(empty).into_any_element()
     } else {
         let (state, cmds) = (state.clone(), cmds.clone());
         // Рисуются только видимые ряды, поэтому и картинки качаются только для них.
@@ -102,7 +103,7 @@ pub(super) fn view(
                     let cells = shown.iter().enumerate().skip(row * COLS).take(COLS).map(|(i, sticker)| {
                         let id = sticker.id;
                         let picture = match st.thumbs.get(&id) {
-                            Some(path) => img(crate::photo::file(path.clone())).size(px(CELL - 6.)).object_fit(ObjectFit::Contain).into_any_element(),
+                            Some(path) => img(crate::photo::file(path.clone())).w(relative(0.9)).h(px(CELL - 6.)).object_fit(ObjectFit::Contain).into_any_element(),
                             None => {
                                 if st.asked_thumbs.insert(id) {
                                     missing.push(id);
@@ -113,7 +114,8 @@ pub(super) fn view(
                         let on_send = on_send.clone();
                         div()
                             .id(("sticker", i))
-                            .size(px(CELL))
+                            .w(relative(0.2))
+                            .h(px(CELL))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -131,10 +133,13 @@ pub(super) fn view(
             }
             out
         })
-        .h(px(200.))
+        .flex_1()
+        .min_h_0()
         .into_any_element()
     };
     div()
+        .flex_1()
+        .min_h_0()
         .flex()
         .flex_col()
         .gap_1()

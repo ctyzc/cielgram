@@ -26,8 +26,8 @@ use windows::{
 };
 use std::io::{Read as _, Seek as _, SeekFrom};
 
-use crate::model::fmt_duration;
 use crate::stream::Stream;
+use crate::stretch::{Dial, Stretch};
 
 /// Больше этого кадр не декодируем: окну хватает, а памяти и процессора уходит меньше.
 const MAX_FRAME: (u32, u32) = (1280, 720);
@@ -641,6 +641,11 @@ pub struct Viewer {
     /// Позиция, с которой декодеры были запущены.
     from: Duration,
     pos: Duration,
+    /// Громкость от 0 до 1.
+    volume: f32,
+    /// Скорость в десятых долях и место в записи, когда она не обычная.
+    speed: u8,
+    dial: Dial,
     /// Когда `pos` обновляли в последний раз; `None`, пока время стоит.
     since: Option<Instant>,
     paused: bool,
@@ -669,6 +674,9 @@ impl Viewer {
             sound: None,
             from: Duration::ZERO,
             pos: Duration::ZERO,
+            volume: 1.0,
+            speed: 10,
+            dial: Dial::new(10),
             since: None,
             paused: false,
             ended: false,
@@ -710,10 +718,6 @@ impl Viewer {
         self.stream.as_ref().filter(|s| !s.done()).map(|s| s.percent())
     }
 
-    fn buffering(&self) -> bool {
-        self.starved.is_some_and(|since| since.elapsed() > Duration::from_millis(400))
-    }
-
     /// Изменилось ли то, что рисуется о загрузке.
     pub fn loading_changed(&mut self) -> bool {
         let now = (self.loading().unwrap_or(100), self.buffering());
@@ -738,7 +742,10 @@ impl Viewer {
             self.sound = self.device.as_ref().map(|d| {
                 let p = rodio::Player::connect_new(d.mixer());
                 p.pause();
-                p.append(track);
+                p.set_volume(self.volume);
+                // Ускоряет и замедляет без изменения тона; он же знает место в самой записи.
+                self.dial = Dial::new(self.speed);
+                p.append(Stretch::new(track, self.dial.clone()));
                 p
             });
         }
@@ -780,11 +787,11 @@ impl Viewer {
                 self.pos = match &self.sound {
                     Some(p) if !p.empty() => {
                         let silent = self.silent.load(Ordering::Relaxed) as f64 / self.per_second;
-                        (self.from + p.get_pos().saturating_sub(Duration::from_secs_f64(silent))).max(self.pos)
+                        (self.from + self.dial.position().saturating_sub(Duration::from_secs_f64(silent))).max(self.pos)
                     }
                     // Без звука во время ожидания время стоит.
                     _ if starving => self.pos,
-                    _ => self.pos + t.elapsed(),
+                    _ => self.pos + t.elapsed().mul_f64(f64::from(self.speed) / 10.0),
                 };
             }
         }
@@ -815,6 +822,27 @@ impl Viewer {
         self.image.replace(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
     }
 
+    pub fn set_volume(&mut self, volume: f32) {
+        self.volume = volume.clamp(0.0, 1.0);
+        if let Some(p) = &self.sound {
+            p.set_volume(self.volume);
+        }
+    }
+
+    pub fn set_speed(&mut self, tenths: u8) {
+        self.speed = tenths.clamp(5, 25);
+        self.dial.set_speed(self.speed);
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused
+    }
+
+    /// Ждёт сеть дольше, чем это можно не заметить.
+    pub fn buffering(&self) -> bool {
+        self.starved.is_some_and(|since| since.elapsed() > Duration::from_millis(400))
+    }
+
     pub fn set_paused(&mut self, paused: bool) {
         if self.paused != paused {
             self.toggle();
@@ -823,6 +851,10 @@ impl Viewer {
 
     pub fn position(&self) -> Duration {
         self.pos
+    }
+
+    pub fn image_missing(&self) -> bool {
+        self.image.is_none()
     }
 
     /// Кадр на экране.
@@ -836,19 +868,6 @@ impl Viewer {
     }
 }
 
-/// Кнопка на тёмном фоне.
-fn button(id: &'static str, label: &str) -> Stateful<Div> {
-    div()
-        .id(id)
-        .px_3()
-        .py_1()
-        .rounded(px(10.))
-        .bg(hsla(0., 0., 1.0, 0.14))
-        .text_color(hsla(0., 0., 1.0, 0.95))
-        .cursor_pointer()
-        .child(label.to_string())
-}
-
 /// Значок «играть» или «пауза», нарисованный без эмодзи.
 fn play_icon(playing: bool) -> Div {
     if playing {
@@ -857,137 +876,6 @@ fn play_icon(playing: bool) -> Div {
     } else {
         div().text_color(hsla(0., 0., 1.0, 0.95)).child("▶")
     }
-}
-
-/// Что пользователь нажал в окне просмотра.
-#[derive(Clone, Copy, Debug)]
-pub enum Action {
-    Close,
-    Toggle,
-    /// Доля от всей длины, от 0 до 1.
-    Seek(f32),
-    Save,
-}
-
-/// Окно просмотра поверх всего приложения.
-pub fn overlay(v: &Viewer, focus: &FocusHandle, on: impl Fn(Action, &mut Window, &mut App) + 'static) -> AnyElement {
-    let on = Arc::new(on);
-    let act = |a: Action| {
-        let on = on.clone();
-        move |_: &MouseDownEvent, w: &mut Window, cx: &mut App| {
-            cx.stop_propagation();
-            on(a, w, cx);
-        }
-    };
-    let keys = on.clone();
-    let part = if v.total.is_zero() { 0.0 } else { (v.pos.as_secs_f32() / v.total.as_secs_f32()).clamp(0.0, 1.0) };
-    // Полоса из равных отрезков: клик по отрезку перематывает на него.
-    const STEPS: usize = 100;
-    let stream = v.stream.as_ref().filter(|s| !s.done());
-    let bar = div().flex_1().flex().items_center().h(px(20.)).children((0..STEPS).map(|i| {
-        let at = (i as f32 + 0.5) / STEPS as f32;
-        let done = at <= part;
-        // Скачанное впереди видно чуть ярче пустого.
-        let shade = if done { 0.9 } else if stream.is_some_and(|s| s.has(at)) { 0.5 } else { 0.25 };
-        div()
-            .id(("seek", i))
-            .flex_1()
-            .h_full()
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, act(Action::Seek(i as f32 / STEPS as f32)))
-            .child(div().w_full().h(px(4.)).bg(hsla(0., 0., 1.0, shade)))
-    }));
-    let screen = div()
-        .id("video-screen")
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .on_mouse_down(MouseButton::Left, act(Action::Toggle));
-    let failed = v.stream.as_ref().and_then(|s| s.error());
-    let percent = v.loading();
-    let note: Option<String> = if let Some(e) = &failed {
-        Some(tf!("Не удалось загрузить видео: {e}", "Could not load the video: {e}"))
-    } else if v.unsupported {
-        let p = percent.unwrap_or(100);
-        Some(tf!("Это видео откроется в другой программе после загрузки: {p}%", "This video will open in another program once loaded: {p}%"))
-    } else if v.image.is_none() || v.buffering() {
-        Some(percent.map_or_else(|| tr("загрузка…", "loading…").to_string(), |p| tf!("загрузка… {p}%", "loading… {p}%")))
-    } else {
-        None
-    };
-    let screen = screen.relative().text_color(hsla(0., 0., 1.0, 0.95));
-    let screen = match &v.image {
-        Some(frame) => screen.child(img(ImageSource::from(frame.clone())).size_full().object_fit(ObjectFit::Contain)),
-        None => screen,
-    };
-    let screen = screen.children(note.map(|n| div().absolute().inset_0().flex().items_center().justify_center().child(div().px_3().py_1().rounded_full().bg(hsla(0., 0., 0.0, 0.6)).child(n))));
-    let time = |d: Duration| fmt_duration(d.as_secs_f32().round() as i32);
-    div()
-        .id("video-viewer")
-        .track_focus(focus)
-        .on_key_down(move |ev, w, cx| match ev.keystroke.key.as_str() {
-            // Esc только закрывает ролик: дальше не идёт, иначе общий обработчик закрыл бы и переписку.
-            "escape" => {
-                cx.stop_propagation();
-                keys(Action::Close, w, cx);
-            }
-            "space" => keys(Action::Toggle, w, cx),
-            _ => {}
-        })
-        .absolute()
-        .inset_0()
-        .occlude()
-        .bg(hsla(0., 0., 0.0, 0.92))
-        .flex()
-        .flex_col()
-        .p_4()
-        .gap_3()
-        .child(
-            div()
-                .flex()
-                .justify_end()
-                .gap_2()
-                .children((failed.is_none() && !v.pending()).then(|| {
-                    let label = if v.saved {
-                        tr("Сохранено в «Загрузки»", "Saved to Downloads")
-                    } else if stream.is_some_and(|s| s.save.load(Ordering::Relaxed)) {
-                        tr("Сохранится после загрузки", "Will be saved once loaded")
-                    } else {
-                        tr("Сохранить", "Save")
-                    };
-                    button("video-save", label).on_mouse_down(MouseButton::Left, act(Action::Save))
-                }))
-                .child(button("video-close", tr("✕ Закрыть", "✕ Close")).on_mouse_down(MouseButton::Left, act(Action::Close))),
-        )
-        .child(screen)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(
-                    div()
-                        .id("video-play")
-                        .size(px(36.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_full()
-                        .bg(hsla(0., 0., 1.0, 0.14))
-                        .cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, act(Action::Toggle))
-                        .child(play_icon(!v.paused && !v.ended)),
-                )
-                .child(bar)
-                .child(div().text_sm().text_color(hsla(0., 0., 1.0, 0.8)).child(format!("{} / {}", time(v.pos), time(v.total)))),
-        )
-        .into_any_element()
 }
 
 /// Миниатюра видео в пузыре: картинка, значок воспроизведения и длительность.

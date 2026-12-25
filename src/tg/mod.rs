@@ -25,6 +25,7 @@ mod outbox;
 mod cleanup;
 mod kinds;
 mod live;
+mod pins;
 mod download;
 mod emoji;
 mod faces;
@@ -1097,9 +1098,9 @@ async fn run(
                     Cmd::Replies(request) => {
                         tokio::spawn(replies::run(client.clone(), tx.clone(), refs.clone(), request));
                     }
-                    Cmd::SearchAll { query, more } => {
+                    Cmd::SearchAll { query, more, kind } => {
                         let (client, tx, refs) = (client.clone(), tx.clone(), refs.clone());
-                        tokio::spawn(async move { search_all::run(&client, &tx, &refs, query, more).await });
+                        tokio::spawn(async move { search_all::run(&client, &tx, &refs, query, kind, more).await });
                     }
                     Cmd::Unread { chat, mark } => {
                         tokio::spawn(unread::run_around(client.clone(), tx.clone(), refs.clone(), chat, mark));
@@ -1157,7 +1158,7 @@ async fn run(
                         });
                     }
                     cmd @ (Cmd::SaveDraft { .. } | Cmd::ReadUpTo { .. } | Cmd::ReadTopic { .. } | Cmd::ReadMentions { .. } | Cmd::MarkRead { .. } | Cmd::MarkUnread { .. }
-                        | Cmd::Edit { .. } | Cmd::React { .. } | Cmd::DeleteMany { .. } | Cmd::Pin { .. } | Cmd::PinChat { .. } | Cmd::Mute { .. } | Cmd::MuteFor { .. } | Cmd::Archive { .. }) => {
+                        | Cmd::Edit { .. } | Cmd::React { .. } | Cmd::DeleteMany { .. } | Cmd::Pin { .. } | Cmd::PinChat { .. } | Cmd::PinInFolder { .. } | Cmd::FolderChat { .. } | Cmd::ReorderPins { .. } | Cmd::Mute { .. } | Cmd::MuteFor { .. } | Cmd::Archive { .. }) => {
                         let (client, tx, refs) = (client.clone(), tx.clone(), refs.clone());
                         farewell.spawn(async move { run_cmd(&client, &tx, &refs, cmd).await });
                     }
@@ -1686,6 +1687,8 @@ async fn send_dialogs(
             name,
             last_text: d.last_message.as_ref().map(|m| list_line(&m.raw, &m.sender().map(name_of).unwrap_or_default())).unwrap_or_default(),
             last_date: d.last_message.as_ref().map(|m| m.date().as_second()).unwrap_or(0),
+            // У служебного события галочек нет.
+            last_out: d.last_message.as_ref().is_some_and(|m| m.outgoing() && m.action().is_none()),
             unread,
             kind,
             read_outbox,
@@ -1903,14 +1906,16 @@ fn read_dialogs(answer: Answer, refs: &Refs, known: &mut HashSet<i64>, found: &m
                 None => Some(id),
             };
             let who = author.and_then(|a| NAMES.lock().ok()?.get(&a).cloned().or_else(|| people.get(&a).cloned())).unwrap_or_default();
-            Some((list_line(m, &who), i64::from(date)))
+            let mine = out && matches!(m, tl::enums::Message::Message(_));
+            Some((list_line(m, &who), i64::from(date), mine))
         });
-        let (last_text, last_date) = last.unwrap_or_default();
+        let (last_text, last_date, last_out) = last.unwrap_or_default();
         found.out.push(Chat {
             id,
             name: if Some(id) == own { live::saved_name().to_string() } else { name },
             last_text,
             last_date,
+            last_out,
             unread: d.unread_count,
             kind,
             read_outbox: d.read_outbox_max_id,
@@ -2065,21 +2070,16 @@ fn safe_name(s: &str) -> String {
 
 async fn load_folders(client: &Client) -> anyhow::Result<Vec<Folder>> {
     use grammers_client::tl;
-    use grammers_session::types::PeerId;
     let tl::enums::messages::DialogFilters::Filters(list) =
         client.invoke(&tl::functions::messages::GetDialogFilters {}).await?;
-    let ids = |peers: &[tl::enums::InputPeer]| -> Vec<i64> {
-        peers
-            .iter()
-            .filter_map(|p| match p {
-                tl::enums::InputPeer::User(u) => Some(PeerId::user_unchecked(u.user_id)),
-                tl::enums::InputPeer::Chat(c) => Some(PeerId::chat_unchecked(c.chat_id)),
-                tl::enums::InputPeer::Channel(c) => Some(PeerId::channel_unchecked(c.channel_id)),
-                _ => None,
-            })
-            .map(|p| p.bot_api_dialog_id_unchecked())
-            .collect()
-    };
+    // Свой номер нужен, только если в папке лежит «Избранное».
+    let own = list.filters.iter().any(|f| match f {
+        tl::enums::DialogFilter::Filter(x) => x.include_peers.iter().chain(&x.pinned_peers).chain(&x.exclude_peers).any(|p| matches!(p, tl::enums::InputPeer::PeerSelf)),
+        tl::enums::DialogFilter::Chatlist(x) => x.include_peers.iter().chain(&x.pinned_peers).any(|p| matches!(p, tl::enums::InputPeer::PeerSelf)),
+        tl::enums::DialogFilter::Default => false,
+    });
+    let me = if own { client.get_me().await?.id().bot_api_dialog_id_unchecked() } else { 0 };
+    let ids = |peers: &[tl::enums::InputPeer]| -> Vec<i64> { peers.iter().filter_map(|p| pins::filter_peer(p, me)).collect() };
     let mut out = Vec::new();
     for f in list.filters {
         match f {
@@ -2394,8 +2394,9 @@ async fn handle_cmd(
             let peer = *refs.get(&chat).ok_or_else(|| anyhow::anyhow!(tr("чат не найден", "chat not found")))?;
             let last = client.iter_messages(peer).limit(1).next().await?.map(|m| to_msg(&m));
             let (top, date) = last.as_ref().map_or((0, 0), |m| (m.id, m.date));
+            let out = last.as_ref().is_some_and(|m| m.outgoing && m.service.is_none());
             let text = last.map(|m| preview_text(&m)).unwrap_or_default();
-            let _ = tx.send(Event::Preview { chat, top, text, date }).await;
+            let _ = tx.send(Event::Preview { chat, top, text, date, out }).await;
         }
         Cmd::Info { chat } => {
             use grammers_client::tl;
@@ -2473,6 +2474,18 @@ async fn handle_cmd(
             }
         }
         Cmd::PinChat { chat, on } => live::pin_chat(client, tx, refs, chat, on).await?,
+        Cmd::PinInFolder { folder, chat, on } => pins::pin_in_folder(client, tx, refs, folder, chat, on).await?,
+        Cmd::FolderChat { folder, chat, on } => pins::member(client, tx, refs, folder, chat, on).await?,
+        Cmd::ReadDate { chat, id } => {
+            // Отказ (скрытое время, старое сообщение) — не ошибка: строки в меню просто не будет.
+            if let Some(peer) = refs.get(&chat) {
+                let request = tl::functions::messages::GetOutboxReadDate { peer: (*peer).into(), msg_id: id };
+                if let Ok(tl::enums::OutboxReadDate::Date(read)) = client.invoke(&request).await {
+                    let _ = tx.send(Event::ReadDate { chat, id, date: i64::from(read.date) }).await;
+                }
+            }
+        }
+        Cmd::ReorderPins { folder, archived, order } => pins::reorder(client, tx, refs, folder, archived, order).await?,
         Cmd::ReadMentions { chat } => {
             if crate::settings::ghost() {
                 return Ok(());
@@ -2814,6 +2827,7 @@ pub fn demo() -> Handle {
                     last_date: now - 600 * i as i64,
                     unread: if i == 1 { 3 } else { 0 },
                     kind: if i % 2 == 0 { ChatKind::Contact } else { ChatKind::Group },
+                    last_out: i == 0 || i == 2,
                     read_outbox: 20,
                     pinned: i == 0,
                     muted: i == 2,
@@ -2842,7 +2856,7 @@ pub fn demo() -> Handle {
             }
             // CIEL_DEMO_CHANNEL=1: канал, в котором я владелец (чат номер 90).
             if std::env::var_os("CIEL_DEMO_CHANNEL").is_some() {
-                let news = Chat { id: 90, name: "Новости ciel".into(), last_text: "Вышла новая версия".into(), last_date: now - 60, unread: 0, kind: ChatKind::Channel, read_outbox: 20, pinned: false, muted: false, archived: false, unread_mark: false, top: 0, forum: false, username: String::new() };
+                let news = Chat { id: 90, name: "Новости ciel".into(), last_text: "Вышла новая версия".into(), last_date: now - 60, unread: 0, kind: ChatKind::Channel, last_out: false, read_outbox: 20, pinned: false, muted: false, archived: false, unread_mark: false, top: 0, forum: false, username: String::new() };
                 chats.insert(1, news);
             }
             if comments::demo::on() {
@@ -3328,11 +3342,11 @@ pub fn demo() -> Handle {
                         let found = crate::find::Found { chat: live::saved_chat(100), outside: false, readonly: false };
                         let _ = ev_tx.send(Event::Open { found: Box::new(found), msg: None }).await;
                     }
-                    Cmd::SearchAll { query, more } => {
+                    Cmd::SearchAll { query, more, kind } => {
                         demo_hits = if more { demo_hits } else { 0 };
-                        let (hits, end) = search_all::demo(&query, demo_hits);
+                        let (hits, end) = search_all::demo(&query, kind, demo_hits);
                         demo_hits += hits.len();
-                        let _ = ev_tx.send(Event::SearchedAll { query, result: Ok((hits, end)) }).await;
+                        let _ = ev_tx.send(Event::SearchedAll { query, kind, result: Ok((hits, end)) }).await;
                     }
                     Cmd::Find { query } => {
                         let list = find::demo(&query);
@@ -3353,6 +3367,9 @@ pub fn demo() -> Handle {
                     }
                     Cmd::Join { chat } => {
                         let _ = ev_tx.send(Event::Joined { chat }).await;
+                    }
+                    Cmd::ReadDate { chat, id } => {
+                        let _ = ev_tx.send(Event::ReadDate { chat, id, date: crate::schedule::now() - 600 }).await;
                     }
                     Cmd::PinChat { chat, on } => {
                         let _ = ev_tx.send(Event::PinnedChat { chat, on }).await;
@@ -3442,7 +3459,7 @@ mod cache_tests {
     fn the_last_list_is_ready_before_telegram_answers() {
         let dir = std::env::temp_dir().join(format!("ciel-cache-test-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("avatars")).unwrap();
-        let chat = Chat { id: 5, name: "Анна".into(), last_text: String::new(), last_date: 1, unread: 0, kind: ChatKind::Contact, read_outbox: 0, username: String::new(), pinned: false, muted: false, archived: false, unread_mark: false, forum: false, top: 0 };
+        let chat = Chat { id: 5, name: "Анна".into(), last_text: String::new(), last_date: 1, unread: 0, kind: ChatKind::Contact, last_out: false, read_outbox: 0, username: String::new(), pinned: false, muted: false, archived: false, unread_mark: false, forum: false, top: 0 };
         save_json(&dir.join("chats.json"), &vec![chat]);
         save_json(&dir.join("folders.json"), &vec![Folder { id: 2, title: "Личные".into(), ..Default::default() }]);
         std::fs::write(dir.join("avatars/5.jpg"), b"x").unwrap();

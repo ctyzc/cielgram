@@ -14,6 +14,25 @@ pub fn query(typed: &str) -> Option<String> {
     (q.chars().count() >= MIN_QUERY).then_some(q)
 }
 
+/// Что искать: все сообщения или только вложения одного вида.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    #[default]
+    Messages,
+    Photos,
+    Videos,
+    Links,
+    Music,
+}
+
+/// Запрос для этой вкладки. Вложения Telegram отдаёт и без слов, сообщения — только по ним.
+pub fn asked(typed: &str, kind: Kind) -> Option<String> {
+    match kind {
+        Kind::Messages => query(typed),
+        _ => Some(typed.trim().to_lowercase()),
+    }
+}
+
 /// Найденное сообщение и чат, в котором оно лежит (его может не быть в списке).
 #[derive(Clone, Debug)]
 pub struct Hit {
@@ -27,6 +46,7 @@ pub struct Hit {
 #[derive(Debug, Default)]
 pub struct Hits {
     pub query: String,
+    pub kind: Kind,
     pub items: Vec<Hit>,
     pub loading: bool,
     pub end: bool,
@@ -34,8 +54,8 @@ pub struct Hits {
 }
 
 impl Hits {
-    pub fn new(query: String) -> Self {
-        Self { query, loading: true, ..Self::default() }
+    pub fn new(query: String, kind: Kind) -> Self {
+        Self { query, kind, loading: true, ..Self::default() }
     }
 
     /// Пора ли просить следующую порцию; если да, она считается запрошенной.
@@ -48,8 +68,8 @@ impl Hits {
     }
 
     /// Принимает порцию. Ответ на другой запрос не берётся.
-    pub fn take(&mut self, query: &str, result: Result<(Vec<Hit>, bool), String>) -> bool {
-        if self.query != query || !self.loading {
+    pub fn take(&mut self, query: &str, kind: Kind, result: Result<(Vec<Hit>, bool), String>) -> bool {
+        if self.query != query || self.kind != kind || !self.loading {
             return false;
         }
         self.loading = false;
@@ -82,7 +102,7 @@ mod tests {
     use super::*;
 
     fn hit(chat: i64, id: i32) -> Hit {
-        Hit { chat: Chat { id: chat, name: String::new(), last_text: String::new(), last_date: 0, unread: 0, kind: crate::model::ChatKind::Contact, read_outbox: 0, username: String::new(), pinned: false, muted: false, archived: false, unread_mark: false, forum: false, top: 0 }, msg: Msg { chat_id: chat, ..Msg::blank(id) }, readonly: false }
+        Hit { chat: Chat { id: chat, name: String::new(), last_text: String::new(), last_date: 0, unread: 0, kind: crate::model::ChatKind::Contact, last_out: false, read_outbox: 0, username: String::new(), pinned: false, muted: false, archived: false, unread_mark: false, forum: false, top: 0 }, msg: Msg { chat_id: chat, ..Msg::blank(id) }, readonly: false }
     }
 
     #[test]
@@ -93,22 +113,22 @@ mod tests {
 
     #[test]
     fn pages_add_up_until_the_end() {
-        let mut h = Hits::new("кот".into());
+        let mut h = Hits::new("кот".into(), Kind::Messages);
         assert!(!h.more(), "первая порция уже в пути");
-        assert!(!h.take("пёс", Ok((vec![hit(1, 1)], true))), "чужой ответ");
-        assert!(h.take("кот", Ok((vec![hit(1, 5), hit(2, 5)], false))));
+        assert!(!h.take("пёс", Kind::Messages, Ok((vec![hit(1, 1)], true))), "чужой ответ");
+        assert!(h.take("кот", Kind::Messages, Ok((vec![hit(1, 5), hit(2, 5)], false))));
         assert!(h.more());
-        assert!(h.take("кот", Ok((vec![hit(2, 5), hit(1, 2)], false))));
+        assert!(h.take("кот", Kind::Messages, Ok((vec![hit(2, 5), hit(1, 2)], false))));
         assert_eq!(h.items.len(), 3);
         assert!(h.more());
-        h.take("кот", Ok((vec![hit(1, 2)], false)));
+        h.take("кот", Kind::Messages, Ok((vec![hit(1, 2)], false)));
         assert!(h.end && !h.more());
     }
 
     #[test]
     fn deleted_messages_leave() {
-        let mut h = Hits::new("кот".into());
-        h.take("кот", Ok((vec![hit(1, 5), hit(-1_000_000_000_007, 5)], true)));
+        let mut h = Hits::new("кот".into(), Kind::Messages);
+        h.take("кот", Kind::Messages, Ok((vec![hit(1, 5), hit(-1_000_000_000_007, 5)], true)));
         h.remove(None, &[5]);
         assert_eq!(h.items.len(), 1);
         h.remove(Some(-1_000_000_000_007), &[5]);

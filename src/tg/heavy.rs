@@ -28,7 +28,7 @@ fn chat(id: i64, name: String, i: i64) -> Chat {
             2 => ChatKind::Bot,
             _ => ChatKind::Contact,
         },
-        read_outbox: 0,
+        last_out: false, read_outbox: 0,
         pinned: false,
         muted: i % 5 == 0,
         archived: false,

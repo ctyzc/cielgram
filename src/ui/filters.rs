@@ -6,7 +6,7 @@ use gpui_kit::{
     *,
 };
 
-use super::{Cielgram, mac, motion};
+use super::{Cielgram, Phase, mac, motion};
 use gpui_kit::assets::IconName;
 use crate::{
     filters::Filters,
@@ -65,7 +65,10 @@ pub(super) fn placeholder(chat: i64, id: i32, weak: &WeakEntity<Cielgram>) -> Di
 
 impl Cielgram {
     pub(super) fn open_filters(&mut self, cx: &mut Context<Self>) {
-        self.settings_open = false;
+        // До входа настройки сами окно поверх: там их убираем, чтобы не спорили слоями.
+        if !matches!(self.phase, Phase::Ready { .. }) {
+            self.settings_open = false;
+        }
         self.filters.open = true;
         self.filters.error = None;
         cx.notify();
@@ -127,16 +130,17 @@ impl Cielgram {
         if self.selected.is_some() {
             scopes = scopes.child(scope("filter-here", tr("Только в открытом", "Only in the open one"), true, cx));
         }
-        let card = mac::sheet(420.)
+        let card = mac::sheet(theme::DIALOG_WIDE)
             .child(mac::sheet_header(
                 tr("Фильтры сообщений", "Message filters"),
-                mac::icon_button("filters-close", IconName::Close).on_click(cx.listener(|this, _, _, cx| {
+                mac::close_button("filters-close").on_click(cx.listener(|this, _, _, cx| {
                     this.filters.open = false;
                     cx.notify();
                 })),
             ))
             .child(mac::field(&self.filters.input))
-            .child(scopes)
+            // Один вариант — не выбор.
+            .children(self.selected.is_some().then_some(scopes))
             .child(mac::note(tr("Чужие сообщения с этими словами прячутся только на этом компьютере. Шаблон — регулярное выражение между косыми чертами.", "Messages from others with these words are hidden on this computer only. A pattern is a regular expression between slashes.")))
             .children(self.filters.error.map(|e| div().text_sm().text_color(c(theme::RED)).child(e)))
             .child(

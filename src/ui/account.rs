@@ -228,13 +228,12 @@ impl Cielgram {
             .flex_col()
             .child(mac::page_header(
                 title,
-                mac::round_button("account-back", IconName::ChevronLeft, false).occlude().on_click(cx.listener(move |this, _, _, cx| {
+                mac::back_button("account-back").on_click(cx.listener(move |this, _, _, cx| {
                     this.account.page = back;
                     cx.notify();
                 })),
             ))
-            // Другая страница проявляется, как и разделы настроек.
-            .child(motion::enter(mac::page("account-page", content), ElementId::Name(format!("account-{page:?}").into()), theme::FADE, |el, t| el.opacity(t)))
+            .child(motion::slide_in(mac::page("account-page", content), ElementId::Name(format!("account-{page:?}").into())))
     }
 
     fn devices_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -414,7 +413,7 @@ impl Cielgram {
         let people = state.contacts.iter().flatten().map(|p| (Who::User(p.id), p.name.clone()));
         let taken = if allow { &rules.allow } else { &rules.deny };
         let found: Vec<(Who, String)> = people.chain(groups).filter(|(who, name)| !taken.contains(who) && name.to_lowercase().contains(&query)).take(200).collect();
-        out.push(mac::capsule().px_3().py_1().child(Input::new(&self.account.search).appearance(false).bordered(false)).into_any_element());
+        out.push(mac::capsule().px_3().py_1().child(mac::plain(&self.account.search)).into_any_element());
         if state.contacts.is_none() && out.len() == 1 {
             out.push(loading());
         }
@@ -523,21 +522,23 @@ impl Cielgram {
     /// Вопрос перед завершением сеанса и блокировкой.
     pub(super) fn account_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let now = self.account.confirm.clone();
-        let (confirm, shown, open) = self.account.leaving.sample("account-confirm", now, theme::BOX, window, cx)?;
+        let (confirm, shown, open) = self.account.leaving.sample("account-confirm", now, theme::CONFIRM_IN, window, cx)?;
         let (text, button) = (confirm.text, confirm.button);
-        let lines = text.lines().map(|l| div().child(l.to_string()));
-        let card = mac::sheet(380.)
-            .child(div().w_full().flex().flex_col().gap_1().text_center().children(lines))
-            .child(mac::primary("acc-confirm-yes", button).on_click(cx.listener(|this, _, _, cx| {
+        // Здесь спрашивают только о необратимом: завершить сеанс и заблокировать.
+        let card = mac::confirm(
+            &text,
+            mac::danger("acc-confirm-yes", button).on_click(cx.listener(|this, _, _, cx| {
                 if let Some(confirm) = this.account.confirm.take() {
                     this.account_request(confirm.request);
                 }
                 cx.notify();
-            })))
-            .child(mac::link("acc-confirm-no", tr("Отмена", "Cancel")).on_click(cx.listener(|this, _, _, cx| {
+            })),
+            mac::cancel("acc-confirm-no", tr("Отмена", "Cancel")).on_click(cx.listener(|this, _, _, cx| {
                 this.account.dismiss();
                 cx.notify();
-            })));
+            })),
+            shown,
+        );
         let dialog = deferred(mac::overlay_at(card, shown)).with_priority(8).into_any_element();
         Some(motion::layer(dialog, open))
     }

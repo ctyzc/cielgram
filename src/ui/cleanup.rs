@@ -77,7 +77,7 @@ impl Confirm {
     }
 }
 
-fn remove_label(ch: &Chat) -> &'static str {
+pub(super) fn remove_label(ch: &Chat) -> &'static str {
     match ch.kind {
         ChatKind::Group => tr("Покинуть группу", "Leave group"),
         ChatKind::Channel => tr("Покинуть канал", "Leave channel"),
@@ -86,32 +86,10 @@ fn remove_label(ch: &Chat) -> &'static str {
 }
 
 impl Cielgram {
-    /// Пункты меню чата.
-    pub(super) fn cleanup_menu_items(&self, chat: i64, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(ch) = self.chats.iter().find(|c| c.id == chat) else { return Vec::new() };
-        let item = |id: &'static str, label: &str, what: What, cx: &mut Context<Self>| {
-            div()
-                .id(id)
-                .px_4()
-                .py_2()
-                .cursor_pointer()
-                .text_color(c(theme::RED))
-                .hover(|s| s.bg(c(theme::DIALOG_OVER)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.confirm_cleanup = Some(Confirm { chat, what: what.clone(), revoke: false });
-                    this.chat_menu = None;
-                    cx.notify();
-                }))
-                .child(label.to_string())
-                .into_any_element()
-        };
-        let mut out = Vec::new();
-        // В каналах и темах чистить свою копию Telegram не даёт.
-        if ch.kind != ChatKind::Channel && !ch.forum {
-            out.push(item("chat-clear", tr("Очистить историю", "Clear history"), What::Clear, cx));
-        }
-        out.push(item("chat-remove", remove_label(ch), What::Remove, cx));
-        out
+    /// Вопрос перед очисткой истории или удалением чата (`remove`).
+    pub(super) fn ask_cleanup(&mut self, chat: i64, remove: bool) {
+        let what = if remove { What::Remove } else { What::Clear };
+        self.confirm_cleanup = Some(Confirm { chat, what, revoke: false });
     }
 
     pub(super) fn ask_delete_selected(&mut self, cx: &mut Context<Self>) {
@@ -210,7 +188,7 @@ impl Cielgram {
                 .cursor_pointer()
                 .text_sm()
                 .child(
-                    div().size(px(18.)).flex_none().flex().items_center().justify_center().rounded(px(5.)).border_1()
+                    div().size(px(18.)).flex_none().flex().items_center().justify_center().rounded(px(theme::R_MARK)).border_1()
                         .border_color(c(theme::SUB))
                         .when(revoke, |d| d.bg(c(theme::out_bg())).child(mac::icon(IconName::Check, 12., theme::out_fg()))),
                 )
@@ -229,30 +207,16 @@ impl Cielgram {
             What::Clear => tr("Очистить", "Clear"),
             What::Remove => remove_label(ch),
         };
-        let card = mac::sheet(360.)
+        let card = mac::sheet(theme::DIALOG_SMALL)
             .child(mac::sheet_header(
                 ask.title(ch),
-                mac::icon_button("cleanup-close", IconName::Close).on_click(cx.listener(move |this, _, _, cx| close(this, cx))),
+                mac::close_button("cleanup-close").on_click(cx.listener(move |this, _, _, cx| close(this, cx))),
             ))
             .child(div().text_sm().child(ask.question(ch, &name)))
             .children(check)
             .children(everyone)
             .child(
-                div()
-                    .id("cleanup-ok")
-                    .h(px(40.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(c(theme::RED))
-                    .text_color(c(0xffffff))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .cursor_pointer()
-                    .hover(|s| s.opacity(0.85))
-                    .child(button)
-                    .on_click(cx.listener(|this, _, _, cx| this.do_cleanup(cx))),
+                mac::danger("cleanup-ok", button).on_click(cx.listener(|this, _, _, cx| this.do_cleanup(cx))),
             );
         Some(motion::layer(deferred(mac::overlay_at(card, shown)).with_priority(21).into_any_element(), open))
     }

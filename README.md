@@ -41,7 +41,7 @@
 - **Also**: silent and scheduled sending; chat export to HTML and JSON; translation by Telegram; message filters.
 - **Voice calls**: one-to-one, with echo cancellation and device choice; through a proxy only after a warning, and then over Telegram relays.
 - **Privacy**: ghost mode (no read marks, no story views) and keeping messages that others deleted or edited (with a list of the deleted ones and the edit history), both off by default; streamer mode keeps the windows out of screen sharing and recordings. Photos, videos, voice messages and avatars are cached encrypted and read into memory; a readable file appears only when you save or open it yourself.
-- **Desktop manners**: tray icon with a red dot for unread, the unread number on the taskbar button, Telegram-style popup notifications, taskbar flash, optional close-to-tray, local cache so the chat list appears at once; a click on a notification opens its chat; keyboard shortcuts like Telegram Desktop (Ctrl+F, Ctrl+Tab, Ctrl+1…9, Ctrl+0, arrows to edit and reply).
+- **Desktop manners**: tray icon, Telegram-style popup notifications, taskbar flash, optional close-to-tray, local cache so the chat list appears at once; a click on a notification opens its chat; keyboard shortcuts like Telegram Desktop (Ctrl+F, Ctrl+Tab, Ctrl+1…9, Ctrl+0, arrows to edit and reply).
 - **No telemetry.** Your session and cache stay in `%APPDATA%\cielgram-rs`. Optional features contact other services only for what they need: update checks ask GitHub, currency hints ask frankfurter.dev for a rate.
 
 ## Install

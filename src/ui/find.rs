@@ -31,7 +31,7 @@ impl Cielgram {
     pub(super) fn found_rows(&self, query: &str, listed: &[&Chat]) -> Vec<Chat> {
         let query = query.trim().trim_start_matches('@');
         let Some((asked, list)) = &self.found else { return Vec::new() };
-        if self.folder != 0 || asked != query {
+        if self.folder == super::ARCHIVE || asked != query {
             return Vec::new();
         }
         list.iter()
@@ -117,9 +117,9 @@ impl Cielgram {
             Invite::Chat(_) => (tf!("Группа, участников: {n}", "Group, members: {n}"), tr("Вступить", "Join")),
             Invite::Stickers(_) => (tf!("Набор стикеров: {n}", "Sticker set: {n}"), tr("Добавить", "Add")),
         };
-        let card = mac::sheet(340.)
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(preview.title))
-            .child(div().text_sm().text_color(c(theme::SUB)).child(text))
+        let card = mac::sheet(theme::DIALOG_SMALL)
+            .child(div().text_center().font_weight(FontWeight::SEMIBOLD).child(preview.title))
+            .child(div().text_center().text_sm().text_color(c(theme::SUB)).child(text))
             .child(mac::primary("invite-yes", button).on_click(cx.listener(move |this, _, _, cx| {
                 this.invite = None;
                 this.asked = Some(this.selected);
@@ -141,10 +141,25 @@ impl Cielgram {
         }
         let muted = self.chats.iter().any(|c| c.id == chat && c.muted);
         let label = if muted { tr("Включить звук", "Unmute") } else { tr("Выключить звук", "Mute") };
-        div().flex_none().px_3().pt_1().pb_2().flex().justify_center().child(self.pill("readonly-mute", label, cx, move |this, _, cx| {
-            let _ = this.tg.cmds.send(Cmd::Mute { chat, on: !muted });
-            cx.notify();
-        }))
+        // Кнопка-«таблетка» по центру, как в канале на macOS.
+        div().flex_none().px_3().pt_1().pb_3().flex().justify_center().child(
+            mac::capsule()
+                .id("readonly-mute")
+                .min_w(px(130.))
+                .h(px(40.))
+                .px_4()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.85))
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let _ = this.tg.cmds.send(Cmd::Mute { chat, on: !muted });
+                    cx.notify();
+                })),
+        )
     }
 
     /// Вместо поля ввода там, где меня нет.

@@ -54,15 +54,26 @@ pub(super) fn enter<E: IntoElement + 'static>(
     el.with_animation(id, Animation::new(time), move |el, t| apply(el, ease(t)))
 }
 
+/// Подстраница въезжает справа на всю ширину панели, быстро и с мягким торможением.
+pub(super) fn slide_in<E: IntoElement + Styled + 'static>(el: E, id: impl Into<ElementId>) -> AnimationElement<E> {
+    el.with_animation(id, Animation::new(theme::PAGE_IN), |el, t| {
+        // Экспонента с постоянной 80 мс из 320.
+        let v = (1. - (-4. * t).exp()) / (1. - (-4f32).exp());
+        el.relative().left(relative(1. - v))
+    })
+}
+
 /// То, что закрывают, ещё дорисовывается, пока гаснет.
 pub(super) struct Leaving<T> {
     shown: Option<T>,
     focus: FocusTrail<FocusHandle>,
+    /// Ровный ход времени со своим временем закрытия: кривую рисующий накладывает сам.
+    close: Option<Duration>,
 }
 
 impl<T> Default for Leaving<T> {
     fn default() -> Self {
-        Self { shown: None, focus: FocusTrail::default() }
+        Self { shown: None, focus: FocusTrail::default(), close: None }
     }
 }
 
@@ -128,6 +139,12 @@ fn give_back(trail: &mut FocusTrail<FocusHandle>, open: bool, window: &mut Windo
 }
 
 impl<T: Clone> Leaving<T> {
+    /// Открывать за `time` из `sample`, закрывать за `close`, без смягчения: `t` идёт по часам.
+    pub(super) fn timed(&mut self, close: Duration) -> &mut Self {
+        self.close = Some(close);
+        self
+    }
+
     /// `now` — что открыто сейчас. Отдаёт: что рисовать, насколько оно проявлено и открыто ли ещё.
     /// Вызывать в каждом кадре, в том числе когда закрыто.
     pub(super) fn sample(
@@ -143,7 +160,11 @@ impl<T: Clone> Leaving<T> {
         if let Some(v) = now {
             self.shown = Some(v);
         }
-        let p = Presence::new(id, open).transition(policy(time, open)).sample(window, cx);
+        let how = match self.close {
+            Some(close) => Transition::new(if open { time } else { close }).ease(|t| t),
+            None => policy(time, open),
+        };
+        let p = Presence::new(id, open).transition(how).sample(window, cx);
         if !p.should_render() {
             self.shown = None;
             return None;
@@ -469,8 +490,7 @@ pub(super) fn smooth_wheel() -> impl IntoElement {
 /// Что сейчас движется в главном окне.
 #[derive(Default)]
 pub(super) struct State {
-    pub menu: Leaving<(i32, Point<Pixels>)>,
-    pub chat_menu: Leaving<(i64, Point<Pixels>)>,
+    pub menu: Leaving<(super::menu::Which, Point<Pixels>)>,
     pub forward: Leaving<(i64, i32)>,
     pub filters: Leaving<()>,
     pub invite: Leaving<crate::find::Preview>,
@@ -478,6 +498,7 @@ pub(super) struct State {
     pub story_post: Leaving<super::story_post::Form>,
     pub group_form: Leaving<super::groups::Form>,
     pub group_confirm: Leaving<super::groups::Confirm>,
+    pub sign_out: Leaving<String>,
     pub bot_dialog: Leaving<super::bots::Dialog>,
     pub proxy_offer: Leaving<crate::mtproxy::Server>,
     pub cleanup: Leaving<super::cleanup::Confirm>,
@@ -565,7 +586,7 @@ mod tests {
         for part in root.split(".children(").skip(1) {
             let name = part.split(')').next().unwrap();
             // Меню переписку не закрывают.
-            if ["menu", "chat_menu", "story_menu"].contains(&name) {
+            if name == "menu" {
                 continue;
             }
             let word = |line: &str| line.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == name);

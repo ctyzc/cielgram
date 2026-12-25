@@ -31,5 +31,6 @@ pub enum Request {
 pub enum Reply {
     Sources(Vec<(i32, Source)>),
     /// Где открыть группу: на каком сообщении и в какой теме (0 — без темы).
-    Open { found: Box<crate::find::Found>, msg: i32, topic: i32 },
+    /// `post` — канал и пост, если это комментарий: тогда открывается обсуждение поста.
+    Open { found: Box<crate::find::Found>, msg: i32, topic: i32, post: Option<(Box<crate::find::Found>, i32)> },
 }

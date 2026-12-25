@@ -1,12 +1,11 @@
 //! Перевод под сообщением и выбор языка в настройках.
 
 use crate::lang::tr;
-use gpui_kit::{prelude::FluentBuilder as _, *};
+use gpui_kit::*;
 
-use super::Cielgram;
+use super::{Cielgram, mac};
 use crate::{
     model::{Cmd, Msg},
-    theme::{self, c},
     translate::{LANGUAGES, State, Translations},
 };
 
@@ -46,30 +45,19 @@ impl Cielgram {
         }
     }
 
-    pub(super) fn language_setting(&self, cx: &mut Context<Self>) -> Div {
+    /// Карточка «Переводить на»: список с галочкой у выбранного.
+    pub(super) fn language_setting(&self, cx: &mut Context<Self>) -> AnyElement {
         let chosen = crate::settings::language();
-        let pills = LANGUAGES.iter().enumerate().map(|(i, (code, name))| {
+        let rows = LANGUAGES.iter().enumerate().map(|(i, (code, name))| {
             let code = *code;
-            div()
-                .id(("lang", i))
-                .px_2()
-                .py_1()
-                .rounded(px(theme::R_BUTTON))
-                .text_sm()
-                .cursor_pointer()
-                .text_color(c(theme::FG))
-                .when(chosen == code, |d| d.bg(c(theme::DIALOG_ACTIVE)))
-                .child(*name)
+            mac::check_row(("lang", i), name, chosen == code)
                 .on_click(cx.listener(move |_, _, _, cx| {
                     crate::settings::set_language(code);
                     crate::settings::save();
                     cx.notify();
                 }))
+                .into_any_element()
         });
-        div()
-            .px_3()
-            .py_2()
-            .child(div().text_color(c(theme::FG)).child(tr("Переводить на", "Translate into")))
-            .child(div().flex().flex_wrap().gap_1().children(pills.collect::<Vec<_>>()))
+        mac::card(rows.collect()).into_any_element()
     }
 }

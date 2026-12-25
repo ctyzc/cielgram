@@ -174,7 +174,7 @@ impl Cielgram {
         true
     }
 
-    fn format(&mut self, style: Style, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn format(&mut self, style: Style, window: &mut Window, cx: &mut Context<Self>) {
         self.compose.update(cx, |s, cx| {
             let Some((value, selection)) = markup::toggle(&s.value(), s.selected_range(), style) else { return };
             replace_all(s, value, selection, window, cx);
@@ -182,7 +182,7 @@ impl Cielgram {
         cx.notify();
     }
 
-    fn ask_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ask_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let range = self.compose.read(cx).selected_range();
         if range.is_empty() {
             return;
@@ -214,21 +214,6 @@ impl Cielgram {
 
     /// Поле сообщения с клавишами оформления, меню правой кнопки и управлением подсказками.
     pub(super) fn compose_field(&self, input: Input, cx: &mut Context<Self>) -> Div {
-        let state = self.compose.clone();
-        let input = input.context_menu(move |menu, _, cx| {
-            let capabilities = state.read(cx).context_menu_capabilities();
-            let menu = menu
-                .menu(tr("Жирный\tCtrl+B", "Bold\tCtrl+B"), Box::new(Bold))
-                .menu(tr("Курсив\tCtrl+I", "Italic\tCtrl+I"), Box::new(Italic))
-                .menu(tr("Подчёркнутый\tCtrl+U", "Underline\tCtrl+U"), Box::new(Underline))
-                .menu(tr("Зачёркнутый\tCtrl+Shift+X", "Strikethrough\tCtrl+Shift+X"), Box::new(Strike))
-                .menu(tr("Моноширинный\tCtrl+Shift+M", "Monospace\tCtrl+Shift+M"), Box::new(Mono))
-                .menu(tr("Спойлер\tCtrl+Shift+P", "Spoiler\tCtrl+Shift+P"), Box::new(Spoiler))
-                .menu(tr("Цитата\tCtrl+Shift+.", "Quote\tCtrl+Shift+."), Box::new(Quote))
-                .menu(tr("Ссылка…\tCtrl+K", "Link…\tCtrl+K"), Box::new(AddLink))
-                .separator();
-            input::default_context_menu(menu, capabilities)
-        });
         macro_rules! on {
             ($d:expr, $action:ty, $style:expr) => {
                 $d.on_action(cx.listener(|this, _: &$action, window, cx| this.format($style, window, cx)))
@@ -243,6 +228,16 @@ impl Cielgram {
         let d = on!(d, Spoiler, Style::Spoiler);
         let d = on!(d, Quote, Style::Quote);
         d.on_action(cx.listener(|this, _: &AddLink, window, cx| this.ask_link(window, cx)))
+            // Своё меню вместо системного: перехватываем правую кнопку раньше поля.
+            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                if ev.button == MouseButton::Right {
+                    this.compose.update(cx, |s, cx| s.focus(window, cx));
+                    this.input_menu = Some(ev.position);
+                    this.menu_input = Some(this.compose.clone());
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .capture_action(cx.listener(|this, _: &input::MoveUp, _, cx| {
                 if this.move_suggestion(-1, cx) {
                     cx.stop_propagation();
@@ -337,10 +332,10 @@ impl Cielgram {
     pub(super) fn link_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let now = self.composer.link.as_ref().map(|_| ());
         let (_, shown, open) = self.motion.link.sample("link-dialog", now, theme::BOX, window, cx)?;
-        let card = mac::sheet(360.)
+        let card = mac::sheet(theme::DIALOG)
             .child(mac::sheet_header(
                 tr("Ссылка", "Link"),
-                mac::icon_button("link-close", gpui_kit::assets::IconName::Close).on_click(cx.listener(|this, _, window, cx| this.close_link(window, cx))),
+                mac::close_button("link-close").on_click(cx.listener(|this, _, window, cx| this.close_link(window, cx))),
             ))
             .child(mac::field(&self.composer.url))
             .child(mac::primary("link-apply", tr("Добавить ссылку", "Add link")).on_click(cx.listener(|this, _, window, cx| this.apply_link(window, cx))));

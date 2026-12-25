@@ -16,6 +16,8 @@ pub struct Key {
     path: PathBuf,
     w: u32,
     h: u32,
+    /// Повороты по четверти против часовой стрелки.
+    turn: u8,
 }
 
 struct Fitted;
@@ -44,7 +46,7 @@ const MAX_H: f32 = 420.;
 pub fn source(path: PathBuf, w: f32, h: f32) -> ImageSource {
     ImageSource::Custom(Arc::new(move |window, cx| {
         let scale = window.scale_factor();
-        let key = Key { path: path.clone(), w: (w * scale).round() as u32, h: (h * scale).round() as u32 };
+        let key = Key { path: path.clone(), w: (w * scale).round() as u32, h: (h * scale).round() as u32, turn: 0 };
         window.use_asset::<Fitted>(&key, cx)?.map(Ok)
     }))
 }
@@ -57,11 +59,16 @@ pub fn file(path: impl Into<PathBuf>) -> ImageSource {
 
 impl Key {
     pub fn full(path: PathBuf) -> Self {
-        Self { path, w: 0, h: 0 }
+        Self { path, w: 0, h: 0, turn: 0 }
     }
 
     pub fn fitted(path: PathBuf, w: f32, h: f32) -> Self {
-        Self { path, w: (w.round() as u32).max(1), h: (h.round() as u32).max(1) }
+        Self { path, w: (w.round() as u32).max(1), h: (h.round() as u32).max(1), turn: 0 }
+    }
+
+    pub fn turned(mut self, turn: u8) -> Self {
+        self.turn = turn % 4;
+        self
     }
 }
 
@@ -85,7 +92,14 @@ pub fn release(key: &Key, window: &mut Window, cx: &mut App) {
 
 fn render(key: &Key) -> Option<Arc<RenderImage>> {
     let pic = decode(&key.path)?;
-    let mut out = if key.w == 0 { pic } else { fit(pic, key.w, key.h) }.into_rgba8();
+    let pic = if key.w == 0 { pic } else { fit(pic, key.w, key.h) };
+    let pic = match key.turn {
+        1 => pic.rotate270(),
+        2 => pic.rotate180(),
+        3 => pic.rotate90(),
+        _ => pic,
+    };
+    let mut out = pic.into_rgba8();
     // GPUI ждёт порядок BGRA.
     out.pixels_mut().for_each(|p| p.0.swap(0, 2));
     Some(Arc::new(RenderImage::new([image::Frame::new(out)])))

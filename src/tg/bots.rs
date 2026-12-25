@@ -249,7 +249,7 @@ fn blank_chat(id: i64, name: String, username: &str) -> Chat {
         last_date: 0,
         unread: 0,
         kind: ChatKind::Bot,
-        read_outbox: 0,
+        last_out: false, read_outbox: 0,
         username: username.to_string(),
         pinned: false,
         muted: false,

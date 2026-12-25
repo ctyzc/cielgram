@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use crate::lang::tr;
 use gpui_kit::{assets::IconName, prelude::FluentBuilder as _, *};
 
-use super::{Cielgram, mac};
+use super::{Cielgram, mac, motion};
 use crate::accounts::{self, Account, Accounts};
 use crate::calls::engine::Update as Call;
 use crate::model::{Cmd, Drafts};
@@ -36,7 +36,7 @@ pub(super) struct Bar {
     /// Непрочитанные неоткрытых аккаунтов.
     unread: HashMap<u32, u32>,
     /// Спрашиваем, точно ли выйти.
-    leaving: bool,
+    pub(super) leaving: bool,
     /// Нажали «Выйти», ждём ответ сервера.
     pending: bool,
     /// Нажали другой аккаунт (`Some(номер)`) или «Добавить» (`None`) во время звонка: спрашиваем.
@@ -396,13 +396,14 @@ fn account_row(id: (&'static str, usize)) -> Stateful<Div> {
     div()
         .id(id)
         .flex_none()
-        .mx_2()
-        .px_3()
-        .py_2()
+        .mx(px(12.))
+        .px(px(12.))
+        .h(px(theme::SETTING_ROW))
         .flex()
         .items_center()
-        .gap_3()
-        .rounded(px(theme::R_BOX))
+        .gap(px(12.))
+        .text_size(theme::text(theme::T_SETTING))
+        .rounded_full()
         .cursor_pointer()
         .hover(|s| s.bg(c(theme::DIALOG_OVER)))
 }
@@ -411,27 +412,12 @@ impl Cielgram {
     /// Верх боковой панели настроек: открытый аккаунт, остальные и добавление, как в Telegram для macOS.
     pub(super) fn account_profile(&self, cx: &mut Context<Self>) -> Div {
         let current = self.accounts.current;
-        let name = self
-            .accounts
-            .list
-            .iter()
-            .find(|a| a.id == current)
-            .map_or_else(|| tr("Новый аккаунт", "New account").to_string(), title);
-        let head = div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .pb_2()
-            .child(mac::avatar(i64::from(current), &name, self.account_photo(current), 72.))
-            .child(div().max_w_full().truncate().font_weight(FontWeight::SEMIBOLD).child(name));
         let others = self.accounts.list.iter().filter(|a| a.id != current).map(|account| {
             let id = account.id;
             let label = title(account);
             let unread = self.accounts.unread.get(&id).copied().unwrap_or(0);
             account_row(("account", id as usize))
-                .child(mac::avatar(i64::from(id), &label, self.account_photo(id), 26.))
+                .child(mac::avatar(i64::from(id), &label, self.account_photo(id), 24.))
                 .child(div().flex_1().min_w_0().truncate().child(label))
                 .when(unread > 0, |d| {
                     d.child(div().px_2().rounded_full().text_xs().bg(c(theme::out_bg())).text_color(c(theme::out_fg())).child(unread.to_string()))
@@ -442,12 +428,11 @@ impl Cielgram {
             .flex_none()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(head)
+            .pt_1()
             .children(others)
             .child(
                 account_row(("account-add", 0))
-                    .child(div().size(px(26.)).flex().items_center().justify_center().child(mac::icon(IconName::Plus, 18., theme::SUB)))
+                    .child(div().size(px(24.)).flex().items_center().justify_center().child(mac::icon(IconName::Plus, 18., theme::SUB)))
                     .child(tr("Добавить аккаунт", "Add account"))
                     .on_click(cx.listener(|this, _, _, cx| this.switch_to(None, cx))),
             )
@@ -473,7 +458,6 @@ impl Cielgram {
                             })),
                     )
             }))
-            .child(div().h(px(1.)).mx_3().my_1().bg(c(theme::BORDER)))
     }
 
     /// Фото аккаунта для списка. У открытого — то же, что в строке профиля, как только оно пришло.
@@ -505,46 +489,63 @@ impl Cielgram {
         }
     }
 
-    /// Низ боковой панели настроек: выход из открытого аккаунта с подтверждением.
+    /// Низ страницы «Мой профиль»: ещё один аккаунт и выход из открытого.
     pub(super) fn account_leave(&mut self, cx: &mut Context<Self>) -> Div {
         let current = self.accounts.current;
-        let out = div().flex_none().flex().flex_col().gap_1().child(div().h(px(1.)).mx_3().my_1().bg(c(theme::BORDER)));
-        let Some(name) = self.accounts.list.iter().find(|a| a.id == current).map(title) else { return out };
-        let out = out.children(self.accounts.note.clone().map(|note| div().px_5().text_sm().text_color(c(theme::RED)).child(note)));
-        if self.accounts.pending {
-            return out.child(div().px_5().text_sm().text_color(c(theme::SUB)).child(tr("Выходим…", "Signing out…")));
+        let out = div().flex_none().flex().flex_col().gap_2().pt_4();
+        if !self.accounts.list.iter().any(|a| a.id == current) {
+            return out;
         }
-        if !self.accounts.leaving {
-            return out.child(
-                account_row(("account-leave", 0))
-                    .text_color(c(theme::RED))
-                    .child(tr("Выйти из этого аккаунта…", "Sign out of this account…"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.accounts.leaving = true;
-                        this.accounts.note = None;
-                        cx.notify();
-                    })),
-            );
-        }
-        out.child(div().px_5().text_sm().text_color(c(theme::FG)).child(tf!(
+        let add = mac::row()
+            .id("account-add-card")
+            .cursor_pointer()
+            .child(mac::label(tr("Добавить аккаунт", "Add account"), ""))
+            .on_click(cx.listener(|this, _, _, cx| this.switch_to(None, cx)));
+        let leave = if self.accounts.pending {
+            mac::row().id("account-leaving").text_color(c(theme::SUB)).child(mac::label(tr("Выходим…", "Signing out…"), ""))
+        } else {
+            mac::row()
+                .id("account-leave")
+                .cursor_pointer()
+                .text_color(c(theme::RED))
+                .child(mac::label(tr("Выйти из этого аккаунта…", "Sign out of this account…"), ""))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.accounts.leaving = true;
+                    this.accounts.note = None;
+                    cx.notify();
+                }))
+        };
+        out.children(self.accounts.note.clone().map(|note| mac::note(&note).text_color(c(theme::RED))))
+            .child(mac::card(vec![add.into_any_element(), leave.into_any_element()]))
+    }
+
+    /// Вопрос перед выходом из аккаунта.
+    pub(super) fn leave_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let current = self.accounts.current;
+        let name = self.accounts.list.iter().find(|a| a.id == current).map(title);
+        let now = self.accounts.leaving.then_some(name).flatten();
+        let (name, shown, open) = self.motion.sign_out.sample("sign-out", now, theme::CONFIRM_IN, window, cx)?;
+        let text = tf!(
             "Выйти из «{name}»? Его сессия и сохранённые на этом компьютере удалённые сообщения будут стёрты. Остальные аккаунты не тронутся.",
             "Sign out of “{name}”? Its session and the deleted messages kept on this computer will be erased. Other accounts stay as they are."
-        )))
-        .child(
-            div()
-                .flex()
-                .gap_2()
-                .px_5()
-                .child(self.pill("account-leave-yes", tr("Выйти", "Sign out"), cx, |this, window, cx| this.sign_out(window, cx)))
-                .child(self.pill("account-leave-no", tr("Отмена", "Cancel"), cx, |this, _, cx| {
-                    this.accounts.leaving = false;
-                    cx.notify();
-                })),
-        )
+        );
+        let card = mac::confirm(
+            &text,
+            mac::danger("account-leave-yes", tr("Выйти", "Sign out")).on_click(cx.listener(|this, _, window, cx| this.sign_out(window, cx))),
+            mac::cancel("account-leave-no", tr("Отмена", "Cancel")).on_click(cx.listener(|this, _, _, cx| {
+                this.accounts.leaving = false;
+                cx.notify();
+            })),
+            shown,
+        );
+        Some(motion::layer(deferred(mac::overlay_at(card, shown)).with_priority(8).into_any_element(), open))
     }
 
     fn sign_out(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.accounts.leaving = false;
+        // Второй щелчок по гаснущему окну не выходит ещё раз.
+        if !std::mem::take(&mut self.accounts.leaving) {
+            return;
+        }
         if std::env::var_os("CIEL_DEMO").is_some() {
             cx.emit(Action::SignedOut);
             return;

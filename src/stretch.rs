@@ -14,7 +14,7 @@ use rodio::{Source, source::SeekError};
 /// Общее с плеером: скорость задаёт он, место в записи сообщает источник.
 #[derive(Clone, Default)]
 pub struct Dial {
-    /// Скорость в десятых долях: 10, 15, 20.
+    /// Скорость в десятых долях: от 5 до 25.
     speed: Arc<AtomicU8>,
     /// Место в исходной записи, микросекунды.
     at: Arc<AtomicU64>,
@@ -109,7 +109,7 @@ impl<S: Source> Stretch<S> {
     fn step(&mut self) {
         self.out.clear();
         self.next = 0;
-        let speed = f64::from(self.dial.speed.load(Ordering::Relaxed).max(10)) / 10.0;
+        let speed = f64::from(self.dial.speed.load(Ordering::Relaxed).clamp(5, 25)) / 10.0;
         let nominal = self.pos.round() as usize;
         let have = self.fill(self.tail.max(nominal + self.reach) + self.hop);
         let from = if speed == 1.0 {

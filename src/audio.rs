@@ -310,7 +310,7 @@ pub fn card(
         .py_1()
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, click)
-        .child(div().size(px(44.)).flex_none().flex().items_center().justify_center().rounded_full().bg(ink).child(icon))
+        .child(div().size(px(40.)).flex_none().flex().items_center().justify_center().rounded_full().bg(ink).child(icon))
         .child(
             div()
                 .flex()

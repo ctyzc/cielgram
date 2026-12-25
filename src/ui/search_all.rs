@@ -7,18 +7,19 @@ impl Cielgram {
     /// Запрос в Telegram уходит, когда набор остановился.
     pub(super) fn search_all_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.search.read(cx).value().to_string();
-        let query = msg_search::query(&typed);
-        if self.hits.as_ref().map(|h| &h.query) != query.as_ref() {
+        let Some(kind) = super::column::kind(self.search_tab) else { return };
+        let query = msg_search::asked(&typed, kind);
+        if self.hits.as_ref().map(|h| (&h.query, h.kind)) != query.as_ref().map(|q| (q, kind)) {
             self.hits = None;
         }
         let Some(query) = query else { return };
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
             this.update(cx, |this, cx| {
-                let now = msg_search::query(&this.search.read(cx).value());
-                if now.as_ref() == Some(&query) && this.hits.as_ref().is_none_or(|h| h.query != query) {
-                    this.hits = Some(Hits::new(query.clone()));
-                    let _ = this.tg.cmds.send(Cmd::SearchAll { query, more: false });
+                let now = msg_search::asked(&this.search.read(cx).value(), kind);
+                if super::column::kind(this.search_tab) == Some(kind) && now.as_ref() == Some(&query) && this.hits.as_ref().is_none_or(|h| h.query != query || h.kind != kind) {
+                    this.hits = Some(Hits::new(query.clone(), kind));
+                    let _ = this.tg.cmds.send(Cmd::SearchAll { query, more: false, kind });
                     cx.notify();
                 }
             })
@@ -30,8 +31,8 @@ impl Cielgram {
     fn search_all_more(&mut self, cx: &mut Context<Self>) {
         let Some(hits) = &mut self.hits else { return };
         if hits.more() {
-            let query = hits.query.clone();
-            let _ = self.tg.cmds.send(Cmd::SearchAll { query, more: true });
+            let (query, kind) = (hits.query.clone(), hits.kind);
+            let _ = self.tg.cmds.send(Cmd::SearchAll { query, more: true, kind });
             cx.notify();
         }
     }
@@ -58,10 +59,11 @@ impl Cielgram {
 
     /// Раздел «Сообщения» под списком найденных чатов.
     pub(super) fn hit_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let typed = msg_search::query(&self.search.read(cx).value());
-        let Some(hits) = self.hits.as_ref().filter(|h| typed.as_ref() == Some(&h.query)) else { return Vec::new() };
+        let Some(kind) = super::column::kind(self.search_tab) else { return Vec::new() };
+        let typed = msg_search::asked(&self.search.read(cx).value(), kind);
+        let Some(hits) = self.hits.as_ref().filter(|h| h.kind == kind && typed.as_ref() == Some(&h.query)) else { return Vec::new() };
         let note = |t: String| div().flex_none().px_4().py_2().text_sm().text_color(c(theme::SUB)).child(t).into_any_element();
-        let mut out = vec![div().flex_none().px_4().pt_2().pb_1().text_xs().text_color(c(theme::SUB)).child(tr("СООБЩЕНИЯ", "MESSAGES")).into_any_element()];
+        let mut out = vec![super::column::section(tr("Сообщения", "Messages")).into_any_element()];
         let hide = privacy::on();
         let now = crate::days::now();
         let offset = crate::model::local_offset_secs();
@@ -90,16 +92,16 @@ impl Cielgram {
                     .id(SharedString::from(format!("hit-{}-{}", m.chat_id, m.id)))
                     .flex_none()
                     .flex()
-                    .gap_3()
+                    .gap(px(10.))
                     .items_center()
-                    .mx_2()
-                    .px_2()
-                    .py_1()
-                    .rounded(px(theme::R_BOX))
+                    .h(rems(theme::CHAT_ROW / 16.0))
+                    .mx(px(3.5))
+                    .px(px(6.5))
+                    .rounded(px(theme::R_SELECTED))
                     .cursor_pointer()
                     .hover(|s| s.bg(c(theme::DIALOG_OVER)))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_hit(&open, window, cx)))
-                    .child(mac::avatar(chat.id, &chat.name, avatar, 40.))
+                    .child(mac::avatar(chat.id, &chat.name, avatar, theme::CHAT_AVATAR))
                     .child(
                         div()
                             .flex_1()
@@ -109,10 +111,10 @@ impl Cielgram {
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(chat.name.clone()))
-                                    .child(div().flex_none().text_xs().text_color(c(theme::SUB)).child(crate::days::in_list(m.date, now, offset, crate::settings::english()))),
+                                    .child(div().flex_1().min_w_0().truncate().text_size(theme::text(theme::T_NAME)).font_weight(FontWeight::SEMIBOLD).child(chat.name.clone()))
+                                    .child(div().flex_none().text_size(theme::text(theme::T_TIME)).text_color(c(theme::SUB)).child(crate::days::in_list(m.date, now, offset, crate::settings::english()))),
                             )
-                            .child(div().truncate().text_sm().text_color(c(theme::DIALOG_TEXT)).child(format!("{who}{text}"))),
+                            .child(div().truncate().text_size(theme::text(theme::T_BODY)).text_color(c(theme::DIALOG_TEXT)).child(format!("{who}{text}"))),
                     )
                     .into_any_element(),
             );

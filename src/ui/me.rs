@@ -2,7 +2,7 @@
 
 use gpui_kit::{
     assets::IconName,
-    component::input::{Input, InputState},
+    component::input::InputState,
     prelude::FluentBuilder as _,
     *,
 };
@@ -70,6 +70,11 @@ impl Me {
         (self.open, self.asked, self.refill, self.error) = (false, false, true, None);
     }
 
+    /// Свой номер, когда профиль уже получен: по нему узнаётся «Избранное».
+    pub(super) fn own_id(&self) -> Option<i64> {
+        self.profile.as_ref().map(|p| p.id)
+    }
+
     pub(super) fn covering(&self) -> bool {
         self.confirm.is_some()
     }
@@ -80,7 +85,7 @@ impl Me {
 }
 
 fn field(input: &Entity<InputState>) -> AnyElement {
-    div().px_3().py_2().child(Input::new(input).appearance(false).bordered(false)).into_any_element()
+    mac::row_input(input).into_any_element()
 }
 
 fn button(id: &'static str, text: &str, color: u32) -> AnyElement {
@@ -140,16 +145,17 @@ impl Cielgram {
         Some(
             div()
                 .id("my-profile")
-                .mx_2()
-                .px_3()
-                .py_2()
+                .mx(px(12.))
+                .px(px(12.))
+                .h(px(90.))
+                .flex_none()
                 .flex()
                 .items_center()
-                .gap_3()
-                .rounded(px(theme::R_BOX))
+                .gap(px(12.))
+                .rounded(px(18.))
                 .cursor_pointer()
                 .text_color(c(if on { theme::OUT_FG } else { theme::FG }))
-                .when(on, |d| d.bg(c(0xe6e6e6)))
+                .when(on, |d| d.bg(c(theme::ACCENT_CELL)))
                 .when(!on, |d| d.hover(|s| s.bg(c(theme::DIALOG_OVER))))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.me.open = true;
@@ -160,34 +166,68 @@ impl Cielgram {
                     this.me_request(Request::Load);
                     cx.notify();
                 }))
-                .child(mac::avatar(id, &name, picture, 40.))
-                .child(div().flex_1().min_w_0().child(div().truncate().child(name)).child(div().text_xs().truncate().opacity(0.6).child(handle)))
+                .child(mac::avatar(id, &name, picture, 60.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().truncate().text_size(theme::text(theme::T_SETTING)).font_weight(FontWeight::SEMIBOLD).child(name))
+                        .child(div().truncate().text_size(theme::text(12.)).opacity(0.6).child(handle)),
+                )
+                .child(mac::icon(IconName::ChevronRight, 15., if on { theme::OUT_FG } else { theme::SUB }))
                 .into_any_element(),
         )
     }
 
     pub(super) fn me_pane(&mut self, cx: &mut Context<Self>) -> Div {
-        let content = self.me_page(cx);
+        let mut content = self.me_page(cx);
+        // Выход и ещё один аккаунт видны и в режиме стримера, и пока профиль грузится.
+        content.push(self.account_leave(cx).into_any_element());
+        let done = self.me_done(cx);
         div()
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
             .flex_col()
-            .child(mac::page_header(
-                tr("Мой профиль", "My profile"),
-                mac::round_button("me-back", IconName::ChevronLeft, false).occlude().on_click(cx.listener(|this, _, _, cx| {
-                    this.me.open = false;
-                    cx.notify();
-                })),
-            ))
-            .child(motion::enter(mac::page("me-page", content), "me-page-enter", theme::FADE, |el, t| el.opacity(t)))
+            .child(
+                mac::page_header(
+                    tr("Мой профиль", "My profile"),
+                    mac::back_button("me-back").on_click(cx.listener(|this, _, _, cx| {
+                        this.me.open = false;
+                        cx.notify();
+                    })),
+                )
+                .child(div().flex_1())
+                .children(done),
+            )
+            .child(mac::page("me-page", content))
+    }
+
+    /// Имя, фамилия и «о себе» из полей ввода.
+    fn me_typed(&self, cx: &App) -> (String, String, String) {
+        let value = |input: &Entity<InputState>| input.read(cx).value().trim().to_string();
+        (value(&self.me.first), value(&self.me.last), value(&self.me.about))
+    }
+
+    /// «Готово» справа в шапке: есть что сохранить, и ввод годится.
+    fn me_done(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let p = self.me.profile.as_ref()?;
+        let (first, last, about) = self.me_typed(cx);
+        let changed = first != p.first.trim() || last != p.last.trim() || about != p.about.trim();
+        if privacy::on() || self.me.busy || !changed || me::check_details(&first, &about, p.about_limit()).is_some() {
+            return None;
+        }
+        Some(mac::primary("me-save", tr("Готово", "Done")).h(px(30.)).px_3().occlude().on_click(cx.listener(move |this, _, _, cx| {
+            this.me_request(Request::Save { first: first.clone(), last: last.clone(), about: about.clone() });
+            cx.notify();
+        })))
     }
 
     fn me_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out: Vec<AnyElement> = Vec::new();
         if let Some(error) = &self.me.error {
-            out.push(div().px_3().text_xs().text_color(c(theme::RED)).child(tf!("Не получилось: {error}", "Failed: {error}")).into_any_element());
+            out.push(mac::note(&tf!("Не получилось: {error}", "Failed: {error}")).text_color(c(theme::RED)).into_any_element());
         }
         if privacy::on() {
             out.push(mac::note(tr("Режим стримера включён: свой профиль скрыт.", "Streamer mode is on: your profile is hidden.")).into_any_element());
@@ -200,59 +240,39 @@ impl Cielgram {
             return out;
         };
         let busy = self.me.busy;
-        out.push(div().flex().justify_center().child(mac::avatar(p.id, &p.name(), p.photo.clone(), 112.)).into_any_element());
-        if busy {
-            out.push(mac::note(tr("Сохраняется…", "Saving…")).into_any_element());
+        let (first, _, about) = self.me_typed(cx);
+        // Фото слева, имя и фамилия справа, как при редактировании профиля в macOS.
+        let photo = div()
+            .id("me-photo")
+            .flex_none()
+            .pl(px(theme::ROW_INSET))
+            .py_2()
+            .child(mac::avatar(p.id, &p.name(), p.photo.clone(), 60.))
+            .when(!busy, |d| d.cursor_pointer().hover(|s| s.opacity(0.8)).on_click(cx.listener(|this, _, _, cx| this.pick_my_photo(cx))));
+        let names = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(field(&self.me.first))
+            .child(mac::separator())
+            .child(field(&self.me.last));
+        out.push(mac::card(vec![div().flex().items_center().gap_1().child(photo).child(names).into_any_element()]).into_any_element());
+        out.push(mac::note(if busy {
+            tr("Сохраняется…", "Saving…")
         } else {
-            let mut rows = vec![
-                mac::row()
-                    .id("me-photo")
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| this.pick_my_photo(cx)))
-                    .child(mac::label(tr("Выбрать новое фото…", "Set a new photo…"), ""))
-                    .into_any_element(),
-            ];
-            if p.has_photo {
-                rows.push(
-                    mac::row()
-                        .id("me-photo-remove")
-                        .cursor_pointer()
-                        .text_color(c(theme::RED))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let text = tr(
-                                "Удалить нынешнее фото профиля? Если есть прежнее, оно снова станет главным.",
-                                "Delete the current profile photo? The previous one, if any, becomes current again.",
-                            );
-                            this.me.confirm = Some(Confirm { text: text.into(), button: tr("Удалить фото", "Delete photo"), request: Request::RemovePhoto });
-                            cx.notify();
-                        }))
-                        .child(mac::label(tr("Удалить фото", "Delete photo"), ""))
-                        .into_any_element(),
-                );
-            }
-            out.push(mac::card(rows).into_any_element());
-        }
+            tr("Введите имя. Нажмите на фото, чтобы выбрать новое.", "Enter your name. Click the photo to set a new one.")
+        })
+        .into_any_element());
 
-        let value = |input: &Entity<InputState>, cx: &App| input.read(cx).value().trim().to_string();
-        let (first, last, about) = (value(&self.me.first, cx), value(&self.me.last, cx), value(&self.me.about, cx));
-        out.push(mac::section_title(tr("Имя и «о себе»", "Name and bio")).into_any_element());
-        out.push(mac::card(vec![field(&self.me.first), field(&self.me.last), field(&self.me.about)]).into_any_element());
+        out.push(mac::section_title(tr("О себе", "Bio")).into_any_element());
+        out.push(mac::card(vec![field(&self.me.about)]).into_any_element());
         out.push(mac::note(&tf!("«О себе»: {} из {}", "Bio: {} of {}", about.chars().count(), p.about_limit())).into_any_element());
-        if !busy && (first != p.first.trim() || last != p.last.trim() || about != p.about.trim()) {
-            match me::check_details(&first, &about, p.about_limit()) {
-                Some(problem) => out.push(mac::note(&problem).into_any_element()),
-                None => out.push(
-                    mac::primary("me-save", tr("Сохранить", "Save"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.me_request(Request::Save { first: first.clone(), last: last.clone(), about: about.clone() });
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                ),
-            }
+        if let Some(problem) = me::check_details(&first, &about, p.about_limit()) {
+            out.push(mac::note(&problem).text_color(c(theme::RED)).into_any_element());
         }
 
-        let name = value(&self.me.username, cx).trim_start_matches('@').to_string();
+        let name = self.me.username.read(cx).value().trim().trim_start_matches('@').to_string();
         out.push(mac::section_title(tr("Имя пользователя", "Username")).into_any_element());
         out.push(mac::card(vec![field(&self.me.username)]).into_any_element());
         if !busy && name != p.username {
@@ -281,6 +301,23 @@ impl Cielgram {
             }
         }
         out.push(mac::note(tr("По имени пользователя вас находят и открывают t.me/имя.", "People find you by username and open t.me/username.")).into_any_element());
+        if p.has_photo && !busy {
+            out.push(
+                div()
+                    .pt_4()
+                    .child(mac::card(vec![button("me-photo-remove", tr("Удалить фото", "Delete photo"), theme::RED)]))
+                    .id("me-photo-remove-card")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let text = tr(
+                            "Удалить нынешнее фото профиля? Если есть прежнее, оно снова станет главным.",
+                            "Delete the current profile photo? The previous one, if any, becomes current again.",
+                        );
+                        this.me.confirm = Some(Confirm { text: text.into(), button: tr("Удалить фото", "Delete photo"), request: Request::RemovePhoto });
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
         out
     }
 
@@ -300,20 +337,24 @@ impl Cielgram {
 
     pub(super) fn me_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let now = self.me.confirm.clone();
-        let (confirm, shown, open) = self.me.leaving.sample("me-confirm", now, theme::BOX, window, cx)?;
+        let (confirm, shown, open) = self.me.leaving.sample("me-confirm", now, theme::CONFIRM_IN, window, cx)?;
         let (text, button) = (confirm.text, confirm.button);
-        let card = mac::sheet(360.)
-            .child(div().w_full().text_center().child(text))
-            .child(mac::primary("me-confirm-yes", button).on_click(cx.listener(|this, _, _, cx| {
+        // Смена имени — обычное действие, удаление фото и имени — нет.
+        let destructive = matches!(&confirm.request, Request::RemovePhoto) || matches!(&confirm.request, Request::Username(name) if name.is_empty());
+        let card = mac::confirm(
+            &text,
+            mac::answer("me-confirm-yes", button, destructive).on_click(cx.listener(|this, _, _, cx| {
                 if let Some(confirm) = this.me.confirm.take() {
                     this.me_request(confirm.request);
                 }
                 cx.notify();
-            })))
-            .child(mac::link("me-confirm-no", tr("Отмена", "Cancel")).on_click(cx.listener(|this, _, _, cx| {
+            })),
+            mac::cancel("me-confirm-no", tr("Отмена", "Cancel")).on_click(cx.listener(|this, _, _, cx| {
                 this.me.dismiss();
                 cx.notify();
-            })));
+            })),
+            shown,
+        );
         let dialog = deferred(mac::overlay_at(card, shown)).with_priority(8).into_any_element();
         Some(motion::layer(dialog, open))
     }

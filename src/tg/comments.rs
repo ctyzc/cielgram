@@ -15,6 +15,9 @@ use crate::{
 /// Сколько комментариев берётся за раз.
 const PAGE: i32 = 40;
 
+/// Сколько страниц читается ради одного нужного комментария.
+const DEEPEST: usize = 25;
+
 /// Счётчик под постом канала.
 pub(super) fn counter(raw: &tl::enums::Message) -> Option<Replies> {
     let tl::enums::Message::Message(m) = raw else { return None };
@@ -65,7 +68,7 @@ fn explain(error: anyhow::Error) -> String {
 
 pub(super) async fn run(client: Client, tx: Tx, refs: Refs, request: Request) {
     let reply = match request {
-        Request::Open { channel, post } => match open(&client, &tx, &refs, channel, post).await {
+        Request::Open { channel, post, upto } => match open(&client, &tx, &refs, channel, post, upto).await {
             Ok(opened) => Reply::Opened(Box::new(opened)),
             Err(e) => Reply::Failed { channel, post, error: explain(e) },
         },
@@ -125,7 +128,7 @@ async fn replies(client: &Client, tx: &Tx, peer: PeerRef, chat: i64, root: i32, 
     load(client, tx, peer, chat, &ids).await
 }
 
-async fn open(client: &Client, tx: &Tx, refs: &Refs, channel: i64, post: i32) -> anyhow::Result<Opened> {
+async fn open(client: &Client, tx: &Tx, refs: &Refs, channel: i64, post: i32, upto: i32) -> anyhow::Result<Opened> {
     let request = tl::functions::messages::GetDiscussionMessage { peer: known(refs, channel)?.into(), msg_id: post };
     let tl::enums::messages::DiscussionMessage::Message(answer) = client.invoke(&request).await?;
     let closed = || anyhow::anyhow!(tr("Комментарии к этому посту закрыты", "Comments on this post are closed"));
@@ -150,7 +153,18 @@ async fn open(client: &Client, tx: &Tx, refs: &Refs, channel: i64, post: i32) ->
     roots.sort_unstable();
     let root = *roots.first().ok_or_else(closed)?;
     let mut msgs = load(client, tx, group, chat, &roots).await?;
-    msgs.extend(replies(client, tx, group, chat, root, 0).await?);
+    let mut tail = replies(client, tx, group, chat, root, 0).await?;
+    // Страницы идут подряд, без дыр: дочитываем назад, пока не покажется нужный комментарий.
+    for _ in 1..DEEPEST {
+        let Some(first) = tail.first().map(|m| m.id).filter(|first| upto > 0 && *first > upto) else { break };
+        let mut older = replies(client, tx, group, chat, root, first).await?;
+        if older.is_empty() {
+            break;
+        }
+        older.append(&mut tail);
+        tail = older;
+    }
+    msgs.extend(tail);
     Ok(Opened { channel, post, group: found.chat, roots, msgs, read_outbox: answer.read_outbox_max_id.unwrap_or(0), must_join: join_to_send, readonly })
 }
 
@@ -220,11 +234,20 @@ pub(super) mod demo {
                 Event::Pinned { chat: CHANNEL, msg: posts().into_iter().next() }
             }
             Cmd::LoadOlder { chat: CHANNEL, .. } => Event::History { chat: CHANNEL, msgs: Vec::new(), older: true },
-            Cmd::Comments(Request::Open { channel, post }) => {
+            Cmd::Comments(Request::Open { channel, post, upto }) => {
                 let root = post * 1000;
                 let text = posts().into_iter().find(|p| p.id == *post).map(|p| p.text).unwrap_or_default();
                 let mut msgs = vec![Msg { forwarded: Some("Новости с обсуждением".into()), ..msg(GROUP, root, "Новости с обсуждением", text) }];
-                msgs.extend(page(*post, 0));
+                let mut tail = page(*post, 0);
+                while let Some(first) = tail.first().map(|m| m.id).filter(|first| *upto > 0 && first > upto) {
+                    let mut older = page(*post, first);
+                    if older.is_empty() {
+                        break;
+                    }
+                    older.append(&mut tail);
+                    tail = older;
+                }
+                msgs.extend(tail);
                 let group = Chat { name: "Обсуждение новостей".into(), kind: ChatKind::Group, ..crate::tg::live::saved_chat(GROUP) };
                 Event::Comments(Reply::Opened(Box::new(Opened { channel: *channel, post: *post, group, roots: vec![root], msgs, read_outbox: 0, must_join: false, readonly: false })))
             }

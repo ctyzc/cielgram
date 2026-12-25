@@ -11,27 +11,20 @@ use crate::{
 
 impl Cielgram {
     pub(super) fn interface_language(&self, cx: &mut Context<Self>) -> AnyElement {
-        let languages: Vec<_> = [(false, "Русский"), (true, "English")]
+        let languages = [(false, "Русский"), (true, "English")]
             .into_iter()
             .enumerate()
             .map(|(i, (english, name))| {
-                pill(("ui-lang", i), name.to_string(), settings::english() == english).on_click(cx.listener(move |_, _, _, cx| {
-                    settings::set_english(english);
-                    settings::save();
-                    cx.notify();
-                }))
+                mac::check_row(("ui-lang", i), name, settings::english() == english)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        settings::set_english(english);
+                        settings::save();
+                        cx.notify();
+                    }))
+                    .into_any_element()
             })
             .collect();
-        div()
-            .px_3()
-            .py_2()
-            .child(div().child(tr("Язык интерфейса", "Interface language")))
-            .child(div().flex().gap_1().children(languages))
-            .child(div().text_xs().text_color(c(theme::SUB)).child(tr(
-                "Часть надписей сменится после перезапуска.",
-                "Some labels change after a restart.",
-            )))
-            .into_any_element()
+        mac::card(languages).into_any_element()
     }
 
     pub(super) fn look_cards(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {

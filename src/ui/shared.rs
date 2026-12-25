@@ -13,7 +13,9 @@ use crate::{
 };
 
 /// Плиток в ряду.
-const COLUMNS: usize = 3;
+const COLUMNS: usize = 7;
+/// Скругление внешних углов сетки.
+const CORNER: f32 = 14.;
 /// Размер, под который ужимается миниатюра.
 const TILE: f32 = 200.;
 
@@ -25,6 +27,53 @@ fn tab_name(tab: Tab) -> &'static str {
         Tab::Music => tr("Музыка", "Music"),
         Tab::Voice => tr("Голосовые", "Voice"),
     }
+}
+
+/// Месяц и год даты по местному времени.
+fn month_of(unix: i64) -> (u32, i32) {
+    let date = fmt_date(unix);
+    let mut parts = date.split('.').skip(1).map(|p| p.parse().unwrap_or(0));
+    let month = parts.next().unwrap_or(1);
+    (month as u32, parts.next().unwrap_or(1970))
+}
+
+/// Заголовок месяца; год пишется только у прошлых.
+fn month_title((month, year): (u32, i32), now: i32) -> String {
+    let names = [
+        tr("Январь", "January"), tr("Февраль", "February"), tr("Март", "March"), tr("Апрель", "April"),
+        tr("Май", "May"), tr("Июнь", "June"), tr("Июль", "July"), tr("Август", "August"),
+        tr("Сентябрь", "September"), tr("Октябрь", "October"), tr("Ноябрь", "November"), tr("Декабрь", "December"),
+    ];
+    let name = names[(month.clamp(1, 12) - 1) as usize];
+    if year == now { name.to_string() } else { format!("{name} {year}") }
+}
+
+/// Идущие подряд сообщения одного месяца: список уже упорядочен по времени.
+fn by_month(items: &[Msg]) -> impl Iterator<Item = ((u32, i32), &[Msg])> {
+    items.chunk_by(|a, b| month_of(a.date) == month_of(b.date)).map(|part| (month_of(part[0].date), part))
+}
+
+/// Скругления по углам: левый верхний, правый верхний, левый нижний, правый нижний.
+fn round([top_left, top_right, bottom_left, bottom_right]: [Pixels; 4]) -> CornersRefinement<AbsoluteLength> {
+    CornersRefinement {
+        top_left: Some(top_left.into()),
+        top_right: Some(top_right.into()),
+        bottom_left: Some(bottom_left.into()),
+        bottom_right: Some(bottom_right.into()),
+    }
+}
+
+/// Цвет значка файла по расширению.
+fn file_color(extension: &str) -> u32 {
+    match extension {
+        "rar" | "zip" | "7z" | "gz" | "tar" => 0xc99a2e,
+        _ => 0x3d7fd6,
+    }
+}
+
+/// Расширение из имени файла, не длиннее того, что влезает в значок.
+fn extension(name: &str) -> String {
+    name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).filter(|e| (1..=4).contains(&e.chars().count())).unwrap_or_default()
 }
 
 /// Адреса из сообщения; открываются только веб-страницы.
@@ -62,7 +111,7 @@ impl Cielgram {
     }
 
     /// Открывает переписку на этом сообщении.
-    fn show_in_chat(&mut self, id: i32, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_in_chat(&mut self, id: i32, window: &mut Window, cx: &mut Context<Self>) {
         let chat = self.shared.chat;
         let topic = self.shared.list().and_then(|l| l.items.iter().find(|m| m.id == id)).map(|m| m.topic);
         self.shared_menu = None;
@@ -115,8 +164,19 @@ impl Cielgram {
         out.push(div().flex_none().pt_2().child(bar).into_any_element());
 
         let items = self.shared_items();
+        let now = month_of(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)).1;
         match tab {
-            Tab::Media => out.push(self.shared_grid(&items, cx)),
+            // Снимки и файлы разложены по месяцам.
+            Tab::Media | Tab::Files => {
+                for (month, part) in by_month(&items) {
+                    out.push(mac::section_title(&month_title(month, now)).into_any_element());
+                    if tab == Tab::Media {
+                        out.push(self.shared_grid(part, cx));
+                    } else {
+                        out.push(self.file_card(part, cx));
+                    }
+                }
+            }
             _ => {
                 let rows: Vec<AnyElement> = items.iter().map(|m| self.shared_row(tab, m, cx)).collect();
                 if !rows.is_empty() {
@@ -155,8 +215,12 @@ impl Cielgram {
 
     fn shared_grid(&self, items: &[Msg], cx: &mut Context<Self>) -> AnyElement {
         let st = self.media.borrow();
-        let rows = items.chunks(COLUMNS).map(|row| {
-            let tiles = row.iter().map(|m| {
+        let last = items.len().div_ceil(COLUMNS).saturating_sub(1);
+        let rows = items.chunks(COLUMNS).enumerate().map(|(line, row)| {
+            let tiles = row.iter().enumerate().map(|(column, m)| {
+                // Картинку рамка не обрезает по скруглению: углы задаются самой плитке.
+                let corners = [line == 0 && column == 0, line == 0 && column == COLUMNS - 1, line == last && column == 0, line == last && column == COLUMNS - 1]
+                    .map(|on| px(if on { CORNER } else { 0. }));
                 let key = (m.chat_id, m.id);
                 let (chat, id) = key;
                 let video = m.media.as_ref().filter(|i| i.kind == MediaKind::Video);
@@ -166,9 +230,15 @@ impl Cielgram {
                 } else if st.busy.contains(&key) {
                     note = Some(tr("загрузка…", "loading…").into());
                 }
-                let picture = st.previews.get(&key).map(|p| img(crate::photo::source(p.clone(), TILE, TILE)).size_full().object_fit(ObjectFit::Cover));
+                let picture = st.previews.get(&key).map(|p| {
+                    let mut picture = img(crate::photo::source(p.clone(), TILE, TILE)).size_full().object_fit(ObjectFit::Cover);
+                    picture.style().corner_radii = round(corners);
+                    picture
+                });
                 let places = st.places.clone();
-                div()
+                let mut tile = div();
+                tile.style().corner_radii = round(corners);
+                tile
                     .id(("shared-tile", id as usize))
                     .relative()
                     .flex_1()
@@ -194,15 +264,27 @@ impl Cielgram {
                         places.borrow_mut().insert(key, bounds);
                     }, |_, _, _, _| {}).absolute().top_0().left_0().size_full())
                     .children(note.map(|n| {
-                        div().absolute().left(px(5.)).bottom(px(5.)).px_2().rounded_full().bg(hsla(0., 0., 0.0, 0.6)).text_xs().text_color(hsla(0., 0., 1.0, 0.95)).child(n)
+                        div().absolute().left(px(5.)).top(px(5.)).px_2().rounded_full().bg(hsla(0., 0., 0.0, 0.6)).text_xs().text_color(hsla(0., 0., 1.0, 0.95)).child(n)
                     }))
                     .into_any_element()
             });
             let mut tiles: Vec<AnyElement> = tiles.collect();
             tiles.resize_with(COLUMNS, || div().flex_1().into_any_element());
-            div().flex().gap(px(2.)).children(tiles)
+            div().flex().children(tiles)
         });
-        div().flex_none().flex().flex_col().gap(px(2.)).rounded(px(theme::R_BOX)).overflow_hidden().children(rows).into_any_element()
+        div().flex_none().flex().flex_col().children(rows).into_any_element()
+    }
+
+    /// Файлы одного месяца: черта между строками идёт от текста, а не от края.
+    fn file_card(&self, items: &[Msg], cx: &mut Context<Self>) -> AnyElement {
+        let mut card = div().flex_none().flex().flex_col().rounded(px(theme::R_CARD)).bg(c(theme::PANEL)).overflow_hidden();
+        for (i, m) in items.iter().enumerate() {
+            if i > 0 {
+                card = card.child(mac::separator().ml(px(theme::ROW_INSET + 52.)));
+            }
+            card = card.child(self.shared_row(Tab::Files, m, cx));
+        }
+        card.into_any_element()
     }
 
     fn shared_click(&mut self, chat: i64, id: i32, window: &mut Window, cx: &mut Context<Self>) {
@@ -273,9 +355,19 @@ impl Cielgram {
                     .or_else(|| urls.first().map(|u| u.split('/').nth(2).unwrap_or(u).to_string()))
                     .unwrap_or_else(|| tr("Ссылка", "Link").into());
                 let first = urls.first().cloned();
+                let about = card.map(|l| l.description.clone()).filter(|d| !d.is_empty());
+                let letter = title.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+                let picture = card.filter(|l| l.photo).and_then(|_| st.previews.get(&key));
+                let square = div().size(px(36.)).flex_none().flex().items_center().justify_center().rounded(px(8.));
+                let square = match picture {
+                    Some(p) => square.child(img(crate::photo::source(p.clone(), 36., 36.)).size_full().rounded(px(8.)).object_fit(ObjectFit::Cover)),
+                    None => square.bg(c(theme::DIALOG_ACTIVE)).font_weight(FontWeight::SEMIBOLD).child(letter),
+                };
                 holder
-                    .px_3()
+                    .px(px(theme::ROW_INSET))
                     .py_2()
+                    .flex()
+                    .gap_3()
                     .cursor_pointer()
                     .hover(|s| s.bg(c(theme::DIALOG_OVER)))
                     .on_click(move |_, _, cx| {
@@ -283,24 +375,29 @@ impl Cielgram {
                             crate::desktop::open_url(cx, u);
                         }
                     })
-                    .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
-                    .children(urls.iter().take(3).map(|u| div().truncate().text_sm().text_color(c(0x7ab3ff)).child(u.clone())))
-                    .child(div().text_xs().text_color(c(theme::SUB)).child(date))
+                    .child(square)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().text_size(theme::text(theme::T_NAME)).font_weight(FontWeight::SEMIBOLD).child(title))
+                            .children(about.map(|d| div().truncate().text_size(theme::text(12.)).text_color(c(theme::DIALOG_TEXT)).child(d)))
+                            .children(urls.iter().take(3).map(|u| div().truncate().text_size(theme::text(12.)).text_color(c(0x7ab3ff)).child(u.clone())))
+                            .child(div().text_size(theme::text(theme::T_TIME)).text_color(c(theme::SUB)).child(date)),
+                    )
                     .into_any_element()
             }
             _ => {
                 let title = info.as_ref().map(|i| i.label.clone()).filter(|l| !l.is_empty()).unwrap_or_else(|| tr("Файл", "File").into());
-                let mut sub = Vec::new();
+                let mut sub = vec![state.unwrap_or_else(|| if st.done.contains_key(&key) { "✓".into() } else { "↓".into() })];
                 if let Some(size) = info.as_ref().map(|i| i.size).filter(|s| *s > 0) {
-                    sub.push(fmt_size(size));
+                    sub[0] = format!("{} {}", sub[0], fmt_size(size));
                 }
                 sub.push(date);
-                sub.push(state.unwrap_or_else(|| {
-                    if st.done.contains_key(&key) { tr("открыть", "open").into() } else { tr("скачать", "download").into() }
-                }));
+                let kind = extension(&title);
                 holder
-                    .px_3()
-                    .py_2()
+                    .px(px(theme::ROW_INSET))
+                    .h(px(64.))
                     .flex()
                     .items_center()
                     .gap_3()
@@ -314,74 +411,37 @@ impl Cielgram {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(px(10.))
-                            .overflow_hidden()
-                            .bg(hsla(0., 0., 0.5, 0.15))
+                            .rounded(px(6.))
                             .map(|d| match st.previews.get(&key) {
-                                Some(p) => d.child(img(crate::photo::source(p.clone(), 40., 40.)).size_full().object_fit(ObjectFit::Cover)),
-                                None => d.child(mac::icon(IconName::File, 19., theme::FG)),
+                                Some(p) => d.child(img(crate::photo::source(p.clone(), 40., 40.)).size_full().rounded(px(6.)).object_fit(ObjectFit::Cover)),
+                                None if kind.is_empty() => d.bg(c(file_color(&kind))).child(mac::icon(IconName::File, 19., 0xffffff)),
+                                None => d.bg(c(file_color(&kind))).text_size(theme::text(theme::T_TIME)).font_weight(FontWeight::SEMIBOLD).text_color(c(0xffffff)).child(kind.clone()),
                             }),
                     )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(div().truncate().child(title))
-                            .child(div().text_xs().text_color(c(theme::SUB)).child(sub.join(" · "))),
+                            .child(div().truncate().text_size(theme::text(theme::T_NAME)).child(title))
+                            .child(div().text_size(theme::text(theme::T_TIME)).text_color(c(theme::SUB)).child(sub.join(" • "))),
                     )
                     .into_any_element()
             }
         }
     }
 
-    /// Меню вложения по правой кнопке.
-    pub(super) fn shared_menu_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (id, pos) = self.shared_menu?;
-        if !self.info_open || self.settings_open {
-            return None;
-        }
-        let card = div()
-            .absolute()
-            .left(pos.x)
-            .top(pos.y)
-            .p_1()
-            .rounded(px(12.))
-            .bg(c(theme::PANEL))
-            .border_1()
-            .border_color(c(theme::BORDER))
-            .child(
-                div()
-                    .id("shared-show")
-                    .px_3()
-                    .py_1()
-                    .rounded(px(8.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(c(theme::DIALOG_OVER)))
-                    .child(tr("Показать в чате", "Show in chat"))
-                    .on_click(cx.listener(move |this, _, window, cx| this.show_in_chat(id, window, cx))),
-            );
-        let close = |this: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
-            this.shared_menu = None;
-            cx.notify();
-        };
-        Some(
-            div()
-                .id("shared-menu")
-                .absolute()
-                .inset_0()
-                .occlude()
-                .on_mouse_down(MouseButton::Left, cx.listener(close))
-                .on_mouse_down(MouseButton::Right, cx.listener(close))
-                // Нажатие по самому меню не должно закрыть его раньше щелчка.
-                .child(card.occlude().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
-                .into_any_element(),
-        )
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::links;
+    use super::{extension, links};
+
+    #[test]
+    fn file_badge_takes_a_short_extension() {
+        assert_eq!(extension("отчёт.final.PDF"), "pdf");
+        assert_eq!(extension("README"), "");
+        assert_eq!(extension("a.torrent"), "");
+    }
 
     #[test]
     fn only_web_links_are_opened() {

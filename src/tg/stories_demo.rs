@@ -34,7 +34,7 @@ pub fn chats() -> Vec<Chat> {
             last_date: 1_789_000_000 - i,
             unread: 0,
             kind: ChatKind::Contact,
-            read_outbox: 0,
+            last_out: false, read_outbox: 0,
             username: String::new(),
             pinned: false,
             muted: false,

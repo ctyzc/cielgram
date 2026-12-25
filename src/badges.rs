@@ -38,7 +38,7 @@ mod tests {
     use std::collections::HashSet;
 
     fn chat(id: i64, unread: i32, muted: bool) -> Chat {
-        Chat { id, name: String::new(), last_text: String::new(), last_date: 0, unread, kind: ChatKind::Group, read_outbox: 0, username: String::new(), pinned: false, muted, archived: false, unread_mark: false, forum: false, top: 0 }
+        Chat { id, name: String::new(), last_text: String::new(), last_date: 0, unread, kind: ChatKind::Group, last_out: false, read_outbox: 0, username: String::new(), pinned: false, muted, archived: false, unread_mark: false, forum: false, top: 0 }
     }
 
     #[test]

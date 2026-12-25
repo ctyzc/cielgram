@@ -249,7 +249,7 @@ mod tests {
 
     #[test]
     fn counts_only_new_unmuted_messages() {
-        let chat = |id, muted, unread, top| Chat { id, name: format!("чат {id}"), last_text: String::new(), last_date: 0, unread, kind: crate::model::ChatKind::Group, read_outbox: 0, username: String::new(), pinned: false, muted, archived: false, unread_mark: false, forum: false, top };
+        let chat = |id, muted, unread, top| Chat { id, name: format!("чат {id}"), last_text: String::new(), last_date: 0, unread, kind: crate::model::ChatKind::Group, last_out: false, read_outbox: 0, username: String::new(), pinned: false, muted, archived: false, unread_mark: false, forum: false, top };
         let mut c = Counter::new(vec![chat(1, false, 2, 10), chat(2, true, 5, 10)]);
         assert_eq!(c.total(), 2);
         // Уже учтённое в списке не считается.
@@ -265,7 +265,7 @@ mod tests {
 
     #[test]
     fn mentions_and_expired_mutes_are_heard() {
-        let chat = |id, muted| Chat { id, name: format!("чат {id}"), last_text: String::new(), last_date: 0, unread: 1, kind: crate::model::ChatKind::Group, read_outbox: 0, username: String::new(), pinned: false, muted, archived: false, unread_mark: false, forum: false, top: 1 };
+        let chat = |id, muted| Chat { id, name: format!("чат {id}"), last_text: String::new(), last_date: 0, unread: 1, kind: crate::model::ChatKind::Group, last_out: false, read_outbox: 0, username: String::new(), pinned: false, muted, archived: false, unread_mark: false, forum: false, top: 1 };
         let mut c = Counter::new(vec![chat(1, true), chat(2, true)]);
         assert_eq!(c.incoming(1, 2, "x", true).as_deref(), Some("чат 1"));
         assert_eq!(c.total(), 0);

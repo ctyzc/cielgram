@@ -14,14 +14,14 @@ use crate::{
 fn action(id: &'static str, icon: IconName, text: &str) -> Stateful<Div> {
     div()
         .id(id)
-        .w(px(72.))
+        .w(px(75.))
         .flex()
         .flex_col()
         .items_center()
         .gap_1()
         .cursor_pointer()
-        .child(mac::capsule().size(px(48.)).flex().items_center().justify_center().child(mac::icon(icon, 20., theme::FG)))
-        .child(div().text_xs().text_color(c(theme::DIALOG_TEXT)).child(text.to_string()))
+        .child(mac::capsule().size(px(52.)).flex().items_center().justify_center().child(mac::icon(icon, 20., theme::FG)))
+        .child(div().text_size(theme::text(theme::T_BODY)).text_color(c(theme::DIALOG_TEXT)).child(text.to_string()))
 }
 
 impl Cielgram {
@@ -39,7 +39,7 @@ impl Cielgram {
         };
         let picture = self.avatars.get(&chat).filter(|_| !privacy::on()).cloned();
 
-        let mut actions = div().flex().justify_center().gap_3().py_2().child(
+        let mut actions = div().flex().justify_center().py_2().child(
             action("profile-mute", if muted { IconName::BellOff } else { IconName::Bell }, if muted { tr("вкл. звук", "unmute") } else { tr("без звука", "mute") })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let _ = this.tg.cmds.send(Cmd::Mute { chat, on: !muted });
@@ -56,26 +56,31 @@ impl Cielgram {
                 cx.notify();
             })));
         }
-        if self.manage.allowed(chat) {
-            actions = actions.child(action("profile-manage", IconName::Pencil, tr("изменить", "edit")).on_click(cx.listener(move |this, _, window, cx| this.manage_open(chat, window, cx))));
-        }
+        // «Изменить» — таблеткой справа в шапке.
+        let edit = self.manage.allowed(chat).then(|| {
+            mac::cancel("profile-manage", tr("Изменить", "Edit"))
+                .h(px(theme::CAPSULE))
+                .px_3()
+                .occlude()
+                .on_click(cx.listener(move |this, _, window, cx| this.manage_open(chat, window, cx)))
+        });
         actions = actions.child(action("profile-more", IconName::Ellipsis, tr("ещё", "more")).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
             this.chat_menu = Some((chat, ev.position()));
             cx.notify();
         })));
 
         let mut content = vec![
-            div().flex().justify_center().child(mac::avatar(chat, title, picture, 112.)).into_any_element(),
-            div().flex().justify_center().pt_2().text_xl().font_weight(FontWeight::SEMIBOLD).child(title.to_string()).into_any_element(),
-            div().flex().justify_center().text_sm().text_color(c(theme::SUB)).child(kind).into_any_element(),
+            div().flex().justify_center().child(mac::avatar(chat, title, picture, 120.)).into_any_element(),
+            div().flex().justify_center().pt_4().text_size(theme::text(theme::T_TITLE)).font_weight(FontWeight::SEMIBOLD).child(title.to_string()).into_any_element(),
+            div().flex().justify_center().text_size(theme::text(theme::T_BODY)).text_color(c(theme::SUB)).child(kind).into_any_element(),
             actions.into_any_element(),
         ];
         let field = |label: &str, value: String| {
             div()
-                .px_3()
+                .px(px(theme::ROW_INSET))
                 .py_2()
-                .child(div().text_xs().text_color(c(theme::SUB)).child(label.to_string()))
-                .child(div().child(value))
+                .child(div().text_size(theme::text(theme::T_TIME)).text_color(c(theme::SUB)).child(label.to_string()))
+                .child(div().text_size(theme::text(theme::T_SETTING)).child(value))
                 .into_any_element()
         };
         match self.info.get(&chat).map(|i| privacy::info(privacy::on(), i)) {
@@ -127,17 +132,19 @@ impl Cielgram {
             .h_full()
             .flex()
             .flex_col()
-            .child(mac::page_header(
-                "",
-                mac::round_button("info-close", IconName::ChevronLeft, false).occlude().on_click(cx.listener(|this, _, _, cx| {
-                    this.info_open = false;
-                    cx.notify();
-                })),
-            ))
-            .child({
-                // Сведения, которые пришли позже, проявляются.
-                let loaded = usize::from(self.info.contains_key(&chat));
-                motion::enter(mac::page("profile-page", content), ("profile-info", loaded), theme::FADE, |el, t| el.opacity(0.4 + 0.6 * t))
-            })
+            .overflow_hidden()
+            .child(
+                mac::page_header(
+                    "",
+                    mac::back_button("info-close").on_click(cx.listener(|this, _, _, cx| {
+                        this.info_open = false;
+                        cx.notify();
+                    })),
+                )
+                .child(div().flex_1())
+                .children(edit),
+            )
+            // Профиль въезжает справа, как подстраница.
+            .child(motion::slide_in(mac::page_of("profile-page", theme::PROFILE_COLUMN, content), ("profile-in", chat as usize)))
     }
 }

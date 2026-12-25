@@ -6,7 +6,7 @@ use crate::badges;
 /// «Чат» меню по правой кнопке на строке архива: такого номера у настоящих чатов нет.
 pub(super) const ROW_MENU: i64 = i64::MIN;
 /// Высота свёрнутой строки, в пикселях.
-const COLLAPSED: f32 = 30.0;
+const COLLAPSED: f32 = 40.0;
 /// Переписка со служебными уведомлениями Telegram.
 const SERVICE: i64 = 777_000;
 
@@ -44,7 +44,7 @@ impl Cielgram {
 
     /// Сколько места строка архива занимает над чатами.
     pub(super) fn archive_row_height(row: f32) -> f32 {
-        if crate::settings::archive_collapsed() { COLLAPSED } else { row }
+        if crate::settings::archive_expanded() { row } else { COLLAPSED }
     }
 
     pub(super) fn open_archive(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -74,9 +74,9 @@ impl Cielgram {
         let row = div()
             .id("archive-row")
             .flex_none()
-            .px_2()
-            .mx_2()
-            .rounded(px(theme::R_BOX))
+            .px(px(6.5))
+            .mx(px(3.5))
+            .rounded(px(theme::R_SELECTED))
             .flex()
             .items_center()
             .cursor_pointer()
@@ -86,16 +86,33 @@ impl Cielgram {
                 this.chat_menu = Some((ROW_MENU, ev.position));
                 cx.notify();
             }));
-        if crate::settings::archive_collapsed() {
-            return row
-                .h(px(COLLAPSED))
+        if !crate::settings::archive_expanded() {
+            // Свёрнутый архив — кнопка с тонкой обводкой, как в macOS.
+            let button = div()
+                .id("archive-row")
+                .h(px(30.))
+                .w_full()
+                .flex()
+                .items_center()
                 .justify_center()
-                .gap_2()
-                .text_sm()
+                .gap(px(6.))
+                .rounded(px(11.))
+                .border_1()
+                .border_color(c(theme::BORDER))
+                .text_size(theme::text(theme::T_BODY))
                 .text_color(c(theme::SUB))
+                .cursor_pointer()
+                .hover(|s| s.bg(c(theme::DIALOG_OVER)))
+                .on_click(cx.listener(|this, _, _, cx| this.open_archive(true, cx)))
+                .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    this.chat_menu = Some((ROW_MENU, ev.position));
+                    cx.notify();
+                }))
+                .child(mac::icon(IconName::Archive, 15., theme::SUB))
                 .child(tr("Архив чатов", "Archived Chats"))
-                .children((count > 0).then(|| counter(count)))
-                .into_any_element();
+                .child(mac::icon(IconName::ChevronRight, 13., theme::SUB))
+                .children((count > 0).then(|| counter(count)));
+            return div().flex_none().h(px(COLLAPSED)).w_full().px(px(4.)).flex().items_center().child(button).into_any_element();
         }
         // Как в Telegram Desktop: по времени последнего сообщения, закрепление на порядок имён не влияет.
         let mut recent: Vec<&Chat> = self.chats.iter().filter(|ch| ch.archived).collect();
@@ -104,8 +121,8 @@ impl Cielgram {
         let (text, unread) = names(shown.iter().map(|ch| (ch.name.as_str(), ch.unread > 0 || ch.unread_mark)));
         let strong = HighlightStyle { color: Some(c(theme::FG).into()), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
         let preview = StyledText::new(text).with_highlights(unread.into_iter().map(|range| (range, strong)));
-        row.gap_3()
-            .child(div().flex_none().size(px(46.)).rounded_full().bg(c(theme::BADGE_MUTED)).flex().items_center().justify_center().child(mac::icon(IconName::Archive, 22., theme::OUT_FG)))
+        row.gap(px(10.))
+            .child(div().flex_none().size(px(crate::extras::density().row().1)).rounded_full().bg(c(theme::BADGE_MUTED)).flex().items_center().justify_center().child(mac::icon(IconName::Archive, 22., theme::OUT_FG)))
             .child(
                 div()
                     .flex_1()
@@ -115,15 +132,15 @@ impl Cielgram {
                     .flex()
                     .flex_col()
                     .relative()
-                    .child(div().absolute().bottom_0().left_0().right(px(theme::R_BOX - 8.)).h(px(1.)).bg(c(theme::BORDER)))
-                    .child(div().truncate().font_weight(FontWeight::SEMIBOLD).text_color(c(theme::FG)).child(tr("Архив чатов", "Archived Chats")))
+                    .child(div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(c(theme::SEPARATOR)))
+                    .child(div().truncate().text_size(theme::text(theme::T_NAME)).font_weight(FontWeight::SEMIBOLD).text_color(c(theme::FG)).child(tr("Архив чатов", "Archived Chats")))
                     .child(
                         div()
                             .flex()
                             .items_end()
                             .gap_2()
                             .child(
-                                div().flex_1().min_w_0().text_sm().line_height(rems(1.2)).max_h(rems(2.4)).overflow_hidden().line_clamp(2).text_ellipsis().text_color(c(theme::DIALOG_TEXT)).child(preview),
+                                div().flex_1().min_w_0().text_size(theme::text(theme::T_BODY)).line_height(theme::text(16.)).max_h(theme::text(32.)).overflow_hidden().line_clamp(2).text_ellipsis().text_color(c(theme::DIALOG_TEXT)).child(preview),
                             )
                             .children((count > 0).then(|| counter(count))),
                     ),
@@ -132,7 +149,7 @@ impl Cielgram {
     }
 
     /// Отмечает прочитанным всё, что лежит в архиве.
-    fn read_archive(&mut self) {
+    pub(super) fn read_archive(&mut self) {
         for ch in self.chats.iter_mut().filter(|ch| ch.archived && (ch.unread > 0 || ch.unread_mark)) {
             if ch.unread > 0 {
                 let _ = self.tg.cmds.send(Cmd::MarkRead { chat: ch.id });
@@ -143,29 +160,6 @@ impl Cielgram {
             }
         }
         crate::tray::badge(badges::total(&self.chats, &self.mentions));
-    }
-
-    /// Пункты меню строки архива.
-    pub(super) fn archive_menu_items(&self, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
-        let item = |id: &'static str, label: &'static str| {
-            div().id(id).px_4().py_2().cursor_pointer().text_color(c(theme::FG)).hover(|s| s.bg(c(theme::DIALOG_OVER))).child(label)
-        };
-        let collapsed = crate::settings::archive_collapsed();
-        let mut rows = vec![item("archive-collapse", if collapsed { tr("Развернуть", "Expand") } else { tr("Свернуть", "Collapse") }).on_click(cx.listener(move |this, _, _, cx| {
-            crate::settings::set_archive_collapsed(!collapsed);
-            crate::settings::save();
-            this.chat_menu = None;
-            cx.notify();
-        }))];
-        // В режиме призрака отметки о прочтении не уходят.
-        if !crate::settings::ghost() && badges::archive(&self.chats) > 0 {
-            rows.push(item("archive-read", tr("Отметить всё прочитанным", "Mark all as read")).on_click(cx.listener(|this, _, _, cx| {
-                this.read_archive();
-                this.chat_menu = None;
-                cx.notify();
-            })));
-        }
-        rows
     }
 }
 

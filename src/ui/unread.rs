@@ -99,7 +99,10 @@ fn left(unread: i32, msgs: &[Msg], mark: i32, id: i32, newest: bool) -> i32 {
 
 /// Черта над первым непрочитанным.
 pub(super) fn line() -> Div {
-    div().w_full().flex().justify_center().py_1().mb_1().bg(c(theme::DIALOG_OVER)).text_xs().text_color(c(theme::SUB)).child(tr("Непрочитанные сообщения", "Unread messages"))
+    div().w_full().px_3().py_1().child(
+        div().h(px(20.)).w_full().flex().items_center().justify_center().rounded(px(7.)).bg(c(theme::IN_BG)).text_size(theme::text(12.)).text_color(c(theme::SUB))
+            .child(tr("Непрочитанные сообщения", "Unread messages")),
+    )
 }
 
 /// Следит, побывала ли строка на экране: видеть надо её низ, а окно должно быть активным.
@@ -311,7 +314,7 @@ impl Cielgram {
                 .right(px(16.))
                 .bottom(px(10. - (1. - shown) * 12.))
                 .opacity(shown.clamp(0., 1.))
-                .size(px(42.))
+                .size(px(theme::CAPSULE))
                 .rounded_full()
                 .flex()
                 .items_center()

@@ -55,6 +55,13 @@ impl Rows {
         (t < 1. || a.leave).then_some((t.min(1.), a))
     }
 
+    /// Как далеко зашло появление новой строки (0..1); `None` — она не новая.
+    pub(super) fn morph(&self, key: Key) -> Option<f32> {
+        let a = self.anims.get(&key)?;
+        let t = a.start.elapsed().as_secs_f32() / theme::SEND.as_secs_f32();
+        (!a.leave && a.from == 0. && t < 1.).then(|| theme::ease_out_cubic(t))
+    }
+
     /// Насколько проявлены новые реакции и какие они.
     pub(super) fn pop(&self, key: Key) -> Option<(f32, Vec<String>)> {
         let (t, a) = self.progress(key)?;

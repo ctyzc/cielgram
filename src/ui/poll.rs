@@ -60,7 +60,7 @@ pub(super) struct Voters {
 pub(super) struct Polls {
     /// Чат → (можно ли создавать, канал ли это).
     can: HashMap<i64, (bool, bool)>,
-    attach: Option<Point<Pixels>>,
+    pub(super) attach: Option<Point<Pixels>>,
     form: Option<Form>,
     voters: Option<Voters>,
     /// Опрос, который просят остановить: вернуть его будет нельзя.
@@ -69,6 +69,21 @@ pub(super) struct Polls {
 }
 
 impl Polls {
+    /// Открыто ли окно опроса.
+    pub(super) fn covering(&self) -> bool {
+        self.form.is_some() || self.voters.is_some() || self.stop.is_some()
+    }
+
+    /// Esc: пустая форма нового опроса закрывается, начатая остаётся; чат под ней не трогаем.
+    pub(super) fn form_escape(&mut self, cx: &App) -> bool {
+        let Some(form) = &self.form else { return false };
+        let inputs = [&form.question, &form.solution].into_iter().chain(&form.options);
+        if !form.busy && inputs.into_iter().all(|input| input.read(cx).value().is_empty()) {
+            self.form = None;
+        }
+        true
+    }
+
     /// Закрывает меню скрепки, список голосов или вопрос об остановке. Форму нового опроса не трогает.
     pub(super) fn close_top(&mut self) -> bool {
         self.attach.take().is_some() || self.stop.take().is_some() || self.voters.take().is_some()
@@ -83,7 +98,7 @@ fn mark(square: bool, on: bool, color: u32) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .map(|d| if square { d.rounded(px(5.)) } else { d.rounded_full() })
+        .map(|d| if square { d.rounded(px(theme::R_MARK)) } else { d.rounded_full() })
         .border_1()
         .border_color(c(color))
         .when(on, |d| d.bg(c(color)).child(mac::icon(IconName::Check, 12., theme::OUT_FG)))
@@ -218,7 +233,7 @@ pub(super) fn card(m: &Msg, p: &Poll, st: &MediaState, weak: &WeakEntity<Cielgra
         body = body.child(
             div()
                 .id(SharedString::from(format!("poll-option-{id}-{i}")))
-                .rounded(px(8.))
+                .rounded(px(theme::R_ROW))
                 .when(open, |d| {
                     d.cursor_pointer().hover(|s| s.bg(hsla(0., 0., 0.5, 0.15))).on_mouse_down(MouseButton::Left, move |_, _, cx| {
                         cx.stop_propagation();
@@ -483,7 +498,7 @@ impl Cielgram {
         }
     }
 
-    fn open_poll_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_poll_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(chat) = self.selected else { return };
         let channel = self.polls.can.get(&chat).is_some_and(|c| c.1);
         let question = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Задайте вопрос", "Ask a question")));
@@ -563,7 +578,6 @@ impl Cielgram {
             self.polls.voters = None;
         }
         let mut out = Vec::new();
-        out.extend(self.attach_view(cx));
         let now = self.polls.form.clone();
         if let Some((form, shown, open)) = self.motion.poll_form.sample("poll-form", now, theme::BOX, window, cx) {
             out.push(motion::layer(self.poll_form_view(&form, shown, cx), open));
@@ -580,84 +594,22 @@ impl Cielgram {
     }
 
     fn stop_view(&self, (chat, id): (i64, i32), shown: f32, cx: &mut Context<Self>) -> AnyElement {
-        let close = mac::icon_button("stop-close", IconName::X).on_click(cx.listener(|this, _, _, cx| {
+        let close = mac::close_button("stop-close").on_click(cx.listener(|this, _, _, cx| {
             this.polls.stop = None;
             cx.notify();
         }));
         modal(
-            mac::sheet(340.)
+            mac::sheet(theme::DIALOG_SMALL)
                 .child(mac::sheet_header(tr("Остановить опрос?", "Stop the poll?"), close))
                 .child(div().text_sm().text_color(c(theme::DIALOG_TEXT)).child(tr(
                     "Голосовать больше никто не сможет. Запустить опрос снова нельзя.",
                     "Nobody will be able to vote any more. A stopped poll cannot be restarted.",
                 )))
-                .child(mac::primary("stop-yes", tr("Остановить", "Stop")).on_click(cx.listener(move |this, _, _, cx| {
+                .child(mac::danger("stop-yes", tr("Остановить", "Stop")).on_click(cx.listener(move |this, _, _, cx| {
                     this.polls.stop = None;
                     this.poll_send(Request::Stop { chat, id });
                     cx.notify();
                 }))), shown)
-    }
-
-    fn attach_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let at = self.polls.attach?;
-        let item = |id: &'static str, icon: IconName, text: &str| {
-            div()
-                .id(id)
-                .px_3()
-                .py_2()
-                .flex()
-                .items_center()
-                .gap_3()
-                .cursor_pointer()
-                .hover(|s| s.bg(c(theme::DIALOG_OVER)))
-                .child(mac::icon(icon, 16., theme::FG))
-                .child(text.to_string())
-        };
-        let close = |this: &mut Self, cx: &mut Context<Self>| {
-            this.polls.attach = None;
-            cx.notify();
-        };
-        let list = div()
-            .w(px(210.))
-            .py_1()
-            .rounded(px(theme::R_BOX))
-            .bg(c(theme::PANEL))
-            .border_1()
-            .border_color(c(theme::BORDER))
-            .overflow_hidden()
-            .child(item("attach-file", IconName::Paperclip, tr("Фото или файл", "Photo or file")).on_click(cx.listener(move |this, _, window, cx| {
-                close(this, cx);
-                this.pick_files(window, cx);
-            })))
-            .child(item("attach-poll", IconName::ListChecks, tr("Опрос", "Poll")).on_click(cx.listener(move |this, _, window, cx| {
-                close(this, cx);
-                this.open_poll_form(window, cx);
-            })));
-        Some(
-            deferred(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| close(this, cx)))
-                    .child(
-                        anchored()
-                            .anchor(Anchor::BottomLeft)
-                            .position(at - point(px(12.), px(24.)))
-                            .snap_to_window_with_margin(px(8.))
-                            .child(motion::enter(
-                                div().relative().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(list),
-                                "attach-menu",
-                                theme::MENU,
-                                |el, t| el.opacity(t).top(px((1.0 - t) * 8.0)),
-                            )),
-                    ),
-            )
-            .with_priority(10)
-            .into_any_element(),
-        )
     }
 
     fn poll_form_view(&self, form: &Form, shown: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -683,11 +635,12 @@ impl Cielgram {
                     })),
                 );
             }
-            row = row.child(mac::field(input).flex_1().min_w_0());
-            // Крестика нет у пустого поля в конце и пока вариантов всего два.
+            // Крестика нет у пустого поля в конце и пока вариантов всего два. Он лежит
+            // внутри поля, чтобы поля вариантов были той же ширины, что и поле вопроса.
             let removable = form.options.len() > 2 && !(i == last && input.read(cx).value().is_empty());
-            row = row.child(div().w(px(24.)).flex_none().children(removable.then(|| {
-                mac::icon_button_id(("poll-drop", i), IconName::X).size(px(24.)).on_click(cx.listener(move |this, _, _, cx| {
+            let field = mac::field(input).when(removable, |d| d.pr(px(34.)));
+            row = row.child(div().relative().flex_1().min_w_0().child(field).children(removable.then(|| {
+                let drop = mac::icon_button_id(("poll-drop", i), IconName::X).size(px(24.)).on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(f) = &mut this.polls.form {
                         f.options.remove(i);
                         f.draft.correct.retain(|&x| x != i);
@@ -696,7 +649,8 @@ impl Cielgram {
                         }
                         cx.notify();
                     }
-                }))
+                }));
+                div().absolute().top_0().bottom_0().right(px(6.)).flex().items_center().child(drop)
             })));
             options = options.child(row);
         }
@@ -730,7 +684,7 @@ impl Cielgram {
 
         let body = div()
             .id("poll-form")
-            .max_h(px(470.))
+            .max_h(px(520.))
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -741,13 +695,13 @@ impl Cielgram {
             .children(d.quiz.then(|| mac::note(tr("Отметьте кружком правильный ответ.", "Mark the correct answer with the circle."))))
             .children(d.quiz.then(|| mac::field(&form.solution)))
             .child(mac::card(switches));
-        let close = mac::icon_button("poll-close", IconName::X).on_click(cx.listener(|this, _, _, cx| {
+        let close = mac::close_button("poll-close").on_click(cx.listener(|this, _, _, cx| {
             this.polls.form = None;
             cx.notify();
         }));
         let title = if d.quiz { tr("Новая викторина", "New quiz") } else { tr("Новый опрос", "New poll") };
         modal(
-            mac::sheet(400.)
+            mac::sheet(theme::DIALOG)
                 .child(mac::sheet_header(title, close))
                 .child(body)
                 .children(form.error.clone().map(|e| div().text_sm().text_color(c(theme::RED)).child(e)))
@@ -783,12 +737,12 @@ impl Cielgram {
                 }
             }
         }
-        let close = mac::icon_button("voters-close", IconName::X).on_click(cx.listener(|this, _, _, cx| {
+        let close = mac::close_button("voters-close").on_click(cx.listener(|this, _, _, cx| {
             this.polls.voters = None;
             cx.notify();
         }));
         modal(
-            mac::sheet(380.)
+            mac::sheet(theme::DIALOG)
                 .child(mac::sheet_header(tr("Кто голосовал", "Votes"), close))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(v.poll.question.clone()))
                 .child(list), shown)

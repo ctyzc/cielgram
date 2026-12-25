@@ -93,7 +93,7 @@ pub(super) struct Stories {
     failed: HashMap<(i64, i32), String>,
     viewer: Option<Viewer>,
     /// Меню «скрыть» у человека в ряду.
-    menu: Option<(i64, Point<Pixels>)>,
+    pub(super) menu: Option<(i64, Point<Pixels>)>,
     /// Прокрутка списка чатов: по ней ряд сворачивается в шапку.
     pub scroll: ScrollHandle,
     /// Стоит ли ряд историй над списком чатов (сдвигает строки вниз).
@@ -139,7 +139,7 @@ impl Stories {
         self.viewer.is_some()
     }
 
-    fn person(&self, id: i64) -> Option<&Person> {
+    pub(super) fn person(&self, id: i64) -> Option<&Person> {
         self.people.iter().find(|p| p.id == id)
     }
 
@@ -541,7 +541,7 @@ impl Cielgram {
         cx.notify();
     }
 
-    fn hide_stories(&mut self, peer: i64, hidden: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn hide_stories(&mut self, peer: i64, hidden: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.story_send(Request::Hide { peer, hidden });
         self.stories.menu = None;
         if self.stories.viewer.as_ref().is_some_and(|v| v.at.0 == peer) {
@@ -691,53 +691,6 @@ impl Cielgram {
             );
         }
         out
-    }
-
-    pub(super) fn story_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (id, pos) = self.stories.menu?;
-        let person = self.stories.person(id)?;
-        let (name, hidden) = (person.name.clone(), person.hidden);
-        let text = if hidden { tf!("Вернуть истории: {name}", "Unhide stories: {name}") } else { tf!("Скрыть истории: {name}", "Hide stories: {name}") };
-        Some(
-            deferred(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                        this.stories.menu = None;
-                        cx.notify();
-                    }))
-                    .child(
-                        anchored().position(pos).snap_to_window().child(motion::enter(
-                            div()
-                                .id("story-hide")
-                                .px_3()
-                                .py_2()
-                                .rounded(px(theme::R_BOX))
-                                .bg(c(theme::PANEL))
-                                .border_1()
-                                .border_color(c(theme::BORDER))
-                                .text_sm()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(c(theme::DIALOG_OVER)))
-                                .occlude()
-                                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.hide_stories(id, !hidden, window, cx);
-                                }))
-                                .child(text),
-                            "story-menu",
-                            theme::MENU,
-                            |el, t| el.opacity(t),
-                        )),
-                    ),
-            )
-            .with_priority(10)
-            .into_any_element(),
-        )
     }
 
     pub(super) fn story_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -901,7 +854,7 @@ impl Cielgram {
             .flex()
             .items_center()
             .gap_2()
-            .child(div().flex_1().min_w_0().rounded_full().px_3().py_1().bg(white(0.1)).child(Input::new(&self.stories.reply).appearance(false).bordered(false)))
+            .child(div().flex_1().min_w_0().rounded_full().px_3().py_1().bg(white(0.1)).child(mac::plain(&self.stories.reply)))
             .child(button("story-send").on_click(cx.listener(|this, _, window, cx| this.story_reply(window, cx))).child(tr("Отправить", "Send")));
         let hint = note.or_else(|| {
             (settings::ghost() && !me).then(|| tr("Просмотр не отмечается. Ответ и реакция выдадут вас.", "The view is not reported. A reply or reaction gives you away.").to_string())

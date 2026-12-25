@@ -1,8 +1,8 @@
 //! Настройки, как в macOS: разделы в боковой панели, карточки с переключателями справа.
 
-use gpui_kit::{assets::IconName, component::input::Input, prelude::FluentBuilder as _, *};
+use gpui_kit::{assets::IconName, prelude::FluentBuilder as _, *};
 
-use super::{Cielgram, account, mac, motion};
+use super::{Cielgram, account, mac};
 use crate::{
     lang::tr,
     privacy, settings,
@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// Плитки значков серые, как в macOS.
-const TILE: u32 = 0x636366;
+const TILE: u32 = 0x8e8e93;
 
 /// Разделы настроек: значок, цвет плитки, названия.
 const SECTIONS: [(IconName, u32, &str, &str); 8] = [
@@ -40,16 +40,18 @@ impl Cielgram {
             };
             div()
                 .id(("section", i))
-                .mx_2()
-                .px_3()
-                .py_2()
+                .mx(px(12.))
+                .px(px(12.))
+                .h(px(theme::SETTING_ROW))
+                .flex_none()
                 .flex()
                 .items_center()
-                .gap_3()
-                .rounded(px(theme::R_BOX))
+                .gap(px(12.))
+                .text_size(theme::text(theme::T_SETTING))
+                .rounded_full()
                 .cursor_pointer()
                 .text_color(c(ink))
-                .when(on, |d| d.bg(c(0xe6e6e6)))
+                .when(on, |d| d.bg(c(theme::ACCENT)).font_weight(FontWeight::MEDIUM))
                 .when(!on, |d| d.hover(|s| s.bg(c(theme::DIALOG_OVER))))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.settings_section = i;
@@ -59,12 +61,12 @@ impl Cielgram {
                 }))
                 .child(
                     div()
-                        .size(px(26.))
+                        .size(px(24.))
                         .flex_none()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(7.))
+                        .rounded(px(6.))
                         .bg(c(tile_bg))
                         .child(mac::icon(*icon, 16., tile_ink)),
                 )
@@ -78,14 +80,14 @@ impl Cielgram {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap_1()
             .pt_2()
-            // Отступ внизу, чтобы последняя строка не пряталась под панелью.
-            .pb(px(70.))
-            .child(self.account_profile(cx))
+            // Список кончается над нижней панелью: под ней строки просвечивали и читались кашей.
+            .mb(px(66.))
             .children(me)
+            .child(self.account_profile(cx))
+            // Разделы отделены от аккаунтов промежутком, как в macOS.
+            .child(div().h(px(20.)).flex_none())
             .children(rows)
-            .child(self.account_leave(cx))
     }
 
     /// Правая часть: кнопка назад, заголовок и карточки раздела.
@@ -109,15 +111,14 @@ impl Cielgram {
             .flex_col()
             .child(mac::page_header(
                 tr(ru, en),
-                mac::round_button("settings-close", IconName::ChevronLeft, false)
-                    .occlude()
+                mac::back_button("settings-close")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.settings_open = false;
                         cx.notify();
                     })),
             ))
-            // Другой раздел проявляется, а не подменяется рывком.
-            .child(motion::enter(mac::page("settings-page", content), ("settings-section", section), theme::FADE, |el, t| el.opacity(t)))
+            // Как в macOS: переход внутри настроек мгновенный.
+            .child(mac::page("settings-page", content))
     }
 
     /// До входа главного окна нет: те же карточки всех разделов в окне поверх.
@@ -133,7 +134,7 @@ impl Cielgram {
             .items_center()
             .pb_2()
             .child(div().text_lg().child(tr("Настройки", "Settings")))
-            .child(mac::icon_button("settings-close", IconName::Close).on_click(cx.listener(|this, _, _, cx| {
+            .child(mac::close_button("settings-close").on_click(cx.listener(|this, _, _, cx| {
                 this.settings_open = false;
                 cx.notify();
             })));
@@ -193,8 +194,11 @@ impl Cielgram {
                     self.toggle_row("set-stories", tr("Истории", "Stories"), tr("Ряд над списком чатов и кольца вокруг аватаров", "A row above the chat list and rings around avatars"), settings::stories(), settings::set_stories, cx),
                 ])
                 .into_any_element(),
-                mac::section_title(tr("Язык", "Language")).into_any_element(),
-                mac::card(vec![self.interface_language(cx), self.language_setting(cx).into_any_element()]).into_any_element(),
+                mac::section_title(tr("Язык интерфейса", "Interface language")).into_any_element(),
+                self.interface_language(cx),
+                mac::note(tr("Часть надписей сменится после перезапуска.", "Some labels change after a restart.")).into_any_element(),
+                mac::section_title(tr("Переводить на", "Translate into")).into_any_element(),
+                self.language_setting(cx),
                 mac::section_title(tr("Обновления", "Updates")).into_any_element(),
                 mac::card(vec![
                     self.toggle_row("set-updates", tr("Проверять обновления", "Check for updates"), tr("Раз в сутки спрашивает GitHub о новой версии, ставит только после нажатия", "Asks GitHub for a new version once a day, installs only after you click"), settings::check_updates(), settings::set_check_updates, cx),
@@ -266,7 +270,7 @@ impl Cielgram {
                 let mut list = vec![
                     mac::section_title("SOCKS5 · MTProxy").into_any_element(),
                     mac::card(vec![
-                        div().px_3().py_2().child(Input::new(&self.proxy_input).appearance(false).bordered(false)).into_any_element(),
+                        mac::row_input(&self.proxy_input).into_any_element(),
                         mac::row()
                             .id("proxy-save")
                             .cursor_pointer()

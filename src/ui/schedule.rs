@@ -20,19 +20,17 @@ use crate::{
 #[derive(Default)]
 pub(super) struct State {
     /// Чат и точка правого щелчка по кнопке отправки.
-    menu: Option<(i64, Point<Pixels>)>,
+    pub(super) menu: Option<(i64, Point<Pixels>)>,
     picker: Option<Picker>,
     lists: HashMap<i64, Vec<Item>>,
     /// «Избранное»: там напоминания, а не отправка.
-    own: HashSet<i64>,
+    pub(super) own: HashSet<i64>,
     /// Чей список открыт.
     open: Option<i64>,
     editing: Option<Editing>,
     /// Запись, удаление которой ждёт второго щелчка.
     deleting: Option<i32>,
     error: Option<String>,
-    /// Закрытое ещё дорисовывается, пока гаснет.
-    menu_shown: motion::Leaving<(i64, Point<Pixels>)>,
     picker_shown: motion::Leaving<Picker>,
     list_shown: motion::Leaving<i64>,
 }
@@ -42,6 +40,8 @@ enum Target {
     /// То, что набрано в поле ввода.
     Compose,
     Move(Vec<i32>),
+    /// Не отправка: до какого времени выключить звук.
+    Mute,
 }
 
 #[derive(Clone)]
@@ -253,6 +253,10 @@ impl Cielgram {
         match target {
             Target::Compose if self.selected == Some(chat) => self.send_composed(How { silent, at: Some(at) }, window, cx),
             Target::Compose => {}
+            Target::Mute => {
+                let seconds = i32::try_from(at - schedule::now()).unwrap_or(i32::MAX);
+                self.send_cmd(Cmd::MuteFor { chat, seconds });
+            }
             Target::Move(ids) => {
                 self.schedule.error = None;
                 self.schedule_send(Request::Move { chat, ids, at });
@@ -262,6 +266,10 @@ impl Cielgram {
     }
 
     /// Esc закрывает верхнее из своего; `false` — закрывать было нечего.
+    pub(super) fn schedule_covering(&self) -> bool {
+        self.schedule.picker.is_some() || self.schedule.open.is_some()
+    }
+
     pub(super) fn schedule_escape(&mut self, cx: &mut Context<Self>) -> bool {
         let s = &mut self.schedule;
         let closed = s.menu.take().is_some() || s.picker.take().is_some() || s.editing.take().is_some() || s.open.take().is_some();
@@ -294,85 +302,45 @@ impl Cielgram {
         if s.menu.is_some_and(|(chat, _)| Some(chat) != selected) {
             s.menu = None;
         }
-        if s.picker.as_ref().is_some_and(|p| Some(p.chat) != selected) {
+        // Звук выключают и у чата, который не открыт.
+        if s.picker.as_ref().is_some_and(|p| !matches!(p.target, Target::Mute) && Some(p.chat) != selected) {
             s.picker = None;
         }
         if s.open.is_some_and(|chat| Some(chat) != selected) {
             s.open = None;
             s.editing = None;
         }
-        let menu = s.menu_shown.sample("send-menu", s.menu, theme::MENU, window, cx);
         let list = s.list_shown.sample("scheduled-list", s.open, theme::BOX, window, cx);
         let picker = s.picker_shown.sample("schedule-picker", s.picker.clone(), theme::BOX, window, cx);
         let mut out = Vec::new();
-        out.extend(menu.map(|((chat, at), shown, open)| motion::layer(self.send_menu_view(chat, at, shown, cx), open)));
         out.extend(list.map(|(chat, shown, open)| motion::layer(self.scheduled_list_view(chat, shown, cx), open)));
         out.extend(picker.map(|(p, shown, open)| motion::layer(self.picker_view(&p, shown, cx), open)));
         out
     }
 
-    fn send_menu_view(&self, chat: i64, at: Point<Pixels>, shown: f32, cx: &mut Context<Self>) -> AnyElement {
-        let own = self.schedule.own.contains(&chat);
-        let item = |id: &'static str, icon: IconName, text: &str| {
-            div()
-                .id(id)
-                .px_3()
-                .py_2()
-                .flex()
-                .items_center()
-                .gap_3()
-                .cursor_pointer()
-                .hover(|s| s.bg(c(theme::DIALOG_OVER)))
-                .child(mac::icon(icon, 16., theme::FG))
-                .child(text.to_string())
-        };
-        let mut list = div()
-            .w(px(240.))
-            .py_1()
-            .rounded(px(theme::R_BOX))
-            .bg(c(theme::PANEL))
-            .border_1()
-            .border_color(c(theme::BORDER))
-            .overflow_hidden();
-        if !own {
-            list = list.child(item("send-silent", IconName::BellOff, tr("Отправить без звука", "Send without sound")).on_click(cx.listener(
-                |this, _, window, cx| {
-                    this.schedule.menu = None;
-                    this.send_composed(How { silent: true, at: None }, window, cx);
-                },
-            )));
-        }
-        let later = if own { tr("Напомнить", "Set a reminder") } else { tr("Отправить позже", "Schedule message") };
-        list = list.child(item("send-later", IconName::CalendarClock, later).on_click(cx.listener(move |this, _, window, cx| {
-            this.schedule.menu = None;
-            this.open_picker(chat, Target::Compose, None, window, cx);
-        })));
-        let close = cx.listener(|this: &mut Self, _: &MouseDownEvent, _, cx| {
-            this.schedule.menu = None;
-            cx.notify();
-        });
-        let card = div()
-            .relative()
-            .top(px((1.0 - shown) * 8.0))
-            .opacity(shown)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(list);
-        deferred(div().absolute().top_0().left_0().size_full().occlude().on_mouse_down(MouseButton::Left, close).child(
-            anchored().anchor(Anchor::BottomRight).position(at - point(px(0.), px(16.))).snap_to_window_with_margin(px(8.)).child(card),
-        ))
-        .with_priority(10)
-        .into_any_element()
+    pub(super) fn mute_until(&mut self, chat: i64, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_picker(chat, Target::Mute, None, window, cx);
+    }
+
+    pub(super) fn send_silently(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.send_composed(How { silent: true, at: None }, window, cx);
+    }
+
+    pub(super) fn send_later(&mut self, chat: i64, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_picker(chat, Target::Compose, None, window, cx);
     }
 
     fn picker_view(&self, p: &Picker, shown: f32, cx: &mut Context<Self>) -> AnyElement {
         let own = self.schedule.own.contains(&p.chat);
         let moving = matches!(p.target, Target::Move(_));
+        let muting = matches!(p.target, Target::Mute);
         let title = match (moving, own) {
+            _ if muting => tr("Выключить звук до", "Mute until"),
             (true, _) => tr("Новое время", "New time"),
             (false, true) => tr("Напомнить", "Set a reminder"),
             (false, false) => tr("Отправить позже", "Schedule message"),
         };
-        let close = mac::icon_button("picker-close", IconName::X).on_click(cx.listener(|this, _, _, cx| {
+        let close = mac::close_button("picker-close").on_click(cx.listener(|this, _, _, cx| {
             this.schedule.picker = None;
             cx.notify();
         }));
@@ -469,7 +437,7 @@ impl Cielgram {
             .child(mac::field(&p.hour).w(px(76.)))
             .child(":")
             .child(mac::field(&p.minute).w(px(76.)));
-        let silent = (!moving && !own).then(|| {
+        let silent = (!moving && !own && !muting).then(|| {
             mac::card(vec![
                 mac::row()
                     .id("picker-silent")
@@ -489,6 +457,7 @@ impl Cielgram {
             Some(at) => {
                 let words = schedule::when(schedule::local(at), here);
                 match (moving, own) {
+                    _ if muting => tf!("Выключить до: {words}", "Mute until {words}"),
                     (true, _) => tf!("Перенести на {words}", "Move to {words}"),
                     (false, true) => tf!("Напомнить {words}", "Remind {words}"),
                     (false, false) => tf!("Отправить {words}", "Send {words}"),
@@ -496,7 +465,7 @@ impl Cielgram {
             }
             None => title.to_string(),
         };
-        let sheet = mac::sheet(360.)
+        let sheet = mac::sheet(theme::DIALOG)
             .child(mac::sheet_header(title, close))
             .child(chips)
             .child(months)
@@ -519,13 +488,13 @@ impl Cielgram {
         for e in entries {
             list = list.child(self.scheduled_row(chat, e, here, cx));
         }
-        let close = mac::icon_button("scheduled-close", IconName::X).on_click(cx.listener(|this, _, _, cx| {
+        let close = mac::close_button("scheduled-close").on_click(cx.listener(|this, _, _, cx| {
             this.schedule.open = None;
             this.schedule.editing = None;
             cx.notify();
         }));
         let title = if own { tr("Напоминания", "Reminders") } else { tr("Запланированные", "Scheduled messages") };
-        let sheet = mac::sheet(440.)
+        let sheet = mac::sheet(theme::DIALOG_WIDE)
             .child(mac::sheet_header(title, close))
             .children(self.schedule.error.clone().map(|e| div().text_sm().text_color(c(theme::RED)).child(e)))
             .child(list);
