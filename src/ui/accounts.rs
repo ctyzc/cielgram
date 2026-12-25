@@ -46,6 +46,11 @@ pub(super) struct Bar {
 }
 
 impl Bar {
+    /// Имя открытого аккаунта, если оно известно.
+    pub(super) fn current_name(&self) -> Option<String> {
+        self.list.iter().find(|a| a.id == self.current).map(|a| a.name.clone()).filter(|n| !n.is_empty())
+    }
+
     /// Пришла ошибка: если ждали выхода, показываем её прямо под списком.
     pub(super) fn failed(&mut self, error: &str) {
         if std::mem::take(&mut self.pending) {

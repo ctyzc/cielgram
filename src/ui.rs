@@ -3121,16 +3121,31 @@ impl Cielgram {
             return None;
         }
         // В узком окне колонка уже, чтобы переписке осталось место.
-        let width = if window.viewport_size().width >= px(1200.) { 344. } else { 284. };
-        Some(
-            div()
-                .flex_none()
-                .h_full()
-                .w(px(width * shown))
-                .overflow_hidden()
-                .child(div().w(px(width)).h_full().pl_1().child(self.emoji_view(cx)))
-                .into_any_element(),
-        )
+        let view = window.viewport_size().width;
+        let width = if view >= px(1200.) { 344. } else { 284. };
+        let panel = div().w(px(width)).h_full().pl_1().child(self.emoji_view(cx));
+        // Совсем узко: колонка сжала бы переписку в полоску, поэтому панель встаёт поверх неё, над полем ввода.
+        if f32::from(view) - column::width(window) - width < 440. {
+            return Some(
+                div()
+                    .absolute()
+                    .top(px(52.))
+                    .bottom(px(62.))
+                    .right_0()
+                    .w(px(width))
+                    .opacity(shown)
+                    .occlude()
+                    .rounded(px(theme::R_PANEL))
+                    .border_1()
+                    .border_color(c(theme::BORDER))
+                    .bg(c(theme::PANEL))
+                    .shadow_lg()
+                    .overflow_hidden()
+                    .child(panel)
+                    .into_any_element(),
+            );
+        }
+        Some(div().flex_none().h_full().w(px(width * shown)).overflow_hidden().child(panel).into_any_element())
     }
 
     fn send_sticker(&mut self, id: i64, cx: &mut Context<Self>) {

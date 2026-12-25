@@ -42,7 +42,9 @@ impl Cielgram {
         let avatar = own.then(|| {
             let id = self.myself.unwrap_or_default();
             let picture = self.avatars.get(&id).filter(|_| !privacy::on()).cloned();
-            let name = self.chats.iter().find(|ch| Some(ch.id) == self.myself).map_or_else(|| title.to_string(), |ch| ch.name.clone());
+            // Имя берём своё: чата с собой в списке может не быть, и тогда в кружке стояла бы буква из заголовка.
+            let account = self.accounts.current_name();
+            let name = self.me.profile.as_ref().map(|p| p.name()).or(account).unwrap_or_else(|| title.to_string());
             div()
                 .id("own-avatar")
                 .occlude()
