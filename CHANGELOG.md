@@ -3,7 +3,9 @@
 ## 0.2.1
 
 - Программа ставится в `%LOCALAPPDATA%\Programs\cielgram`. Уже установленная 0.2.0 переезжает туда из `cielgram-rs` при обновлении; вход, настройки и сообщения остаются.
+- Вкладка «Оформление» объединена с «Кастомизацией».
 - The program is installed to `%LOCALAPPDATA%\Programs\cielgram`. An installed 0.2.0 moves there from `cielgram-rs` when updated; your login, settings and messages stay.
+- The Appearance section is merged into Customisation.
 
 ## 0.2.0
 
