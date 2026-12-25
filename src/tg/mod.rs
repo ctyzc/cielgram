@@ -369,7 +369,7 @@ fn media_info(m: &grammers_client::message::Message) -> Option<MediaInfo> {
 fn raw_media(message: &grammers_client::tl::enums::Message) -> Option<MediaInfo> {
     use grammers_client::media::Media;
     use grammers_client::tl::enums as e;
-    let mk = |kind, label: String, size: u64, w, h, duration, animated| MediaInfo { kind, label, size, w, h, duration, animated, poll: None, waveform: Vec::new(), unplayed: false };
+    let mk = |kind, label: String, size: u64, w, h, duration, animated| MediaInfo { kind, label, size, w, h, duration, animated, poll: None, waveform: Vec::new(), round: false, unplayed: false };
     let e::Message::Message(raw) = message else { return None };
     let Some(media) = raw.media.clone().and_then(Media::from_raw) else {
         // То, чего библиотека не разбирает: пузырь не должен остаться пустым.
@@ -402,33 +402,9 @@ fn raw_media(message: &grammers_client::tl::enums::Message) -> Option<MediaInfo>
             let Some(e::Document::Document(doc)) = &d.raw.document else {
                 return Some(mk(MediaKind::File, tr("Файл", "File").into(), 0, 0, 0, 0, false));
             };
-            let mut kind = MediaKind::File;
-            let mut waveform = Vec::new();
-            let (mut name, mut w, mut h, mut dur) = (String::new(), 0, 0, 0);
-            let mut gif = false;
-            for a in &doc.attributes {
-                match a {
-                    e::DocumentAttribute::Filename(x) => name = x.file_name.clone(),
-                    e::DocumentAttribute::Video(x) => {
-                        kind = MediaKind::Video;
-                        (w, h, dur) = (x.w, x.h, x.duration as i32);
-                    }
-                    e::DocumentAttribute::Animated => gif = true,
-                    e::DocumentAttribute::Audio(x) => {
-                        waveform = x.waveform.clone().filter(|_| x.voice).unwrap_or_default();
-                        kind = if x.voice { MediaKind::Voice } else { MediaKind::Audio };
-                        dur = x.duration;
-                        if name.is_empty() {
-                            name = [x.performer.clone(), x.title.clone()]
-                                .into_iter()
-                                .flatten()
-                                .collect::<Vec<_>>()
-                                .join(" — ");
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            // Кружок помечен в атрибуте видео или в самом вложении; хватает любого.
+            let flag = matches!(&raw.media, Some(e::MessageMedia::Document(x)) if x.round);
+            let Attributes { mut kind, name, mut w, mut h, dur, gif, round, waveform } = attributes(&doc.attributes, flag);
             // Картинка, присланная файлом, показывается как фото: иначе её видно только после скачивания.
             if kind == MediaKind::File && image_ext(&doc.mime_type).is_some_and(is_inline) && doc.size <= INLINE_IMAGE {
                 let size = doc.attributes.iter().find_map(|a| match a {
@@ -439,7 +415,7 @@ fn raw_media(message: &grammers_client::tl::enums::Message) -> Option<MediaInfo>
                     (kind, (w, h)) = (MediaKind::Photo, size);
                 }
             }
-            MediaInfo { waveform, unplayed: kind == MediaKind::Voice && raw.media_unread, ..mk(kind, name, doc.size.max(0) as u64, w, h, dur, gif && kind == MediaKind::Video) }
+            MediaInfo { waveform, round, unplayed: (round || kind == MediaKind::Voice) && raw.media_unread, ..mk(kind, name, doc.size.max(0) as u64, w, h, dur, gif && kind == MediaKind::Video) }
         }
         Media::Contact(_) => mk(MediaKind::Other, tr("Контакт", "Contact").into(), 0, 0, 0, 0, false),
         Media::Poll(p) => poll_media(polls::from_media(&p)),
@@ -451,9 +427,62 @@ fn raw_media(message: &grammers_client::tl::enums::Message) -> Option<MediaInfo>
     })
 }
 
+/// Что говорят о файле его атрибуты.
+struct Attributes {
+    kind: MediaKind,
+    name: String,
+    w: i32,
+    h: i32,
+    dur: i32,
+    gif: bool,
+    round: bool,
+    waveform: Vec<u8>,
+}
+
+/// `flag` — пометка кружка на самом вложении.
+fn attributes(list: &[grammers_client::tl::enums::DocumentAttribute], flag: bool) -> Attributes {
+    use grammers_client::tl::enums as e;
+    let mut kind = MediaKind::File;
+    let mut waveform = Vec::new();
+    let (mut name, mut w, mut h, mut dur) = (String::new(), 0, 0, 0);
+    let mut gif = false;
+    let mut round = flag;
+    for a in list {
+        match a {
+            e::DocumentAttribute::Filename(x) => name = x.file_name.clone(),
+            e::DocumentAttribute::Video(x) => {
+                kind = MediaKind::Video;
+                round |= x.round_message;
+                (w, h, dur) = (x.w, x.h, x.duration as i32);
+            }
+            e::DocumentAttribute::Animated => gif = true,
+            e::DocumentAttribute::Audio(x) => {
+                waveform = x.waveform.clone().filter(|_| x.voice).unwrap_or_default();
+                kind = if x.voice { MediaKind::Voice } else { MediaKind::Audio };
+                dur = x.duration;
+                if name.is_empty() {
+                    name = [x.performer.clone(), x.title.clone()]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join(" — ");
+                }
+            }
+            _ => {}
+        }
+    }
+    // У части кружков есть ещё и атрибут звука: это всё равно кружок, а не аудиофайл.
+    if round {
+        kind = MediaKind::Video;
+        waveform.clear();
+        gif = false;
+    }
+    Attributes { kind, name, w, h, dur, gif, round, waveform }
+}
+
 /// Опрос как вложение: подпись идёт в список чатов, сам опрос рисуется в пузыре.
 fn poll_media(poll: crate::poll::Poll) -> MediaInfo {
-    MediaInfo { kind: MediaKind::Other, label: poll.preview(), size: 0, w: 0, h: 0, duration: 0, animated: false, poll: Some(Box::new(poll)), waveform: Vec::new(), unplayed: false }
+    MediaInfo { kind: MediaKind::Other, label: poll.preview(), size: 0, w: 0, h: 0, duration: 0, animated: false, poll: Some(Box::new(poll)), waveform: Vec::new(), round: false, unplayed: false }
 }
 
 /// Пустое демо-сообщение.
@@ -2664,11 +2693,11 @@ async fn history(
 
 fn demo_media(i: i32) -> Option<MediaInfo> {
     let mk = |kind, label: &str, size, w, h, duration, animated| {
-        Some(MediaInfo { kind, label: label.into(), size, w, h, duration, animated, poll: None, waveform: Vec::new(), unplayed: false })
+        Some(MediaInfo { kind, label: label.into(), size, w, h, duration, animated, poll: None, waveform: Vec::new(), round: false, unplayed: false })
     };
     match i {
         9 => mk(MediaKind::File, "отчёт-за-квартал.pdf", 1_300_000, 0, 0, 0, false),
-        10 => mk(MediaKind::Voice, "", 48_000, 0, 0, 12, false).map(|i| MediaInfo { waveform: demo_wave(10), unplayed: true, ..i }),
+        10 => mk(MediaKind::Voice, "", 48_000, 0, 0, 12, false).map(|i| MediaInfo { waveform: demo_wave(10), round: false, unplayed: true, ..i }),
         11 => mk(MediaKind::Photo, "", 240_000, 1280, 960, 0, false),
         27 => mk(MediaKind::Sticker, "🔵", 0, 0, 0, 0, false),
         28 => mk(MediaKind::Sticker, "🙂", 0, 0, 0, 0, true),
@@ -2790,6 +2819,17 @@ fn demo_offer(chat: i64) -> crate::reactions::Offer {
     crate::reactions::offer(&allowed, &standard, &[], false, false, crate::reactions::UNIQUE)
 }
 
+/// Где стоят кружки при CIEL_DEMO_CIRCLES=файл.mp4: входящие и свои.
+const DEMO_CIRCLES: [i32; 4] = [23, 24, 25, 30];
+
+/// Квадратный ролик из переменной среды как кружок: сам файл и первый кадр для миниатюры.
+fn demo_circle() -> Option<(PathBuf, PathBuf)> {
+    let path = PathBuf::from(std::env::var_os("CIEL_DEMO_CIRCLES")?);
+    let cover = std::env::temp_dir().join("cielgram-rs-demo-circle.png");
+    crate::video::poster(&path, &cover).ok()?;
+    Some((path, cover))
+}
+
 /// Демо без аккаунта: фальшивые чаты, чтобы проверить окно (CIEL_DEMO=1).
 pub fn demo() -> Handle {
     DEMO.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -2802,6 +2842,7 @@ pub fn demo() -> Handle {
             if std::env::var_os("CIEL_DEMO_QR").is_some() {
                 qr::demo(&mut cmd_rx, &ev_tx).await;
             }
+            let circle = demo_circle();
             let now = 1_790_000_000;
             let names = ["Анна", "Рабочий чат", "Мама", "ciel dev", "Саша"];
             let chats: Vec<Chat> = names
@@ -3165,7 +3206,7 @@ pub fn demo() -> Handle {
                                 m.reactions.clear();
                                 m.service = Some(tr("Звонок", "Call").into());
                                 let label = if out { "" } else { "missed" };
-                                m.media = Some(MediaInfo { kind: MediaKind::Call, label: label.into(), size: 0, w: 0, h: 0, duration: if out { 3 } else { 0 }, animated: false, poll: None, waveform: Vec::new(), unplayed: false });
+                                m.media = Some(MediaInfo { kind: MediaKind::Call, label: label.into(), size: 0, w: 0, h: 0, duration: if out { 3 } else { 0 }, animated: false, poll: None, waveform: Vec::new(), round: false, unplayed: false });
                             }
                             for m in msgs.iter_mut().filter(|m| matches!(m.id, 29 | 30)) {
                                 let out = m.id == 30;
@@ -3196,6 +3237,23 @@ pub fn demo() -> Handle {
                                 m.reactions.clear();
                                 m.media = Some(poll_media(demo_polls.poll(id, m.id)));
                             }
+                        }
+                        // CIEL_DEMO_CIRCLES: кружки в конце переписки и голосовое между ними.
+                        if circle.is_some() {
+                            for m in msgs.iter_mut().filter(|m| DEMO_CIRCLES.contains(&m.id) || m.id == 26) {
+                                (m.reply_to, m.forwarded, m.link, m.service, m.edited) = (None, None, None, None, false);
+                                m.text.clear();
+                                m.spans.clear();
+                                m.reactions.clear();
+                                m.media = demo_media(if m.id == 26 { 10 } else { 14 });
+                                if let Some(mi) = m.media.as_mut().filter(|_| m.id != 26) {
+                                    (mi.w, mi.h, mi.duration, mi.round, mi.unplayed) = (384, 384, 4, true, m.id != 24);
+                                }
+                            }
+                        }
+                        // Живые стикеры рядом мешали бы смотреть на нагрузку от самих кружков.
+                        for m in msgs.iter_mut().filter(|m| circle.is_some() && (27..=29).contains(&m.id)) {
+                            (m.media, m.link, m.forwarded) = (None, None, None);
                         }
                         // CIEL_DEMO_ALBUM=1: сообщения 24–27 становятся альбомом из трёх фото и видео.
                         let album = std::env::var_os("CIEL_DEMO_ALBUM").is_some();
@@ -3267,6 +3325,11 @@ pub fn demo() -> Handle {
                         if image::RgbImage::from_fn(128, 128, |x, y| image::Rgb([90, x as u8, (y * 2) as u8])).save(&pic).is_ok() && !photos && !many {
                             let _ = ev_tx.send(Event::MediaReady { chat: id, id: 29, path: pic }).await;
                         }
+                        if let Some((_, cover)) = &circle {
+                            for n in DEMO_CIRCLES {
+                                let _ = ev_tx.send(Event::MediaReady { chat: id, id: n, path: cover.clone() }).await;
+                            }
+                        }
                         if let Some(video) = demo_video() {
                             let path = video.with_extension("png");
                             if crate::video::poster(&video, &path).is_ok() {
@@ -3305,6 +3368,9 @@ pub fn demo() -> Handle {
                         if id == 9 {
                             let _ = ev_tx.send(Event::Progress { chat, id, percent: 37 }).await;
                         }
+                        if let Some((path, _)) = circle.as_ref().filter(|_| DEMO_CIRCLES.contains(&id)) {
+                            let _ = ev_tx.send(Event::Downloaded { chat, id, path: path.clone() }).await;
+                        }
                         if demo_media(id).is_some_and(|m| m.kind == MediaKind::Video) {
                             if let Some(path) = demo_video() {
                                 let _ = ev_tx.send(Event::Downloaded { chat, id, path }).await;
@@ -3315,6 +3381,8 @@ pub fn demo() -> Handle {
                         let like = match id {
                             29 if std::env::var_os("CIEL_DEMO_CALLS").is_some() => 10,
                             30 if std::env::var_os("CIEL_DEMO_CALLS").is_some() => 15,
+                            // Между кружками стоит голосовое.
+                            26 if circle.is_some() => 10,
                             _ => id,
                         };
                         if let Some(mi) = demo_media(like).filter(|m| matches!(m.kind, MediaKind::Voice | MediaKind::Audio)) {
@@ -3506,5 +3574,38 @@ mod archive_tests {
         merge_archive(&mut chats, vec![chat(5, true)], &[(4, true), (5, false), (2, false)]);
         assert_eq!(chats.iter().map(|c| c.id).collect::<Vec<_>>(), [1, 3, 4, 5, 2]);
         assert!(chats[2].pinned && !chats[3].pinned);
+    }
+}
+
+#[cfg(test)]
+mod round_tests {
+    use grammers_client::tl::{enums::DocumentAttribute as A, types};
+
+    use super::{MediaKind, attributes};
+
+    fn video(round_message: bool) -> A {
+        A::Video(types::DocumentAttributeVideo { round_message, supports_streaming: true, nosound: false, duration: 6.0, w: 384, h: 384, preload_prefix_size: None, video_start_ts: None, video_codec: None })
+    }
+
+    fn sound() -> A {
+        A::Audio(types::DocumentAttributeAudio { voice: false, duration: 6, title: None, performer: None, waveform: None })
+    }
+
+    #[test]
+    fn a_video_message_stays_one_next_to_a_sound_attribute() {
+        for list in [vec![video(true), sound()], vec![sound(), video(true)]] {
+            let found = attributes(&list, false);
+            assert!(found.round && found.kind == MediaKind::Video);
+        }
+        // Пометка только на самом вложении.
+        let found = attributes(&[video(false), sound()], true);
+        assert!(found.round && found.kind == MediaKind::Video && found.w == 384);
+    }
+
+    #[test]
+    fn ordinary_files_are_not_video_messages() {
+        let found = attributes(&[video(false)], false);
+        assert!(!found.round && found.kind == MediaKind::Video);
+        assert!(attributes(&[sound()], false).kind == MediaKind::Audio);
     }
 }

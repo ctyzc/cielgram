@@ -53,6 +53,7 @@ mod translate;
 mod voice;
 mod leave;
 mod quote;
+mod circle;
 
 pub use compose::bind_keys;
 
@@ -95,6 +96,8 @@ struct MediaState {
     /// Идущие скачивания: проценты. Пока запись есть, клик по вложению отменяет.
     progress: HashMap<(i64, i32), u8>,
     playback: Option<audio::Playback>,
+    /// Играющий сейчас кружок: что рисовать в его пузыре.
+    circle: Option<circle::Shown>,
     stickers: sticker::Stickers,
     emoji: emoji_text::Emoji,
     gifs: gifs::Gifs,
@@ -193,6 +196,9 @@ pub struct Cielgram {
     leaving: Option<leave::Leave>,
     /// Чаты, чьи сообщения ждут связи.
     waiting: std::collections::HashSet<i64>,
+    /// Кружок, играющий в ленте, см. `ui/circle.rs`.
+    circle: Option<circle::Playing>,
+    circle_run: u64,
     groups: groups::Groups,
     manage: manage::ManageUi,
     /// Устройства, приватность и чёрный список, см. `ui/account.rs`.
@@ -561,6 +567,8 @@ impl Cielgram {
             link: Link::Online,
             leaving: None,
             waiting: Default::default(),
+            circle: None,
+            circle_run: 0,
             groups: groups::Groups::new(window, cx),
             manage: manage::ManageUi::new(window, cx),
             account: account::Account::new(window, cx),
@@ -1485,6 +1493,9 @@ impl Cielgram {
             Event::ContentsRead { chat, ids } => self.contents_read(chat, &ids, cx),
             Event::Deleted { chat, ids } => {
                 self.shared.remove(chat, &ids);
+                if self.circle.as_ref().is_some_and(|p| chat.is_none_or(|c| c == p.key.0) && ids.contains(&p.key.1)) {
+                    self.stop_circle(cx);
+                }
                 if let Some(hits) = &mut self.hits {
                     hits.remove(chat, &ids);
                 }
@@ -2391,6 +2402,9 @@ impl Cielgram {
 
     /// Клик по видео: скачать (если нужно) и открыть окно просмотра.
     fn video_click(&mut self, key: audio::Key, window: &mut Window, cx: &mut Context<Self>) {
+        if self.toggle_circle(key, cx) {
+            return;
+        }
         let (busy, path) = {
             let st = self.media.borrow();
             (st.busy.contains(&key), st.done.get(&key).filter(|p| p.exists()).cloned())
@@ -2399,6 +2413,12 @@ impl Cielgram {
         match path {
             _ if busy => {}
             Some(p) => self.open_video(key, p, window, cx),
+            // Кружок маленький и играет в самой переписке: сначала скачивается целиком.
+            None if self.plays_in_chat(key) => {
+                if self.media.borrow_mut().busy.insert(key) {
+                    let _ = self.tg.cmds.send(Cmd::Download { chat: key.0, id: key.1 });
+                }
+            }
             // Окно открывается сразу, играть начнёт с первыми кусками.
             None => {
                 self.open_video(key, PathBuf::new(), window, cx);
@@ -2408,6 +2428,13 @@ impl Cielgram {
     }
 
     fn open_video(&mut self, key: audio::Key, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        // Кружок играет прямо в переписке; из профиля он открывается обычным просмотром.
+        if self.plays_in_chat(key) {
+            self.video_wanted = None;
+            self.play_circle(key, path, cx);
+            return;
+        }
+        self.stop_circle(cx);
         self.close_video(cx);
         self.audio.stop();
         self.sync_audio(cx);
@@ -2575,6 +2602,9 @@ impl Cielgram {
     }
 
     fn audio_click(&mut self, key: audio::Key, cx: &mut Context<Self>) {
+        self.stop_circle(cx);
+        // Кружок, который ещё качается, не должен потом перебить голосовое.
+        self.video_wanted = None;
         if !self.audio.toggle(key) {
             self.listened(key, cx);
             self.audio.request(key);
@@ -3723,6 +3753,11 @@ impl Cielgram {
             }
         }
 
+        // Ушли из переписки с играющим кружком: он замолкает.
+        if self.circle.as_ref().is_some_and(|p| self.selected != Some(p.key.0) || self.settings_open || self.info_open) {
+            self.stop_circle(cx);
+        }
+
         if !self.info_open || self.settings_open || self.selected != Some(self.shared.chat) {
             self.shared.close();
             self.shared_menu = None;
@@ -4403,6 +4438,16 @@ fn media_block(m: &Msg, st: &MediaState, weak: &WeakEntity<Cielgram>) -> Option<
                 .ok();
             }, speed)
         }
+        MediaKind::Video if mi.round => {
+            // Цвета того, на чём лежит кружок: без подписи и шапок это фон переписки.
+            let bare = m.text.is_empty() && m.reply_to.is_none() && m.forwarded.is_none() && m.history.is_empty();
+            let colors = match (bare, m.outgoing) {
+                (true, _) => audio::Colors { ink: theme::FG, paper: theme::BACKDROP },
+                (false, true) => audio::Colors { ink: theme::out_fg(), paper: theme::out_bg() },
+                (false, false) => audio::Colors { ink: theme::FG, paper: theme::IN_BG },
+            };
+            circle::bubble(id, key, mi, st, loading, colors, click)
+        }
         MediaKind::Video => {
             if let Some(frame) = mi.animated.then(|| st.gifs.show(key)).flatten() {
                 return Some(video::gif(id, fit_box(mi.w, mi.h), frame, click));
@@ -4518,6 +4563,9 @@ fn bubble(
     } else {
         (theme::IN_BG, theme::FG, theme::IN_DATE)
     };
+    // Кружок без подписи лежит прямо на фоне переписки, как в Telegram.
+    let bare = m.media.as_ref().is_some_and(|i| i.round) && text.is_none() && quote.is_none() && m.forwarded.is_none() && card.is_none() && m.history.is_empty();
+    let date = if bare { theme::IN_DATE } else { date };
     let row = div().w_full().px_3().py(px(2.)).flex();
     let row = if m.outgoing { row.justify_end() } else { row.justify_start() };
     let time = if m.edited { tf!("изменено  {}", "edited  {}", fmt_time(m.date)) } else { fmt_time(m.date) };
@@ -4566,7 +4614,7 @@ fn bubble(
         .text_xs()
         .text_color(c(date))
         .child(marks(date))
-        .children(m.outgoing.then(|| ticks::ticks(m.read, date, theme::read_tick())));
+        .children(m.outgoing.then(|| ticks::ticks(m.read, date, if bare { theme::IN_DATE } else { theme::read_tick() })));
     let (text, stamp) = match text {
         Some(text) if inline => (
             Some(div().flex().flex_wrap().items_end().gap_x_2().child(div().min_w_0().max_w_full().child(text)).child(stamp)),
@@ -4704,7 +4752,7 @@ fn bubble(
                 .max_w(px(520.))
                 .px_3()
                 .py(px(6.))
-                .bg(c(bg))
+                .when(!bare, |d| d.bg(c(bg)))
                 .children(author)
                 .children(quote)
                 .children(forwarded)

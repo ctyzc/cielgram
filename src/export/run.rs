@@ -428,7 +428,7 @@ mod tests {
     }
 
     fn msg(id: i32) -> Msg {
-        let media = (crate::migrated::real(id) % 7 == 0).then(|| MediaInfo { kind: MediaKind::File, label: "a.txt".into(), size: 3, w: 0, h: 0, duration: 0, animated: false, poll: None, waveform: Vec::new(), unplayed: false });
+        let media = (crate::migrated::real(id) % 7 == 0).then(|| MediaInfo { kind: MediaKind::File, label: "a.txt".into(), size: 3, w: 0, h: 0, duration: 0, animated: false, poll: None, waveform: Vec::new(), round: false, unplayed: false });
         Msg { id, chat_id: 1, outgoing: false, sender: "Анна".into(), text: format!("текст {id}"), date: i64::from(if id < 0 { crate::migrated::real(id) } else { id + 100 }) * 60, reply_to: None, edited: false, spans: Vec::new(), reactions: Vec::new(), service: None, read: false, media, forwarded: None, deleted: false, history: Vec::new(), history_at: Vec::new(), link: None, group: None, topic: 0, sender_id: 0, views: 0, signature: String::new(), markup: None, thread: 0, replies: None, quote: None }
     }
 

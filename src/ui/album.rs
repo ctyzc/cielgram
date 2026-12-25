@@ -11,7 +11,7 @@ const GAP: f32 = 3.;
 
 /// Соседние сообщения той же группы вокруг `ix`. `None`: сообщение само по себе.
 pub(super) fn group_of(all: &[Msg], ix: usize) -> Option<std::ops::Range<usize>> {
-    let visual = |m: &Msg| m.media.as_ref().is_some_and(|i| matches!(i.kind, MediaKind::Photo | MediaKind::Video));
+    let visual = |m: &Msg| m.media.as_ref().is_some_and(|i| matches!(i.kind, MediaKind::Photo | MediaKind::Video) && !i.round);
     let group = all.get(ix)?.group?;
     let same = |m: &&Msg| m.group == Some(group) && visual(m);
     if !same(&&all[ix]) {

@@ -144,12 +144,15 @@ pub struct MediaInfo {
     pub duration: i32,
     /// Стикер, который нельзя показать картинкой (анимированный или видео).
     pub animated: bool,
+    /// Видеосообщение («кружок»).
+    #[serde(default)]
+    pub round: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll: Option<Box<crate::poll::Poll>>,
     /// Волна голосового, как её шлёт Telegram: по 5 бит на отсчёт.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waveform: Vec<u8>,
-    /// Голосовое ещё не прослушано (своё — собеседником).
+    /// Голосовое или кружок ещё не открывали (своё — собеседник).
     #[serde(default)]
     pub unplayed: bool,
 }
@@ -199,6 +202,7 @@ impl Msg {
         let Some(media) = self.media.as_ref().filter(|_| line.is_empty()) else { return line };
         match media.kind {
             MediaKind::Photo => tr("Фотография", "Photo").to_string(),
+            MediaKind::Video if media.round => tr("Видеосообщение", "Video message").to_string(),
             MediaKind::Video => tr("Видео", "Video").to_string(),
             MediaKind::Voice => tr("Голосовое сообщение", "Voice message").to_string(),
             MediaKind::Sticker => tr("Стикер", "Sticker").to_string(),
@@ -943,7 +947,7 @@ mod tests {
     #[test]
     fn a_quote_of_media_without_text_names_it() {
         use super::{MediaInfo, MediaKind, Msg};
-        let media = MediaInfo { kind: MediaKind::Voice, label: String::new(), size: 0, w: 0, h: 0, duration: 2, animated: false, poll: None, waveform: Vec::new(), unplayed: false };
+        let media = MediaInfo { kind: MediaKind::Voice, label: String::new(), size: 0, w: 0, h: 0, duration: 2, animated: false, poll: None, waveform: Vec::new(), round: false, unplayed: false };
         let voice = Msg { media: Some(media), ..Msg::blank(1) };
         assert!(!voice.quote_line().is_empty());
         assert_eq!(Msg { text: "подпись".into(), ..voice }.quote_line(), "подпись");
@@ -956,7 +960,7 @@ mod tests {
         assert!(own.can_edit());
         assert!(!Msg::blank(1).can_edit());
         assert!(!Msg { forwarded: Some("x".into()), ..own.clone() }.can_edit());
-        let with = |kind| Msg { media: Some(MediaInfo { kind, label: String::new(), size: 0, w: 0, h: 0, duration: 0, animated: false, poll: None, waveform: Vec::new(), unplayed: false }), ..own.clone() };
+        let with = |kind| Msg { media: Some(MediaInfo { kind, label: String::new(), size: 0, w: 0, h: 0, duration: 0, animated: false, poll: None, waveform: Vec::new(), round: false, unplayed: false }), ..own.clone() };
         assert!(with(MediaKind::Photo).can_edit());
         assert!(with(MediaKind::Voice).can_edit());
         assert!(!with(MediaKind::Sticker).can_edit());

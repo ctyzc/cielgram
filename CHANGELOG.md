@@ -4,8 +4,10 @@
 
 - Программа ставится в `%LOCALAPPDATA%\Programs\cielgram`. Уже установленная 0.2.0 переезжает туда из `cielgram-rs` при обновлении; вход, настройки и сообщения остаются.
 - Вкладка «Оформление» объединена с «Кастомизацией».
+- **Кружки** (видеосообщения) показываются круглыми и играют прямо в переписке; часть из них больше не выглядит как аудиофайл video.mp4.
 - The program is installed to `%LOCALAPPDATA%\Programs\cielgram`. An installed 0.2.0 moves there from `cielgram-rs` when updated; your login, settings and messages stay.
 - The Appearance section is merged into Customisation.
+- Video messages are round and play in the chat; some no longer show as an audio file called video.mp4.
 
 ## 0.2.0
 

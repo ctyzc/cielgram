@@ -316,6 +316,7 @@ impl Cielgram {
         self.close_menu(cx);
         self.stories.menu = None;
         self.audio.stop();
+        self.stop_circle(cx);
         self.sync_audio(cx);
         self.close_video(cx);
         window.focus(&self.stories.focus, cx);
@@ -666,6 +667,7 @@ impl Cielgram {
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.audio.stop();
+                    this.stop_circle(cx);
                     this.start_viewer((chat, id), true, window, cx);
                 }))
                 .children(picture.map(|p| img(crate::photo::file(p)).w(px(96.)).h(px(160.)).object_fit(ObjectFit::Cover)))

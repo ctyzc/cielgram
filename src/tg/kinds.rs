@@ -33,7 +33,7 @@ pub(super) fn call(a: &A) -> Option<MediaInfo> {
         Some(R::Busy) => "busy",
         _ => "",
     };
-    Some(MediaInfo { kind: MediaKind::Call, label: label.into(), size: 0, w: 0, h: 0, duration: c.duration.unwrap_or(0), animated: c.video, poll: None, waveform: Vec::new(), unplayed: false })
+    Some(MediaInfo { kind: MediaKind::Call, label: label.into(), size: 0, w: 0, h: 0, duration: c.duration.unwrap_or(0), animated: c.video, poll: None, waveform: Vec::new(), round: false, unplayed: false })
 }
 
 pub(super) fn service_text(a: &A, who: &str) -> String {
